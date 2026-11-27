@@ -7,6 +7,11 @@ _tmp = tempfile.mkdtemp(prefix="import-auto-test-")
 os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["SESSION_SECRET"] = "test-secret-" + "x" * 32
 os.environ["AGENT_TOKEN"] = "test-agent-token"
+# 이 PC의 .env 값(알림 키, Cloudflare 설정 등)이 테스트에 섞이지 않게 비운다
+for _key in ("VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "PUBLIC_URL"):
+    os.environ[_key] = ""
+os.environ["TRUST_CF_CONNECTING_IP"] = "false"
+os.environ["COOKIE_SECURE"] = "false"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
