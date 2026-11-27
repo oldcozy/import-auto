@@ -95,6 +95,9 @@ def main(argv: list[str] | None = None) -> None:
     create.add_argument("--admin", action="store_true")
     passwd = sub.add_parser("passwd")
     passwd.add_argument("--username", required=True)
+    prof = sub.add_parser("set-profile", help="이 계정의 Aside 브라우저 프로필 id(aside host profiles로 확인)")
+    prof.add_argument("--username", required=True)
+    prof.add_argument("--profile", required=True, help="빈 값이면 지운다")
     args = parser.parse_args(argv)
 
     init_db()
@@ -105,6 +108,13 @@ def main(argv: list[str] | None = None) -> None:
             except ValueError as e:
                 raise SystemExit(str(e)) from e
             print(f"만들었어요: {user.username}")
+        elif args.cmd == "set-profile":
+            user = session.scalar(select(models.User).where(models.User.username == args.username.strip().lower()))
+            if not user:
+                raise SystemExit("그런 아이디가 없어요")
+            user.aside_profile = args.profile.strip()
+            session.commit()
+            print("Aside 프로필을 정했어요" if user.aside_profile else "Aside 프로필을 지웠어요")
         else:
             user = session.scalar(select(models.User).where(models.User.username == args.username.strip().lower()))
             if not user:

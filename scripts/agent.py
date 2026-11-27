@@ -1,0 +1,224 @@
+"""Aside 연결기(공용 뼈대, 메인 담당). Windows PC에서 돌린다. Python 3.12 표준 라이브러리만 쓴다.
+
+    python scripts/agent.py serve [--server http://localhost:8000] [--once]
+    python scripts/agent.py ping
+
+하는 일
+- 서버에서 작업(jobs)을 하나씩 가져와(claim) 기능별 작업 코드에 넘기고, 결과를 서버에 보낸다.
+- 기능별 작업 코드: scripts/asap_jobs.py(에이셉), scripts/pdd_jobs.py(핀둬둬). 각 파일의 HANDLERS = {kind: 함수}.
+  함수 모양: handler(job: dict, ctx: Context) -> Outcome
+- Aside는 작업 주인의 프로필(job["aside_profile"])로만 실행한다. 프로필이 없으면 서버가 작업을 주지 않는다.
+
+안전
+- 작업 코드에서 예외가 나면 '실패'가 아니라 '확인 필요(needs_check)'로 보낸다. 올리기·결제처럼 실제로 됐는지 모르는
+  일을 다시 하지 않게 하려는 것이다. 다시 해도 되는 일은 작업 코드가 Outcome("failed", ...)를 직접 돌려준다.
+- 결과 보내기는 연결 오류면 같은 요청을 다시 보낸다. Aside를 다시 실행하지는 않는다.
+- 토큰은 환경 변수 AGENT_TOKEN 또는 저장소 루트 .env에서 읽는다. 로그에 찍지 않는다.
+- 시험용: 환경 변수 ASIDE_BIN으로 가짜 aside 실행 파일을 쓸 수 있다.
+"""
+
+import argparse
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+JOB_MODULES = ("asap_jobs", "pdd_jobs")
+POLL_SECONDS = 6
+RESULT_RETRIES = 5
+
+
+@dataclass
+class Outcome:
+    status: str  # done / failed / needs_check
+    message: str = ""
+    result: dict = field(default_factory=dict)
+
+
+@dataclass
+class AsideRun:
+    code: int
+    stdout: str
+    stderr: str
+
+    def json(self) -> dict:
+        try:
+            value = json.loads(self.stdout.strip() or "{}")
+        except ValueError:
+            return {}
+        return value if isinstance(value, dict) else {"value": value}
+
+
+class Api:
+    def __init__(self, server: str, token: str):
+        self.server = server.rstrip("/")
+        self.token = token
+
+    def request(self, method: str, path: str, body: dict | None = None, timeout: float = 30) -> bytes:
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.server + path, data=data, method=method)
+        req.add_header("Authorization", f"Bearer {self.token}")
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+
+    def json(self, method: str, path: str, body: dict | None = None) -> dict:
+        raw = self.request(method, path, body)
+        return json.loads(raw.decode() or "{}")
+
+
+class Context:
+    """작업 코드에 넘기는 도구. 작업마다 빈 작업 폴더(workdir)를 준다."""
+
+    def __init__(self, api: Api, job: dict, workdir: Path, aside_bin: str):
+        self.api = api
+        self.job = job
+        self.workdir = workdir
+        self.profile = job.get("aside_profile", "")
+        self.aside_bin = aside_bin
+
+    def download(self, path: str, name: str) -> Path:
+        target = self.workdir / name
+        target.write_bytes(self.api.request("GET", path, timeout=60))
+        return target
+
+    def _aside(self, args: list[str], stdin: str | None, timeout_s: int) -> AsideRun:
+        if not self.profile:
+            raise RuntimeError("Aside 프로필이 없어 실행하지 않아요")
+        cmd = [*self.aside_bin.split(), *args[:1], "--profile", self.profile, *args[1:]]
+        proc = subprocess.run(
+            cmd,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s + 30,
+            cwd=self.workdir,
+        )
+        return AsideRun(proc.returncode, proc.stdout, proc.stderr)
+
+    def aside_repl(self, code: str, timeout_s: int = 120) -> AsideRun:
+        """Playwright 방식 코드를 Aside 브라우저에서 돌린다(정해진 순서의 일). 코드는 stdin으로 넘긴다."""
+        return self._aside(["repl", "--json", "--file", "-"], code, timeout_s)
+
+    def aside_exec(self, prompt: str, timeout: str = "15m", permission: str | None = None) -> AsideRun:
+        """AI 브라우저 작업(읽기·고르기 등). permission은 파일을 써야 할 때만 준다."""
+        args = ["exec", "--json", "--timeout", timeout]
+        if permission:
+            args += ["--permission", permission]
+        minutes = int(timeout.rstrip("m")) if timeout.endswith("m") else 15
+        return self._aside([*args, prompt], None, minutes * 60)
+
+
+def read_token() -> str:
+    token = os.environ.get("AGENT_TOKEN", "")
+    env_file = ROOT / ".env"
+    if not token and env_file.exists():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.startswith("AGENT_TOKEN="):
+                token = line.split("=", 1)[1].strip()
+    return token
+
+
+def load_handlers() -> dict:
+    handlers: dict = {}
+    for name in JOB_MODULES:
+        path = Path(__file__).with_name(f"{name}.py")
+        if not path.exists():
+            continue
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        handlers.update(getattr(module, "HANDLERS", {}))
+    return handlers
+
+
+def run_job(api: Api, job: dict, handlers: dict, aside_bin: str) -> Outcome:
+    handler = handlers.get(job["kind"])
+    if handler is None:
+        return Outcome("failed", f"이 연결기는 '{job['kind']}' 작업을 모르네요. 연결기를 새로 받아 주세요.")
+    with tempfile.TemporaryDirectory(prefix=f"job{job['id']}-") as tmp:
+        ctx = Context(api, job, Path(tmp), aside_bin)
+        try:
+            outcome = handler(job, ctx)
+        except Exception as e:  # 작업 코드 오류: 실제로 됐는지 모르므로 확인 필요
+            return Outcome("needs_check", f"작업 중 오류가 나서 멈췄어요({type(e).__name__}). 실제로 됐는지 확인해 주세요.")
+    if outcome.status not in ("done", "failed", "needs_check"):
+        return Outcome("needs_check", "작업 결과를 알 수 없어요. 확인해 주세요.")
+    return outcome
+
+
+def send_result(api: Api, job_id: int, outcome: Outcome) -> None:
+    body = {"status": outcome.status, "message": outcome.message, "result": outcome.result}
+    for attempt in range(RESULT_RETRIES):
+        try:
+            api.json("POST", f"/api/agent/jobs/{job_id}/result", body)
+            return
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            if isinstance(e, urllib.error.HTTPError) and e.code < 500:
+                log(f"결과를 받지 않았어요(작업 {job_id}, HTTP {e.code})")
+                return
+            time.sleep(min(30, 2**attempt))
+    log(f"결과를 보내지 못했어요(작업 {job_id}). 서버에서 '확인 필요'로 바뀔 거예요.")
+
+
+def serve_once(api: Api, handlers: dict, aside_bin: str) -> bool:
+    """작업이 있으면 하나 하고 True."""
+    claimed = api.json("POST", "/api/agent/jobs/claim", {"kinds": sorted(handlers)})
+    job = claimed.get("job")
+    if not job:
+        return False
+    log(f"작업 {job['id']} 시작: {job['kind']}")
+    outcome = run_job(api, job, handlers, aside_bin)
+    log(f"작업 {job['id']} 끝: {outcome.status} {outcome.message}")
+    send_result(api, job["id"], outcome)
+    return True
+
+
+def log(text: str) -> None:
+    print(time.strftime("%H:%M:%S"), text, flush=True)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python scripts/agent.py")
+    parser.add_argument("cmd", choices=["serve", "ping"])
+    parser.add_argument("--server", default=os.environ.get("AGENT_SERVER", "http://localhost:8000"))
+    parser.add_argument("--once", action="store_true", help="작업 하나만 하고 끝낸다")
+    args = parser.parse_args(argv)
+
+    token = read_token()
+    if not token:
+        print("AGENT_TOKEN이 없어요(.env 또는 환경 변수)", file=sys.stderr)
+        return 2
+    api = Api(args.server, token)
+    handlers = load_handlers()
+    aside_bin = os.environ.get("ASIDE_BIN", "aside")
+
+    if args.cmd == "ping":
+        print(api.json("GET", "/api/agent/ping"), "연결기 작업:", sorted(handlers))
+        return 0
+
+    log(f"연결기 시작: {args.server}, 작업 {sorted(handlers) or '없음'}")
+    while True:
+        try:
+            did = serve_once(api, handlers, aside_bin)
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            log(f"서버에 연결하지 못했어요: {e}")
+            did = False
+        if args.once:
+            return 0
+        time.sleep(1 if did else POLL_SECONDS)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

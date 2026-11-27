@@ -44,6 +44,11 @@
 - 백엔드: `cd backend && ..\.venv\Scripts\uvicorn app.main:app --port 8000`(시작할 때 DB를 최신으로 올린다. DB는 `backend/data/dev.db`)
   - 회사 PC Windows에서는 `--reload`를 쓰지 않는다. 다시 켤 때 옛 프로세스가 8000번 포트를 쥔 채 남아 옛 코드로 응답했다(2026-11-27). 코드를 합친 뒤에는 백엔드를 껐다 켠다.
 - 프런트: `cd frontend && npm run dev`(http://localhost:3000)
+- Aside 연결기(작업 줄)
+  - 계정마다 Aside 프로필을 정한다: `aside host profiles`로 id를 보고 `cd backend && ..\.venv\Scripts\python -m app.users set-profile --username <아이디> --profile <id>`
+  - `.env`에 `AGENT_TOKEN`을 넣는다.
+  - 연결기 실행: `.venv\Scripts\python scripts\agent.py serve`(확인만 할 때는 `ping`)
+  - 작업 코드는 `scripts/asap_jobs.py`, `scripts/pdd_jobs.py`의 `HANDLERS`에 둔다.
 - 테스트: `cd backend && ..\.venv\Scripts\python -X utf8 -m pytest -q -p no:cacheprovider`, 프런트 타입 검사는 `cd frontend && npm run typecheck`
 - DB 표 변경: `models.py`를 고친 뒤 `cd backend && ..\.venv\Scripts\alembic revision --autogenerate --rev-id 00NN -m "영문_요약"`로 리비전을 만들고 내용을 검토한다. `alembic.ini`는 ASCII로만 쓴다.
 

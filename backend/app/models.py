@@ -24,6 +24,8 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(200))
     is_admin: Mapped[bool] = mapped_column(default=False)
     active: Mapped[bool] = mapped_column(default=True)
+    # 이 계정의 Aside 브라우저 프로필 id(aside host profiles). 비어 있으면 연결기가 이 계정 작업을 하지 않는다.
+    aside_profile: Mapped[str] = mapped_column(String(100), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
 
@@ -45,6 +47,8 @@ class AsapSettings(Base):
     business_no: Mapped[str] = mapped_column(String(10), default="")  # 사업자번호(판매용, 나중)
     # 바로 전 묶음의 운송방법(29 해운인천 / 31 평택해운). 다음 묶음은 이와 다른 항구가 기본이다.
     last_ship_method: Mapped[int | None] = mapped_column(default=None)
+    # 에이셉 올리기에서 [신청하기]까지 누를지(docs/tasks/asap-upload.md 2단계). 기본은 신청 직전까지만.
+    auto_submit: Mapped[bool] = mapped_column(default=False, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
 
@@ -62,6 +66,8 @@ class Bundle(Base):
     # draft(모으는 중) → excel_made(엑셀 만듦) → applied(에이셉 신청함) → arrived(입고) → shipping_paid(배송비 냄)
     status: Mapped[str] = mapped_column(String(20), default="draft")
     note: Mapped[str] = mapped_column(Text, default="")
+    # 에이셉 신청서 번호(GR…, 여러 개면 쉼표). Aside 올리기 결과나 사람이 적는다.
+    asap_request_no: Mapped[str] = mapped_column(String(200), default="", server_default="")
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
@@ -118,3 +124,26 @@ class OrderItem(Base):
     memo: Mapped[str] = mapped_column(String(300), default="")  # AE 입고메모
 
     order: Mapped[Order] = relationship(back_populates="items")
+
+
+class Job(Base):
+    """Aside 작업 줄. 서버가 만들고, PC 연결기(scripts/agent.py)가 가져가 실행한 뒤 결과를 보낸다.
+
+    kind 예: "asap_upload"(에이셉 엑셀 올리기), 나중에 "pdd_import"(핀둬둬 주문·운송장 읽기).
+    status: queued → running → done / failed / needs_check(결과를 모름, 다시 하지 않음) / cancelled
+    payload, result는 JSON 글자. 개인정보·통관번호는 넣지 않는다(작업 코드가 필요하면 서버에 따로 묻는다).
+    """
+
+    __tablename__ = "jobs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(40), index=True)
+    status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
+    bundle_id: Mapped[int | None] = mapped_column(ForeignKey("bundles.id", ondelete="SET NULL"), index=True)
+    payload: Mapped[str] = mapped_column(Text, default="{}")
+    result: Mapped[str] = mapped_column(Text, default="{}")
+    message: Mapped[str] = mapped_column(Text, default="")  # 사람에게 보일 한 줄(멈춘 이유 등)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    claimed_at: Mapped[datetime | None] = mapped_column(default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(default=None)

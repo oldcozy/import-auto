@@ -1,0 +1,122 @@
+"""연결기용 API(Bearer AGENT_TOKEN)와 화면용 작업 보기.
+
+연결기
+- GET  /api/agent/ping                                      → 연결 확인(마지막 접속 시각을 남긴다)
+- POST /api/agent/jobs/claim {kinds}                        → {job: {id, kind, bundle_id, payload, aside_profile} | null}
+- POST /api/agent/jobs/{id}/result {status, result, message} → {accepted, status}
+  status: done / failed / needs_check. 이미 끝난 작업이면 accepted=false(같은 요청 재전송은 연결기가 성공으로 본다).
+- 기능별 연결기 API(예: 올릴 엑셀 받기)는 각 기능 라우터에서 require_agent로 막아 만든다.
+화면
+- GET  /api/jobs?kind=&bundle_id=   → 내 작업 최근 20개, 연결기 상태, 내 Aside 프로필이 정해졌는지
+- POST /api/jobs/{id}/cancel        → queued일 때만
+"""
+
+import hmac
+import time
+
+from fastapi import APIRouter, Depends, Header, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app import models
+from app.agent import jobs
+from app.auth import current_user
+from app.config import get_settings
+from app.db import get_session
+
+router = APIRouter(prefix="/api")
+_last_seen: dict[str, float] = {}
+ONLINE_SECONDS = 60
+
+
+def require_agent(authorization: str = Header("")) -> None:
+    token = get_settings().agent_token
+    if not token:
+        raise HTTPException(503, "서버에 AGENT_TOKEN이 없어 연결기를 쓸 수 없어요")
+    given = authorization.removeprefix("Bearer ").strip()
+    if not hmac.compare_digest(given.encode(), token.encode()):
+        raise HTTPException(401, "연결기 토큰이 맞지 않아요")
+    _last_seen["agent"] = time.time()
+
+
+def agent_state() -> dict:
+    seen = _last_seen.get("agent")
+    return {
+        "online": bool(seen and time.time() - seen < ONLINE_SECONDS),
+        "last_seen_seconds_ago": int(time.time() - seen) if seen else None,
+    }
+
+
+class ClaimIn(BaseModel):
+    kinds: list[str] = Field(default_factory=list, max_length=20)
+
+
+class ResultIn(BaseModel):
+    status: str
+    result: dict = Field(default_factory=dict)
+    message: str = Field("", max_length=2000)
+
+
+@router.get("/agent/ping", dependencies=[Depends(require_agent)])
+def ping() -> dict:
+    return {"ok": True, "kinds": jobs.known_kinds()}
+
+
+@router.post("/agent/jobs/claim", dependencies=[Depends(require_agent)])
+def claim(body: ClaimIn, session: Session = Depends(get_session)) -> dict:
+    job = jobs.claim(session, body.kinds)
+    session.commit()
+    if job is None:
+        return {"job": None}
+    owner = session.get(models.User, job.owner_id)
+    return {
+        "job": {
+            "id": job.id,
+            "kind": job.kind,
+            "bundle_id": job.bundle_id,
+            "payload": jobs.loads(job.payload),
+            "aside_profile": owner.aside_profile if owner else "",
+        }
+    }
+
+
+@router.post("/agent/jobs/{job_id}/result", dependencies=[Depends(require_agent)])
+def result(job_id: int, body: ResultIn, session: Session = Depends(get_session)) -> dict:
+    if body.status not in jobs.RESULT_STATUSES:
+        raise HTTPException(400, "status는 done, failed, needs_check 중 하나예요")
+    job = session.get(models.Job, job_id)
+    if job is None:
+        raise HTTPException(404, "작업이 없어요")
+    accepted = jobs.finish(session, job, body.status, body.result, body.message)
+    session.commit()
+    return {"accepted": accepted, "status": job.status}
+
+
+@router.get("/jobs")
+def list_jobs(
+    kind: str | None = None,
+    bundle_id: int | None = None,
+    user: models.User = Depends(current_user),
+    session: Session = Depends(get_session),
+) -> dict:
+    jobs.mark_stale(session)
+    session.commit()
+    query = select(models.Job).where(models.Job.owner_id == user.id)
+    if kind:
+        query = query.where(models.Job.kind == kind)
+    if bundle_id is not None:
+        query = query.where(models.Job.bundle_id == bundle_id)
+    rows = session.scalars(query.order_by(models.Job.id.desc()).limit(20)).all()
+    return {"jobs": [jobs.job_out(j) for j in rows], "agent": agent_state(), "has_profile": bool(user.aside_profile)}
+
+
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    job = session.get(models.Job, job_id)
+    if job is None or job.owner_id != user.id:
+        raise HTTPException(404, "작업이 없어요")
+    if not jobs.cancel(session, job):
+        raise HTTPException(409, "이미 시작했거나 끝난 작업은 멈출 수 없어요")
+    session.commit()
+    return jobs.job_out(job)
