@@ -163,9 +163,48 @@ def test_same_item_many_warns():
     assert sum("5개 이상" in w for w in five.warnings) == 1
 
 
-def test_missing_tracking_only_warns():
-    result = build([Bundle("1", [item(tracking_no="")])])
-    assert any("운송장" in w for w in result.warnings)
+def test_missing_tracking_blocks():
+    # 에이셉은 트래킹 번호로 입고 물건을 찾는다. 없으면 '미트레킹 입고대기'로 빠지므로 막는다.
+    with pytest.raises(ExcelError) as e:
+        build([Bundle("261127-1", [item(tracking_no="", order_no="SAMPLE-0001")])])
+    assert any(
+        p.startswith("묶음 261127-1 주문 SAMPLE-0001: 트래킹 번호가 없어요") and "미트레킹 입고대기" in p
+        for p in e.value.problems
+    )
+
+
+def test_missing_tracking_names_order_by_item_when_no_order_no():
+    with pytest.raises(ExcelError) as e:
+        build([Bundle("1", [item(tracking_no=" ", order_no="", name_en="golf bag")])])
+    assert any("주문 golf bag:" in p for p in e.value.problems)
+
+
+def test_missing_tracking_once_per_order():
+    same_order = dict(tracking_no="", order_no="SAMPLE-0002")
+    with pytest.raises(ExcelError) as e:
+        build([Bundle("1", [item(**same_order), item(**same_order, size="L")])])
+    assert sum("트래킹" in p for p in e.value.problems) == 1
+
+
+@pytest.mark.parametrize("bad", ["SF12", "SF5140972469632!", "顺丰1234567890", "A" * 41])
+def test_bad_tracking_format_blocks(bad):
+    with pytest.raises(ExcelError) as e:
+        build([Bundle("1", [item(tracking_no=bad)])])
+    assert any("트래킹 번호 형식" in p for p in e.value.problems)
+
+
+@pytest.mark.parametrize(
+    "good, written",
+    [
+        ("SF0000000000001", "SF0000000000001"),
+        ("JT 0000 0000 0001", "JT000000000001"),
+        ("DPK000000000001", "DPK000000000001"),
+        ("ABC-12345", "ABC-12345"),
+    ],
+)
+def test_good_tracking_formats(good, written):
+    result = build([Bundle("1", [item(tracking_no=good)])])
+    assert cell(sheet_of(result.content), 2, "U") == written  # 공백은 지워서 적는다
 
 
 @pytest.mark.parametrize(

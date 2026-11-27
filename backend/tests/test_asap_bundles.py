@@ -304,7 +304,7 @@ def test_update_note_and_ship_method(logged_in):
 
 def test_detail_check_shows_missing_and_warnings(logged_in):
     b = new_bundle(logged_in)
-    o = make_order(tracking_no="")
+    o = make_order()
     with SessionLocal() as s:
         s.get(models.Order, o).items[0].unit_price_cny = Decimal("2000")  # 약 280달러
         s.commit()
@@ -314,12 +314,46 @@ def test_detail_check_shows_missing_and_warnings(logged_in):
     assert any("개인통관고유부호" in m for m in check["missing"])
     assert any("수취인" in m for m in check["missing"])
     assert any("150달러" in w for w in check["warnings"])
-    assert any("운송장" in w for w in check["warnings"])
     assert check["errors"] == []
 
     setup_settings(logged_in)
     check = logged_in.get(f"/api/bundles/{b['id']}").json()["check"]
     assert check["missing"] == [] and check["can_download"] is True  # 알림은 막지 않는다
+
+
+def test_missing_tracking_can_be_added_but_blocks_excel(logged_in):
+    setup_settings(logged_in)
+    b = new_bundle(logged_in)
+    ok = make_order(pdd_order_no="SAMPLE-0001")
+    missing = make_order(pdd_order_no="SAMPLE-0002", tracking_no="", items=2)
+    bad = make_order(pdd_order_no="", tracking_no="SF12")
+
+    available = logged_in.get(f"/api/bundles/{b['id']}").json()["available_orders"]
+    by_id = {o["id"]: o for o in available}
+    assert by_id[ok]["tracking_problem"] is None
+    assert by_id[missing]["tracking_problem"] == "missing"
+    assert by_id[bad]["tracking_problem"] == "invalid"
+
+    r = add(logged_in, b["id"], ok, missing, bad)
+    assert r.status_code == 200  # 넣을 수는 있다
+    detail = r.json()
+    assert detail["tracking_problem_count"] == 2
+    errors = detail["check"]["errors"]
+    no = b["bundle_no"]
+    # 한 주문의 물건 두 줄이어도 한 번만
+    assert sum(e.startswith(f"묶음 {no} 주문 SAMPLE-0002: 트래킹 번호가 없어요") for e in errors) == 1
+    # 주문번호가 없으면 첫 물건 이름으로
+    assert any(e.startswith(f"묶음 {no} 주문 Cotton T-shirt 1: 트래킹 번호 형식") for e in errors)
+    assert detail["check"]["can_download"] is False
+    assert logged_in.get("/api/bundles").json()[0]["tracking_problem_count"] == 2
+
+    r = logged_in.post(f"/api/bundles/{b['id']}/excel")
+    assert r.status_code == 400
+    assert any("미트레킹 입고대기" in p for p in r.json()["problems"])
+
+    logged_in.delete(f"/api/bundles/{b['id']}/orders/{missing}")
+    logged_in.delete(f"/api/bundles/{b['id']}/orders/{bad}")
+    assert logged_in.post(f"/api/bundles/{b['id']}/excel").status_code == 200
 
 
 def test_detail_check_item_errors(logged_in):

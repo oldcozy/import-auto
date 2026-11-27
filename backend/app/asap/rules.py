@@ -35,6 +35,8 @@ DUTY_FREE_USD = Decimal("150")  # 중국발 개인통관 면세 한도
 SAME_ITEM_WARN_QTY = 5  # 같은 물건을 이만큼 담으면 판매 목적으로 보일 수 있다
 
 _PERSONAL_CUSTOMS_NO = re.compile(r"^P\d{12}$")
+# 핀둬둬 트래킹 번호(중국 택배 운송장). 공백을 지운 뒤 검사한다. 예: SF…, JT…, YT…, DPK…
+_TRACKING_NO = re.compile(r"^[A-Za-z0-9-]{8,40}$")
 # 영문상품명: 통관에 쓰이므로 영문·숫자·흔한 기호만
 _NAME_EN = re.compile(r"^[A-Za-z0-9 .,()\-/&+'%#:]+$")
 
@@ -73,6 +75,7 @@ class Item:
     local_shipping_cny: Decimal = Decimal("0")  # AB 현지운송료
     memo: str = ""  # AE 입고메모(검수 때 볼 것)
     hs_name: str = ""  # P 품목(HS)
+    order_label: str = ""  # 알림에 쓸 주문 이름(엑셀에는 안 적음). 비면 주문번호·상품명
 
 
 @dataclass
@@ -150,6 +153,42 @@ def check_item(item: Item, where: str) -> list[str]:
     return errors
 
 
+def normalize_tracking_no(value: str) -> str:
+    """공백을 지운 트래킹 번호."""
+    return re.sub(r"\s+", "", value or "")
+
+
+def tracking_problem(tracking_no: str) -> str | None:
+    """트래킹 번호 검사. 문제가 없으면 None, 있으면 '없음'/'형식' 중 무엇인지 문구 꼬리."""
+    value = normalize_tracking_no(tracking_no)
+    if not value:
+        return (
+            "트래킹 번호가 없어요. 에이셉은 이 번호로 물건을 찾아요"
+            "(없으면 '미트레킹 입고대기'로 빠져요). 구매 목록에서 적어 주세요."
+        )
+    if not _TRACKING_NO.match(value):
+        return "트래킹 번호 형식이 맞지 않아요(영문·숫자·- 8~40자). 구매 목록에서 고쳐 주세요."
+    return None
+
+
+def order_name(item: Item) -> str:
+    """사람이 주문을 알아볼 이름: 핀둬둬 주문번호, 없으면 첫 물건 이름."""
+    return item.order_label.strip() or item.order_no.strip() or item.name_en.strip() or "(이름 없음)"
+
+
+def check_tracking(bundle: Bundle) -> list[str]:
+    """에이셉은 핀둬둬 트래킹 번호로 입고된 물건을 신청서와 맞춘다. 없거나 틀리면 막는다.
+    한 주문의 물건 줄은 같은 번호를 쓰므로 주문(주문번호)마다 한 번만 알린다."""
+    problems = []
+    for item in bundle.items:
+        problem = tracking_problem(item.tracking_no)
+        if problem:
+            text = f"묶음 {bundle.bundle_no} 주문 {order_name(item)}: {problem}"
+            if text not in problems:
+                problems.append(text)
+    return problems
+
+
 def check_bundles(bundles: list[Bundle], usd_per_cny: Decimal) -> Check:
     """개인용 묶음 검사."""
     result = Check()
@@ -190,8 +229,8 @@ def check_bundles(bundles: list[Bundle], usd_per_cny: Decimal) -> Check:
         for n, item in enumerate(bundle.items, start=1):
             where = f"{label} {n}번째 물건"
             item_errors.extend(check_item(item, where))
-            if not item.tracking_no.strip():
-                result.warnings.append(f"{where}: 운송장 번호가 없어요. 에이셉에서 나중에 넣어야 해요.")
+        # 트래킹 번호 막힘은 주문마다 한 번만 알리고, 금액 알림은 그대로 보인다.
+        result.errors.extend(check_tracking(bundle))
         if item_errors:
             result.errors.extend(item_errors)
             continue
