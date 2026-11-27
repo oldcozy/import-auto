@@ -182,3 +182,5 @@ textarea { min-height: 96px; }
 .chips { display: flex; gap: 6px; overflow-x: auto; margin: 4px 0 12px; padding-bottom: 2px; }
 .chip { flex: none; min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font: inherit; font-size: 0.9rem; cursor: pointer; }
 .chip.active { border-color: var(--accent); color: var(--accent); font-weight: 700; }
+/* 아래 버튼 줄 위의 한 줄 안내(왜 누를 수 없는지 등) */
+.sticky-actions > .hint { max-width: 640px; margin: 0 auto 6px; font-size: 0.85rem; color: var(--muted); }
