@@ -1,7 +1,7 @@
 {
-  "name": "들여오기",
-  "short_name": "들여오기",
-  "description": "핀둬둬에서 고르고, 에이셉으로 들여오기",
+  "name": "루다",
+  "short_name": "루다",
+  "description": "핀둬둬에서 고르고, 에이셉으로 들여오는 루다",
   "lang": "ko",
   "start_url": "/",
   "scope": "/",

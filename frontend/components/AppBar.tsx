@@ -26,7 +26,7 @@ export default function AppBar() {
     <>
       <header className="appbar">
         <Link href="/" className="appbar-title">
-          들여오기
+          루다
         </Link>
         <button type="button" className="btn ghost small" onClick={logout}>
           로그아웃

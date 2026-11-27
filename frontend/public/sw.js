@@ -3,7 +3,7 @@ self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
 self.addEventListener("push", (event) => {
-  let data = { title: "들여오기", body: "", url: "/" };
+  let data = { title: "루다", body: "", url: "/" };
   try {
     data = { ...data, ...event.data.json() };
   } catch (e) {

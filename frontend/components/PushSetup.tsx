@@ -82,14 +82,14 @@ export default function PushSetup() {
         <p>
           <strong>홈 화면에 추가해 주세요.</strong> 그래야 알림을 받을 수 있어요.
         </p>
-        <p>사파리 아래 [공유] 단추 → [홈 화면에 추가]를 누른 뒤, 홈 화면의 &lsquo;들여오기&rsquo;로 열어 주세요.</p>
+        <p>사파리 아래 [공유] 단추 → [홈 화면에 추가]를 누른 뒤, 홈 화면의 &lsquo;루다&rsquo;로 열어 주세요.</p>
       </div>
     );
   }
   if (state === "denied") {
     return (
       <div className="notice warn" role="note">
-        <p>알림이 꺼져 있어요. 휴대폰 설정 → 알림에서 &lsquo;들여오기&rsquo;(또는 브라우저) 알림을 켜 주세요.</p>
+        <p>알림이 꺼져 있어요. 휴대폰 설정 → 알림에서 &lsquo;루다&rsquo;(또는 브라우저) 알림을 켜 주세요.</p>
       </div>
     );
   }

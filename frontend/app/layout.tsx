@@ -4,12 +4,12 @@ import ServiceWorker from "../components/ServiceWorker";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "들여오기",
-  description: "핀둬둬에서 고르고, 에이셉으로 들여오기",
+  title: "루다",
+  description: "핀둬둬에서 고르고, 에이셉으로 들여오는 루다",
   manifest: "/manifest.webmanifest",
   icons: { icon: "/icon-192.png", apple: "/icon-180.png" },
   // 아이폰 홈 화면에 추가했을 때 앱처럼(주소창 없이) 열리게
-  appleWebApp: { capable: true, title: "들여오기", statusBarStyle: "default" },
+  appleWebApp: { capable: true, title: "루다", statusBarStyle: "default" },
 };
 
 export const viewport: Viewport = {
