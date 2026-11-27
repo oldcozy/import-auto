@@ -209,6 +209,8 @@ class Candidate(Base):
     goods_id: Mapped[str] = mapped_column(String(50), default="", index=True)
     title: Mapped[str] = mapped_column(String(300), default="")
     image_url: Mapped[str] = mapped_column(String(500), default="")
+    # 상품 사진 주소 목록(JSON, 최대 10장). 사진은 서버에 저장하지 않고 핀둬둬 주소만 둔다.
+    images_json: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
     price_cny: Mapped[Decimal | None] = mapped_column(Money, default=None)  # 고를 때 본 가격
     options_json: Mapped[str] = mapped_column(Text, default="[]")  # 고를 수 있는 옵션(색상·사이즈 등)
     sales_text: Mapped[str] = mapped_column(String(100), default="")  # 판매량(화면 글 그대로)
