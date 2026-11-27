@@ -2,6 +2,7 @@
 계약은 docs/tasks/pdd-pick-pay.md.
 
 pdd_pick: 요청사항에 맞는 상품을 Aside(AI 브라우저, aside exec)가 핀둬둬에서 '읽기만' 하며 골라 온다.
+pdd_images: 사진 1장 이하 후보의 상품 페이지에서 큰 사진을 최대 10장 읽는다(읽기만).
 pdd_cart_import: 핀둬둬 장바구니를 읽기만 해서 후보로 넘긴다(옵션·수량 그대로). 장바구니는 지우거나 바꾸지 않는다.
 pdd_import: 내 주문·Track order를 읽기만 해서 구매 목록을 만들거나 채운다(아래 pdd_import 설명).
 pdd_pay: 승인한 주문서대로 결제 화면까지 가서 대조하고, pay=true일 때만 직전 재대조 뒤 Pay Now를 한 번 누른다(아래 pdd_pay 설명).
@@ -728,6 +729,108 @@ def run_cart(job: dict, ctx) -> Outcome:
         "stage": "cart", "items": items[: MAX_CANDIDATES * 2]})
 
 
+# ---------------------------------------------------------------- pdd_images
+#
+# 사진이 1장 이하인 후보의 상품 페이지를 열어 큰 사진 줄(위쪽 갤러리)의 주소를 최대 10장 모은다. 읽기만 한다.
+# 정해진 칸만 읽으면 되므로 aside repl 한 번에 상품을 차례로 연다(openTab → page.goto, page.evaluate).
+# 상품 하나가 실패해도 나머지는 계속하고, 모은 것은 서버(POST /api/agent/pdd/images/{job_id})에 보낸다.
+# 보안 확인·로그인 화면이 나오면 거기서 멈추고(지금까지 모은 것은 보냄) need_admin으로 알린다.
+# 금지: 장바구니 담기·구매·옵션 바꾸기 등 아무 버튼도 누르지 않는다(이 코드는 클릭이 없다).
+#
+# 첫 실제 확인 때 볼 것: 큰 사진 줄을 고르는 기준(화면 너비 절반 이상 + 페이지 위쪽), 사진 주소 모양(CDN 크기 접미사).
+
+IMAGES_PER_ITEM = 10
+MAX_IMAGE_ITEMS = 40
+
+_IMAGES_JS = r"""
+// step: images
+const out = await (async () => {
+  const results = {};
+  const failed = [];
+  for (const item of P.items) {
+    try {
+      if (!page) await openTab(item.url);
+      else await page.goto(item.url, { waitUntil: "domcontentloaded", timeout: 30000 });
+      await settle(8000);
+      const g = await guard();
+      if (g) return { stage: g, results, failed };
+      const urls = await page.evaluate((max) => {
+        const seen = new Set();
+        const out = [];
+        const vw = window.innerWidth || 375;
+        const top = (window.innerHeight || 800) * 1.5;  // 위쪽 큰 사진 줄
+        for (const img of Array.from(document.images)) {
+          const src = img.currentSrc || img.src || "";
+          if (!src.startsWith("https://")) continue;
+          const r = img.getBoundingClientRect();
+          const wide = Math.max(r.width, img.naturalWidth || 0) >= vw * 0.5;
+          if (!wide || r.top + window.scrollY > top) continue;
+          const key = src.split("?")[0];
+          if (seen.has(key)) continue;
+          seen.add(key);
+          out.push(src);
+          if (out.length >= max) break;
+        }
+        return out;
+      }, P.max);
+      results[String(item.candidate_id)] = urls;
+    } catch (e) {
+      failed.push(item.candidate_id);
+    }
+  }
+  return { stage: "images", results, failed };
+})();
+console.log(JSON.stringify(out));
+"""
+
+
+def images_script(items: list[dict]) -> str:
+    params = {"items": items, "max": IMAGES_PER_ITEM}
+    common_js = _COMMON_JS.split("function numbers(")[0]  # P, settle, guard만 쓴다(결제 화면 코드는 넣지 않음)
+    return common_js.replace("__PARAMS__", json.dumps(params, ensure_ascii=False)) + _IMAGES_JS
+
+
+def run_images(job: dict, ctx) -> Outcome:
+    payload = job.get("payload") or {}
+    raw = payload.get("items") if isinstance(payload.get("items"), list) else []
+    items = []
+    for item in raw[:MAX_IMAGE_ITEMS]:
+        if not isinstance(item, dict) or not isinstance(item.get("candidate_id"), int):
+            continue
+        url = item.get("url")
+        try:
+            parts = urlsplit(url) if isinstance(url, str) else None
+        except ValueError:
+            parts = None
+        if parts is None or parts.scheme != "https" or (parts.hostname or "") not in PDD_HOSTS:
+            continue
+        items.append({"candidate_id": item["candidate_id"], "url": url})
+    if not items:
+        return Outcome("failed", "사진을 가져올 물건이 없어요.", {"stage": "bad_payload"})
+    run = ctx.aside_repl(images_script(items), timeout_s=60 + 40 * len(items))
+    out = repl_output(run)
+    stage = out.get("stage")
+    results = out.get("results") if isinstance(out.get("results"), dict) else {}
+    failed = out.get("failed") if isinstance(out.get("failed"), list) else []
+    if stage not in ("images", *STOP_MESSAGES):
+        return Outcome("failed", "상품 사진을 읽지 못했어요.", {"stage": "images_error"})
+    summary = {"saved": 0, "skipped": 0}
+    if results:
+        try:
+            reply = ctx.api.json("POST", f"/api/agent/pdd/images/{job['id']}", {"images": results})
+            if isinstance(reply, dict):
+                summary = {k: reply.get(k, 0) for k in ("saved", "skipped")}
+        except urllib.error.HTTPError as e:
+            return Outcome("failed", f"서버가 사진을 받지 않았어요(HTTP {e.code}).", {"stage": "server_refused"})
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
+            return Outcome("failed", f"서버에 사진을 보내지 못했어요({type(e).__name__}).", {"stage": "server_error"})
+    result = {"stage": stage if stage in STOP_MESSAGES else "images", "read": len(results), "failed": len(failed), **summary}
+    if stage in STOP_MESSAGES:
+        return Outcome("failed", STOP_MESSAGES[stage], result)
+    return Outcome("done", f"사진을 {summary['saved']}개 물건에 더했어요." + (
+        f" {len(failed)}개는 못 읽었어요." if failed else ""), result)
+
+
 def with_admin_flag(handler):
     """로그인 화면·보안 확인으로 멈추면 result.need_admin=true를 넣는다(공용 jobs가 관리자에게 알린다)."""
 
@@ -746,4 +849,5 @@ HANDLERS = {
     "pdd_cart_import": with_admin_flag(run_cart),
     "pdd_pay": with_admin_flag(run_pay),
     "pdd_import": with_admin_flag(run_import),
+    "pdd_images": with_admin_flag(run_images),
 }
