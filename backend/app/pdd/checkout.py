@@ -140,6 +140,8 @@ def _pick_orders(session: Session, pick: models.PickRequest) -> dict:
                     "stage": str(result.get("stage") or ""),
                     "message": job.message,
                     "pay": bool(payload.get("pay")),
+                    # 결제 화면 탭이 Aside 브라우저에 남아 있음(화면에는 관리자에게만 보인다)
+                    "tab_left": bool(result.get("tab_left")),
                 }
                 if job
                 else None,

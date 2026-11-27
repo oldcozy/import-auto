@@ -292,7 +292,15 @@ export type PickOrder = {
   status: string;
   pdd_order_no: string;
   paid_total_cny: string | null;
-  pay_job: { id: number; status: AgentJob["status"]; stage: string; message: string; pay: boolean } | null;
+  pay_job: {
+    id: number;
+    status: AgentJob["status"];
+    stage: string;
+    message: string;
+    pay: boolean;
+    /** 결제 화면 탭이 Aside 브라우저에 남아 있다(관리자에게만 보인다) */
+    tab_left?: boolean;
+  } | null;
 };
 
 export type Pick = {

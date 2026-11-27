@@ -325,10 +325,11 @@ def test_result_paid_more_than_approved_needs_check(ready):
 
 def test_result_ready_keeps_approved(ready):
     job, order_id = approved_job(ready, auto_pay=False)
-    send(ready, job["id"], "done", {"stage": "ready"}, "대조 맞음")
+    send(ready, job["id"], "done", {"stage": "ready", "tab_left": True}, "대조 맞음")
     assert order_of(order_id).status == "approved"
     o = ready.get("/api/picks/current").json()["pick"]["orders"][0]
-    assert o["pay_job"] == {"id": job["id"], "status": "done", "stage": "ready", "message": "대조 맞음", "pay": False}
+    assert o["pay_job"] == {"id": job["id"], "status": "done", "stage": "ready", "message": "대조 맞음", "pay": False,
+                            "tab_left": True}
 
 
 def test_result_mismatch_failed(ready):

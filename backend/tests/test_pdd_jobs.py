@@ -201,14 +201,18 @@ def readings(**kw):
     return r
 
 
-OPENED = receipt(json.dumps({"stage": "checkout_open"}))
+CHECKOUT_URL = "https://mobile.yangkeduo.com/order_checkout.html?goods_id=1001&sku_id=1"
+OPENED = receipt(json.dumps({"stage": "checkout_open", "url": CHECKOUT_URL}))
+TAB = {"target_id": "T-1", "tab_url": CHECKOUT_URL}
 PAID = {"stage": "clicked", "clicked": True, "success": True, "guard_after": None,
         "order_no": "231127-000000000000001", "paid_total_cny": "25.00"}
 
 
 def pay_scenario(aside, read=None, pay=None, exec_reply=None):
-    aside.scenario(exec=[exec_reply or OPENED], read=[read or {"stage": "read", "readings": readings()}],
-                   pay=[pay or PAID])
+    read = read or {"stage": "read", "readings": readings()}
+    if read.get("stage") == "read":
+        read = {**TAB, **read}  # 결제 화면 탭에 붙어 읽은 것(가짜)
+    aside.scenario(exec=[exec_reply or OPENED], read=[read], pay=[pay or PAID])
 
 
 def starts(api):
@@ -274,7 +278,8 @@ def test_pay_true_success(aside):
     api = FakeApi(pay_job(pay=True))
     out = run(api, aside.bin)
     assert out["status"] == "done"
-    assert out["result"] == {"stage": "paid", "order_no": "231127-000000000000001", "paid_total_cny": "25.00"}
+    assert out["result"] == {"stage": "paid", "order_no": "231127-000000000000001", "paid_total_cny": "25.00",
+                             "tab_left": True}
     assert aside.steps() == ["exec", "read", "pay"]
     # 서버 허락을 결과 보내기보다 먼저 받는다
     assert [p for p, _ in api.sent] == ["/api/agent/pdd/pay/21/start", "/api/agent/jobs/21/result"]
@@ -288,7 +293,7 @@ def test_pay_true_start_refused_does_not_click(aside):
     pay_scenario(aside)
     api = FakeApi(pay_job(pay=True), start_reply={"ok": False})
     out = run(api, aside.bin)
-    assert out["status"] == "failed" and out["result"] == {"stage": "start_refused", "clicked": False}
+    assert out["status"] == "failed" and out["result"] == {"stage": "start_refused", "clicked": False, "tab_left": True}
     assert "pay" not in aside.steps()
     body = io.BytesIO('{"detail": "이미 결제를 시도한 주문서예요"}'.encode())
     err = urllib_error.HTTPError("u", 409, "x", {}, body)
@@ -546,3 +551,70 @@ def test_images_repl_error_and_bad_payload(aside):
     assert out["status"] == "failed" and out["result"]["stage"] == "images_error"
     out = run(FakeApi(images_job(items=[])), aside.bin)
     assert out["status"] == "failed" and out["result"]["stage"] == "bad_payload"
+
+
+
+# ---------------------------------------------------------------- 결제 화면 탭 찾기·붙기(listBrowserTabs → attachBrowserTab)
+
+
+def test_open_prompt_asks_to_keep_tab_and_report_url(aside):
+    pay_scenario(aside)
+    run(FakeApi(pay_job(pay=False)), aside.bin)
+    prompt = aside.calls()[0]["argv"][-1]
+    assert "그 탭을 그대로 두고 멈추세요" in prompt and "탭의 주소(URL)를 답에 적으세요" in prompt
+
+
+def test_read_attaches_to_reported_tab(aside):
+    pay_scenario(aside)
+    out = run(FakeApi(pay_job(pay=False)), aside.bin)
+    assert out["status"] == "done" and out["result"]["tab_left"] is True
+    code = aside.calls()[1]["code"]
+    assert "listBrowserTabs()" in code and "attachBrowserTab(" in code
+    assert json.dumps(CHECKOUT_URL) in code  # exec가 적은 주소로 찾는다
+    assert '"targetId": ""' in code  # read는 아직 탭 id를 모른다
+    assert "closeTab" not in code
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_no_tab_or_many_tabs_never_pays(aside, count):
+    pay_scenario(aside, read={"stage": "tab_not_found", "clicked": False, "count": count})
+    api = FakeApi(pay_job(pay=True))
+    out = run(api, aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == "tab_not_found"
+    assert out["result"]["clicked"] is False and "결제 화면을 찾지 못했어요" in out["message"]
+    assert "pay" not in aside.steps() and starts(api) == []
+
+
+def test_read_without_tab_info_never_pays(aside):
+    aside.scenario(exec=[OPENED], read=[{"stage": "read", "readings": readings()}], pay=[PAID])
+    api = FakeApi(pay_job(pay=True))
+    out = run(api, aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == "tab_not_found"
+    assert "pay" not in aside.steps() and starts(api) == []
+
+
+def test_pay_uses_same_tab_and_checks_url(aside):
+    pay_scenario(aside)
+    run(FakeApi(pay_job(pay=True)), aside.bin)
+    code = aside.calls()[2]["code"]
+    assert '"targetId": "T-1"' in code and json.dumps(CHECKOUT_URL) in code
+    # 같은 탭에 붙고 → 주소가 같은지 → 다시 대조 → 그다음에만 누른다
+    assert code.index("attachCheckout()", code.index("// step: pay")) < code.index('"tab_changed"') \
+        < code.index("mismatches(P.expect, readings)") < code.index(".click(")
+
+
+@pytest.mark.parametrize("reply, stage", [
+    ({"stage": "tab_changed", "clicked": False, "url_changed": True}, "tab_changed"),
+    ({"stage": "tab_not_found", "clicked": False, "count": 0}, "tab_not_found"),
+])
+def test_pay_step_tab_problems_are_failed_not_clicked(aside, reply, stage):
+    pay_scenario(aside, pay=reply)
+    out = run(FakeApi(pay_job(pay=True)), aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == stage and out["result"]["clicked"] is False
+
+
+def test_bad_checkout_url_falls_back_to_pattern(aside):
+    pay_scenario(aside, exec_reply=receipt(json.dumps({"stage": "checkout_open", "url": "https://evil.example.com/x"})))
+    run(FakeApi(pay_job(pay=False)), aside.bin)
+    code = aside.calls()[1]["code"]
+    assert "evil.example.com" not in code and '"checkoutUrl": ""' in code and "checkoutPattern" in code

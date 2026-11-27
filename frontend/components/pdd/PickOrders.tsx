@@ -34,7 +34,7 @@ function payState(o: PickOrder): { badge: string; cls: string; text: string } {
   return { badge: o.status, cls: "", text: job.message };
 }
 
-export default function PickOrders({ orders }: { orders: PickOrder[] }) {
+export default function PickOrders({ orders, isAdmin = false }: { orders: PickOrder[]; isAdmin?: boolean }) {
   return (
     <section className="section">
       <h2>결제한 것·결제 중</h2>
@@ -53,6 +53,9 @@ export default function PickOrders({ orders }: { orders: PickOrder[] }) {
                 {o.pay_job && !o.pay_job.pay && o.status !== "paid" && <span className="badge">결제 직전까지</span>}
               </div>
               {s.text && <span className="card-sub">{s.text}</span>}
+              {isAdmin && o.pay_job?.tab_left && (
+                <span className="card-sub muted">관리자용: 결제 화면 탭은 Aside 브라우저에 남아 있어요.</span>
+              )}
             </Link>
           );
         })}
