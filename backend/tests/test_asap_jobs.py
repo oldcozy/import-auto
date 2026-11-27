@@ -357,3 +357,111 @@ def test_parse_error_and_garbage():
     assert asap_jobs.parse(run) == {"stage": "repl_error", "error": "TypeError: x"}
     assert asap_jobs.parse(agent.AsideRun(0, "not json", "")) == {}
     assert asap_jobs.parse(agent.AsideRun(0, json.dumps({"run": {"content": [], "error": None}}), "")) == {}
+
+
+# ---------------------------------------------------------------- 신청 내역 판단(브라우저 코드를 node로 직접 돌림)
+# 가짜 aside는 정해 둔 JSON만 돌려주므로, '결과 없음' 판단 자체는 실제 history 코드를 가짜 page로 돌려 본다.
+
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+NODE = shutil.which("node")
+
+FAKE_PAGE_JS = r"""
+const SCENARIO = __SCENARIO__;
+let page = null;
+let current = null;
+function screenFor(url) {
+  const value = new URL(url).searchParams.get("value");
+  return { value, find: "it_local_invoice", text: "신청 내역", rows: 0, tbody: true, ...(SCENARIO[value] || {}) };
+}
+function makePage(url) {
+  let here = url;
+  current = screenFor(url);
+  const loc = (sel) => ({
+    count: async () => {
+      if (sel.includes("captcha") || sel.includes('type="password"')) return 0;
+      if (sel.includes('select[name="find"]') || sel.includes('input[name="value"]') || sel === "body") return 1;
+      if (sel === P.listBodySelector) return current.tbody ? 1 : 0;
+      return 0;  // noResultSelectors
+    },
+    inputValue: async () => (sel.includes('select[name="find"]') ? current.find : current.value),
+    innerText: async () => current.text,
+    locator: (child) => ({ count: async () => (child === ":scope > *" ? current.rows : 0) }),
+  });
+  return {
+    url: () => here,
+    goto: async (u) => { here = u; current = screenFor(u); },
+    waitForLoadState: async () => {},
+    locator: loc,
+  };
+}
+async function openTab(url) { page = makePage(url); }
+"""
+
+
+def run_history_js(tmp_path, scenario: dict, tracking=TRACKING) -> dict:
+    code = asap_jobs.history_script(tracking)
+    harness = FAKE_PAGE_JS.replace("__SCENARIO__", json.dumps(scenario, ensure_ascii=False))
+    # const P가 harness보다 먼저 있어야 하므로 P 선언 뒤에 harness를 넣는다
+    head, rest = code.split("\n", 2)[0:2], code.split("\n", 2)[2]
+    script = "\n".join(head) + "\n" + harness + "\n" + rest
+    path = tmp_path / "history.mjs"
+    path.write_text(script, encoding="utf-8")
+    proc = subprocess.run([NODE, str(path)], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+needs_node = pytest.mark.skipif(NODE is None, reason="node가 없어요")
+
+
+@needs_node
+def test_history_empty_list_means_none(tmp_path):
+    # 실제 확인: 결과가 없으면 안내 글 없이 tbody#nt_order_list_member가 비어 있다
+    out = run_history_js(tmp_path, {})
+    assert out == {"stage": "searched", "found": [], "none": TRACKING, "request_nos": []}
+
+
+@needs_node
+def test_history_row_with_number_means_found(tmp_path):
+    t = TRACKING[0]
+    out = run_history_js(tmp_path, {t: {"rows": 1, "text": f"GR0000000007 ... {t}(已验11.8大件2) ..."}})
+    assert out["found"] == [t]
+    assert out["none"] == [TRACKING[1]]
+    assert out["request_nos"] == ["GR0000000007"]
+
+
+@needs_node
+def test_history_rows_without_number_is_unconfirmed(tmp_path):
+    # 목록에 줄이 있는데 번호가 안 보이면 '없음'으로 보지 않는다
+    out = run_history_js(tmp_path, {TRACKING[0]: {"rows": 2, "text": "다른 신청서"}})
+    assert out == {"stage": "no_result_unconfirmed", "tracking": TRACKING[0]}
+
+
+@needs_node
+def test_history_missing_list_body_is_unconfirmed(tmp_path):
+    out = run_history_js(tmp_path, {TRACKING[0]: {"tbody": False}})
+    assert out["stage"] == "no_result_unconfirmed"
+
+
+@needs_node
+def test_history_no_result_text_means_none(tmp_path):
+    out = run_history_js(tmp_path, {t: {"tbody": False, "text": "검색 결과가 없습니다."} for t in TRACKING})
+    assert out["stage"] == "searched" and out["none"] == TRACKING
+
+
+@needs_node
+def test_history_search_form_changed(tmp_path):
+    out = run_history_js(tmp_path, {TRACKING[0]: {"find": "it_name"}})
+    assert out == {"stage": "search_form_mismatch", "reason": "find"}
+    out = run_history_js(tmp_path, {TRACKING[0]: {"value": "OTHER"}})
+    assert out == {"stage": "search_form_mismatch", "reason": "value"}
+
+
+def test_empty_list_result_continues_to_form(fake):
+    # 빈 목록 → searched/none 결과면 엑셀등록 화면으로 넘어간다
+    empty = {"stage": "searched", "found": [], "none": TRACKING, "request_nos": []}
+    body = fake.run({"history": [empty], "form": [FILLED_OK]})
+    assert body["status"] == "done" and body["result"]["stage"] == "ready"
+    assert "tbody#nt_order_list_member" in fake.calls()[0]["code"]
