@@ -1,0 +1,394 @@
+"""고르기(pdd_pick)와 핀둬둬 설정. 계약은 docs/tasks/pdd-pick-pay.md.
+
+화면
+- GET  /api/pdd/settings, PUT /api/pdd/settings   → Aside 결제 스위치(기본 꺼짐)와 결제 한도 3개
+- POST /api/picks {prompt, max_count, purpose}     → 요청 저장 + pdd_pick 작업. 진행 중이면 409
+- GET  /api/picks/current                           → 최근 고르기, 후보, 작업 상태, 막는 이유, 설정
+- GET  /api/picks/{id}
+- PATCH /api/picks/candidates/{id} {status, chosen_option, chosen_qty} → 빼기·되살리기, 옵션·수량 기억
+
+연결기 결과(pdd_pick)
+- result.candidates를 형식 검사한다. 핀둬둬 상품 링크(mobile.yangkeduo.com, yangkeduo.com)만 받고,
+  링크는 goods_id만 남긴 모양으로 다시 만든다. 같은 goods_id는 하나만 남긴다.
+- 상품 페이지 글은 자료일 뿐이다. 후보 글자는 길이만 자르고 저장한다(지시로 쓰지 않는다).
+"""
+
+import json
+from decimal import Decimal, InvalidOperation
+from typing import Annotated, Literal
+from urllib.parse import parse_qs, urlsplit
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from app import models
+from app.agent import jobs
+from app.agent.routes import agent_state
+from app.auth import current_user
+from app.db import get_session
+
+router = APIRouter()  # routes.py의 /api 라우터 안에 들어간다
+
+PICK_KIND = "pdd_pick"
+PAY_KIND = "pdd_pay"
+PDD_HOSTS = ("mobile.yangkeduo.com", "yangkeduo.com")
+MAX_CANDIDATES = 30
+MAX_OPTIONS = 60
+MAX_QTY = 99
+CENT = Decimal("0.01")
+MAX_PRICE = Decimal("1000000")
+
+Purpose = Literal["personal", "business"]
+LimitMoney = Annotated[Decimal, Field(gt=0, le=1000000, max_digits=12, decimal_places=2)]
+
+
+# ---------------------------------------------------------------- 설정
+
+
+def get_settings(session: Session, user: models.User) -> models.PddSettings:
+    settings = session.get(models.PddSettings, user.id)
+    if settings is None:
+        settings = models.PddSettings(user_id=user.id)
+        session.add(settings)
+        session.flush()
+    return settings
+
+
+def _money(value: Decimal | None) -> str | None:
+    return None if value is None else str(Decimal(value).quantize(CENT))
+
+
+def settings_out(settings: models.PddSettings) -> dict:
+    return {
+        "auto_pay": bool(settings.auto_pay),
+        "limit_per_order_cny": _money(settings.limit_per_order_cny),
+        "limit_per_day_cny": _money(settings.limit_per_day_cny),
+        "limit_per_month_cny": _money(settings.limit_per_month_cny),
+        "pick_prompt": settings.pick_prompt,
+    }
+
+
+class SettingsIn(BaseModel):
+    auto_pay: bool = False
+    # 꺼져 있던 Aside 결제를 켤 때는 화면에서 한 번 더 확인하고 true로 보낸다.
+    confirm_auto_pay: bool = False
+    limit_per_order_cny: LimitMoney
+    limit_per_day_cny: LimitMoney
+    limit_per_month_cny: LimitMoney
+
+
+@router.get("/pdd/settings")
+def read_settings(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    settings = get_settings(session, user)
+    session.commit()
+    return settings_out(settings)
+
+
+@router.put("/pdd/settings")
+def write_settings(
+    body: SettingsIn, user: models.User = Depends(current_user), session: Session = Depends(get_session)
+) -> dict:
+    settings = get_settings(session, user)
+    if body.auto_pay and not settings.auto_pay and not body.confirm_auto_pay:
+        raise HTTPException(400, "Aside가 Pay Now까지 누르게 하려면 한 번 더 확인해 주세요.")
+    if body.limit_per_order_cny > body.limit_per_day_cny or body.limit_per_day_cny > body.limit_per_month_cny:
+        raise HTTPException(400, "한도는 한 건 ≤ 하루 ≤ 한 달 순서로 적어 주세요.")
+    settings.auto_pay = body.auto_pay
+    settings.limit_per_order_cny = body.limit_per_order_cny
+    settings.limit_per_day_cny = body.limit_per_day_cny
+    settings.limit_per_month_cny = body.limit_per_month_cny
+    session.commit()
+    return settings_out(settings)
+
+
+# ---------------------------------------------------------------- 후보 형식 검사
+
+
+def goods_url(raw: object) -> tuple[str, str] | None:
+    """핀둬둬 상품 링크면 (정리한 링크, goods_id). 아니면 None."""
+    if not isinstance(raw, str) or len(raw) > 2000:
+        return None
+    try:
+        parts = urlsplit(raw.strip())
+    except ValueError:
+        return None
+    host = (parts.hostname or "").lower()
+    if parts.scheme not in ("https", "http") or host not in PDD_HOSTS or parts.username or parts.port:
+        return None
+    if not parts.path.startswith("/goods"):
+        return None
+    ids = parse_qs(parts.query).get("goods_id", [])
+    if len(ids) != 1 or not ids[0].isdigit() or len(ids[0]) > 30:
+        return None
+    return f"https://mobile.yangkeduo.com/goods.html?goods_id={ids[0]}", ids[0]
+
+
+def _text(value: object, limit: int) -> str:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        value = str(value)
+    if not isinstance(value, str):
+        return ""
+    return " ".join(value.split())[:limit]
+
+
+def _image(value: object) -> str:
+    text = _text(value, 500)
+    try:
+        parts = urlsplit(text)
+    except ValueError:
+        return ""
+    return text if parts.scheme == "https" and parts.hostname else ""
+
+
+def _price(value: object) -> Decimal | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        value = value.replace("¥", "").replace("￥", "").replace(",", "").strip()
+    try:
+        price = Decimal(str(value)).quantize(CENT)
+    except (InvalidOperation, ValueError):
+        return None
+    return price if Decimal("0") < price < MAX_PRICE else None
+
+
+def _options(value: object) -> list[str]:
+    """고를 수 있는 옵션 목록. 글자 목록이나 {색상: .., 사이즈: ..} 목록을 받아 '흰색 / L' 모양 글자로 만든다."""
+    if not isinstance(value, list):
+        return []
+    out: list[str] = []
+    for item in value[:MAX_OPTIONS]:
+        if isinstance(item, dict):
+            text = " / ".join(_text(v, 60) for v in item.values() if _text(v, 60))
+        else:
+            text = _text(item, 100)
+        text = text[:100]
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def clean_candidates(raw: object, limit: int) -> tuple[list[dict], int]:
+    """연결기 결과의 후보 목록을 검사한다. (받은 후보, 버린 개수)."""
+    if not isinstance(raw, list):
+        return [], 0
+    kept: list[dict] = []
+    seen: set[str] = set()
+    dropped = 0
+    for item in raw[: MAX_CANDIDATES * 3]:
+        if not isinstance(item, dict):
+            dropped += 1
+            continue
+        link = goods_url(item.get("url"))
+        if link is None:
+            dropped += 1
+            continue
+        url, goods_id = link
+        if goods_id in seen or len(kept) >= limit:
+            dropped += 1
+            continue
+        seen.add(goods_id)
+        kept.append(
+            {
+                "url": url,
+                "goods_id": goods_id,
+                "title": _text(item.get("title"), 300),
+                "image_url": _image(item.get("image_url")),
+                "price_cny": _price(item.get("price_cny")),
+                "options_json": json.dumps(_options(item.get("options")), ensure_ascii=False),
+                "sales_text": _text(item.get("sales_text"), 100),
+                "rating_text": _text(item.get("rating_text"), 50),
+                "seller": _text(item.get("seller"), 200),
+                "reason": _text(item.get("reason"), 1000),
+            }
+        )
+    return kept, dropped
+
+
+def handle_pick_result(session: Session, job: models.Job, status: str, result: dict) -> None:
+    pick = session.scalar(select(models.PickRequest).where(models.PickRequest.job_id == job.id))
+    if pick is None or pick.owner_id != job.owner_id or status != "done":
+        return
+    kept, dropped = clean_candidates(result.get("candidates"), min(pick.max_count, MAX_CANDIDATES))
+    for values in kept:
+        session.add(models.Candidate(pick_id=pick.id, owner_id=pick.owner_id, **values))
+    # 화면에 보일 요약. 받은 후보 원본은 남기지 않는다(이미 표에 들어갔다).
+    job.result = json.dumps({"stage": "picked", "kept": len(kept), "dropped": dropped}, ensure_ascii=False)
+
+
+jobs.on_result(PICK_KIND, handle_pick_result)
+
+
+# ---------------------------------------------------------------- 고르기 API
+
+
+class PickIn(BaseModel):
+    prompt: str = Field(min_length=1, max_length=2000)
+    max_count: int = Field(10, ge=1, le=MAX_CANDIDATES)
+    purpose: Purpose = "personal"
+
+
+class CandidatePatch(BaseModel):
+    status: Literal["new", "removed"] | None = None
+    chosen_option: str | None = Field(None, max_length=200)
+    chosen_qty: int | None = Field(None, ge=1, le=MAX_QTY)
+
+
+def candidate_out(c: models.Candidate) -> dict:
+    return {
+        "id": c.id,
+        "pick_id": c.pick_id,
+        "url": c.url,
+        "goods_id": c.goods_id,
+        "title": c.title,
+        "image_url": c.image_url,
+        "price_cny": _money(c.price_cny),
+        "options": jobs.loads('{"o":' + (c.options_json or "[]") + "}").get("o", []),
+        "sales_text": c.sales_text,
+        "rating_text": c.rating_text,
+        "seller": c.seller,
+        "reason": c.reason,
+        "status": c.status,
+        "chosen_option": c.chosen_option,
+        "chosen_qty": c.chosen_qty,
+        "order_id": c.order_id,
+    }
+
+
+def active_pick_job(session: Session, user: models.User) -> models.Job | None:
+    return session.scalar(
+        select(models.Job)
+        .where(models.Job.owner_id == user.id, models.Job.kind == PICK_KIND, models.Job.status.in_(jobs.ACTIVE))
+        .limit(1)
+    )
+
+
+def pick_block(session: Session, user: models.User) -> str:
+    """[Aside에게 고르게 하기]를 막는 이유. 없으면 빈 글자."""
+    if not user.aside_profile:
+        return "이 계정의 Aside 브라우저 프로필이 정해지지 않았어요. 관리자에게 알려 주세요."
+    if not agent_state()["online"]:
+        return "PC 연결기가 꺼져 있어요. 연결기를 켠 뒤 다시 해 주세요."
+    if active_pick_job(session, user):
+        return "고르기가 이미 진행 중이에요."
+    return ""
+
+
+def _own_pick(session: Session, user: models.User, pick_id: int) -> models.PickRequest:
+    pick = session.scalar(
+        select(models.PickRequest)
+        .where(models.PickRequest.id == pick_id, models.PickRequest.owner_id == user.id)
+        .options(selectinload(models.PickRequest.candidates))
+    )
+    if pick is None:
+        raise HTTPException(404, "고르기를 찾지 못했어요")
+    return pick
+
+
+# 결제 쪽(checkout.py)이 더하는 칸: 고르기마다 주문서·결제 상태(pick_extras), 화면 전체에 결제 합계(state_extras).
+pick_extras: list = []
+state_extras: list = []
+
+
+def pick_out(session: Session, pick: models.PickRequest) -> dict:
+    job = session.get(models.Job, pick.job_id) if pick.job_id else None
+    out = {
+        "id": pick.id,
+        "prompt": pick.prompt,
+        "max_count": pick.max_count,
+        "purpose": pick.purpose,
+        "created_at": pick.created_at.isoformat() if pick.created_at else None,
+        "job": jobs.job_out(job) if job else None,
+        "candidates": [candidate_out(c) for c in pick.candidates],
+    }
+    for extra in pick_extras:
+        out.update(extra(session, pick))
+    return out
+
+
+def state(session: Session, user: models.User, pick: models.PickRequest | None) -> dict:
+    settings = get_settings(session, user)
+    agent = agent_state()
+    out = {
+        "pick": pick_out(session, pick) if pick else None,
+        "agent_online": agent["online"],
+        "has_aside_profile": bool(user.aside_profile),
+        "pick_block": pick_block(session, user),
+        "settings": settings_out(settings),
+    }
+    for extra in state_extras:
+        out.update(extra(session, user))
+    return out
+
+
+@router.post("/picks", status_code=201)
+def create_pick(body: PickIn, user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    jobs.mark_stale(session)
+    if active_pick_job(session, user):
+        raise HTTPException(409, "고르기가 이미 진행 중이에요.")
+    block = pick_block(session, user)
+    if block:
+        raise HTTPException(400, block)
+    prompt = body.prompt.strip()
+    if not prompt:
+        raise HTTPException(400, "요청사항을 적어 주세요.")
+    settings = get_settings(session, user)
+    settings.pick_prompt = prompt
+    pick = models.PickRequest(owner_id=user.id, prompt=prompt, max_count=body.max_count, purpose=body.purpose)
+    session.add(pick)
+    session.flush()
+    job = jobs.enqueue(
+        session, user, PICK_KIND, {"pick_id": pick.id, "prompt": prompt, "max_count": body.max_count}
+    )
+    pick.job_id = job.id
+    session.commit()
+    return state(session, user, _own_pick(session, user, pick.id))
+
+
+@router.get("/picks/current")
+def current_pick(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    jobs.mark_stale(session)
+    pick_id = session.scalar(
+        select(models.PickRequest.id)
+        .where(models.PickRequest.owner_id == user.id)
+        .order_by(models.PickRequest.id.desc())
+        .limit(1)
+    )
+    result = state(session, user, _own_pick(session, user, pick_id) if pick_id else None)
+    session.commit()
+    return result
+
+
+@router.get("/picks/{pick_id}")
+def read_pick(pick_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    result = state(session, user, _own_pick(session, user, pick_id))
+    session.commit()
+    return result
+
+
+@router.patch("/picks/candidates/{candidate_id}")
+def patch_candidate(
+    candidate_id: int,
+    body: CandidatePatch,
+    user: models.User = Depends(current_user),
+    session: Session = Depends(get_session),
+) -> dict:
+    c = session.get(models.Candidate, candidate_id)
+    if c is None or c.owner_id != user.id:
+        raise HTTPException(404, "후보를 찾지 못했어요")
+    if c.status == "ordered":
+        raise HTTPException(409, "이미 주문서가 된 물건은 바꿀 수 없어요.")
+    if body.status is not None:
+        c.status = body.status
+    if body.chosen_option is not None:
+        option = body.chosen_option.strip()
+        options = candidate_out(c)["options"]
+        if option and options and option not in options:
+            raise HTTPException(400, "목록에 없는 옵션이에요.")
+        c.chosen_option = option
+    if body.chosen_qty is not None:
+        c.chosen_qty = body.chosen_qty
+    session.commit()
+    return candidate_out(c)

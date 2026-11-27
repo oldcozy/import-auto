@@ -147,6 +147,108 @@ export const pddApi = {
   updateOrder: (id: number, body: OrderInput) =>
     request<Order>(`/api/orders/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   deleteOrder: (id: number) => request<void>(`/api/orders/${id}`, { method: "DELETE" }),
+
+  // 고르기 → 목록 → [결제하기] (docs/tasks/pdd-pick-pay.md)
+  pickState: () => request<PickState>("/api/picks/current"),
+  startPick: (body: { prompt: string; max_count: number; purpose: Purpose }) =>
+    request<PickState>("/api/picks", { method: "POST", body: JSON.stringify(body) }),
+  patchCandidate: (id: number, body: { status?: "new" | "removed"; chosen_option?: string; chosen_qty?: number }) =>
+    request<Candidate>(`/api/picks/candidates/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  checkout: (pickId: number, body: CheckoutInput) =>
+    request<PickState>(`/api/picks/${pickId}/checkout`, { method: "POST", body: JSON.stringify(body) }),
+  pddSettings: () => request<PddSettings>("/api/pdd/settings"),
+  savePddSettings: (body: PddSettingsInput) =>
+    request<PddSettings>("/api/pdd/settings", { method: "PUT", body: JSON.stringify(body) }),
+};
+
+export type PddSettings = {
+  /** Aside가 Pay Now까지 누르기. 꺼져 있으면 결제 화면 대조까지만 한다. */
+  auto_pay: boolean;
+  limit_per_order_cny: string;
+  limit_per_day_cny: string;
+  limit_per_month_cny: string;
+  pick_prompt: string;
+};
+
+export type PddSettingsInput = Omit<PddSettings, "pick_prompt"> & { confirm_auto_pay?: boolean };
+
+export type AgentJob = {
+  id: number;
+  kind: string;
+  status: "queued" | "running" | "done" | "failed" | "needs_check" | "cancelled";
+  message: string;
+  result: Record<string, unknown>;
+  created_at: string | null;
+  finished_at: string | null;
+};
+
+export type Candidate = {
+  id: number;
+  pick_id: number;
+  url: string;
+  goods_id: string;
+  title: string;
+  image_url: string;
+  price_cny: string | null;
+  options: string[];
+  sales_text: string;
+  rating_text: string;
+  seller: string;
+  reason: string;
+  status: "new" | "removed" | "ordered";
+  chosen_option: string;
+  chosen_qty: number;
+  order_id: number | null;
+};
+
+/** 고르기에서 승인해 만든 주문서와 그 결제 작업 상태. */
+export type PickOrder = {
+  order_id: number;
+  candidate_id: number | null;
+  title: string;
+  option: string;
+  qty: number;
+  approved_total_cny: string | null;
+  status: string;
+  pdd_order_no: string;
+  paid_total_cny: string | null;
+  pay_job: { id: number; status: AgentJob["status"]; stage: string; message: string; pay: boolean } | null;
+};
+
+export type Pick = {
+  id: number;
+  prompt: string;
+  max_count: number;
+  purpose: Purpose;
+  created_at: string | null;
+  job: AgentJob | null;
+  candidates: Candidate[];
+  orders?: PickOrder[];
+};
+
+export type SpendInfo = {
+  spent_today_cny: string;
+  spent_month_cny: string;
+  /** 아직 에이셉에 신청하지 않은 개인용 주문 합계(알림용, 막지 않음) */
+  unsent_personal_cny: string;
+  usd_per_cny: string;
+  duty_free_usd: string;
+};
+
+export type PickState = {
+  pick: Pick | null;
+  agent_online: boolean;
+  has_aside_profile: boolean;
+  /** [Aside에게 고르게 하기]를 막는 이유. 비었으면 됨 */
+  pick_block: string;
+  settings: PddSettings;
+  spend?: SpendInfo;
+};
+
+export type CheckoutInput = {
+  candidate_ids: number[];
+  options: Record<string, string>;
+  qtys: Record<string, number>;
 };
 
 /** 에이셉 품목번호 조회 창 주소. 사람이 직접 찾는다. */

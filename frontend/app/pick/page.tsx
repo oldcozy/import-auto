@@ -1,0 +1,298 @@
+"use client";
+
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import CandidateRow from "../../components/pdd/CandidateRow";
+import CheckoutConfirm from "../../components/pdd/CheckoutConfirm";
+import PickOrders from "../../components/pdd/PickOrders";
+import { PURPOSE_LABEL, pddApi, type Candidate, type PickState, type Purpose } from "../../lib/api";
+import { checkoutBlocks, checkoutNotices, estimate, type Choice } from "../../components/pdd/checkout";
+
+const POLL_MS = 5000;
+
+export default function PickPage() {
+  const [state, setState] = useState<PickState | null>(null);
+  const [error, setError] = useState("");
+  const [prompt, setPrompt] = useState<string | null>(null);
+  const [maxCount, setMaxCount] = useState("10");
+  const [purpose, setPurpose] = useState<Purpose>("personal");
+  const [starting, setStarting] = useState(false);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [choices, setChoices] = useState<Record<number, Choice>>({});
+  const [confirming, setConfirming] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const s = await pddApi.pickState();
+      setState(s);
+      setPrompt((p) => (p === null ? s.pick?.prompt ?? s.settings.pick_prompt : p));
+      setError("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "불러오지 못했어요.");
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const pick = state?.pick ?? null;
+  const picking = pick?.job?.status === "queued" || pick?.job?.status === "running";
+  const paying = (pick?.orders ?? []).some((o) => o.pay_job && ["queued", "running"].includes(o.pay_job.status));
+
+  // 진행 중이면 몇 초마다 새로 읽는다
+  useEffect(() => {
+    if (!picking && !paying) return;
+    const timer = setInterval(() => void load(), POLL_MS);
+    return () => clearInterval(timer);
+  }, [picking, paying, load]);
+
+  // 후보마다 고른 옵션·수량(서버에 기억된 값에서 시작)
+  useEffect(() => {
+    if (!pick) return;
+    setChoices((old) => {
+      const next: Record<number, Choice> = {};
+      for (const c of pick.candidates) {
+        next[c.id] = old[c.id] ?? { option: c.chosen_option, qty: String(c.chosen_qty || 1) };
+      }
+      return next;
+    });
+    setSelected((old) => new Set([...old].filter((id) => pick.candidates.some((c) => c.id === id && c.status === "new"))));
+  }, [pick]);
+
+  const live = useMemo(() => (pick?.candidates ?? []).filter((c) => c.status === "new"), [pick]);
+  const removed = useMemo(() => (pick?.candidates ?? []).filter((c) => c.status === "removed"), [pick]);
+  const chosen = live.filter((c) => selected.has(c.id));
+  const est = state ? estimate(chosen, choices, state) : null;
+  const blocks = state && pick ? checkoutBlocks(chosen, choices, state, pick.purpose) : [];
+  const notices = state && pick && est ? checkoutNotices(est, state, pick.purpose) : [];
+
+  async function startPick(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const count = Number(maxCount);
+    if (!prompt?.trim()) return setError("요청사항을 적어 주세요.");
+    if (!Number.isInteger(count) || count < 1 || count > 30) return setError("최대 개수는 1~30으로 적어 주세요.");
+    setStarting(true);
+    setError("");
+    try {
+      setState(await pddApi.startPick({ prompt: prompt.trim(), max_count: count, purpose }));
+      setSelected(new Set());
+      setConfirming(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "시작하지 못했어요.");
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  async function setStatus(c: Candidate, status: "new" | "removed") {
+    try {
+      await pddApi.patchCandidate(c.id, { status });
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "바꾸지 못했어요.");
+    }
+  }
+
+  function toggle(id: number, on: boolean) {
+    setSelected((old) => {
+      const next = new Set(old);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
+  const pickBlock = state?.pick_block && !picking ? state.pick_block : "";
+
+  if (confirming && pick && state && est) {
+    return (
+      <main>
+        <CheckoutConfirm
+          pick={pick}
+          state={state}
+          chosen={chosen}
+          choices={choices}
+          onBack={() => setConfirming(false)}
+          onDone={(next) => {
+            setState(next);
+            setSelected(new Set());
+            setConfirming(false);
+          }}
+        />
+      </main>
+    );
+  }
+
+  return (
+    <main>
+      <div className="page-head">
+        <h1>고르기</h1>
+        <Link href="/pick/settings" className="btn small">
+          결제 설정
+        </Link>
+      </div>
+
+      {error && (
+        <div className="notice error" role="alert">
+          <p>{error}</p>
+        </div>
+      )}
+      {!state && !error && <p className="muted">불러오는 중…</p>}
+
+      {state && (
+        <form className="section" onSubmit={startPick} noValidate>
+          <div className="section-card">
+            <div className="field required">
+              <label htmlFor="prompt">요청사항</label>
+              <textarea
+                id="prompt"
+                placeholder="예: 흰색 면 반팔 티셔츠, 여성 L, 50위안 이하, 판매량 많은 것"
+                value={prompt ?? ""}
+                onChange={(e) => setPrompt(e.target.value)}
+              />
+              <span className="hint">Aside가 핀둬둬를 둘러보기만 하고 골라 와요. 사거나 담지는 않아요.</span>
+            </div>
+            <div className="grid-2">
+              <div className="field">
+                <label htmlFor="max_count">최대 개수</label>
+                <input
+                  id="max_count"
+                  type="number"
+                  inputMode="numeric"
+                  min={1}
+                  max={30}
+                  value={maxCount}
+                  onChange={(e) => setMaxCount(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="purpose">용도</label>
+                <select id="purpose" value={purpose} onChange={(e) => setPurpose(e.target.value as Purpose)}>
+                  <option value="personal">개인용</option>
+                  <option value="business">판매용</option>
+                </select>
+              </div>
+            </div>
+            {pickBlock && (
+              <div className="notice warn" role="note">
+                <p>{pickBlock}</p>
+              </div>
+            )}
+            <div className="actions">
+              <button
+                type="submit"
+                className={live.length ? "btn grow" : "btn primary grow"}
+                disabled={starting || picking || Boolean(pickBlock)}
+              >
+                {starting ? "보내는 중…" : "Aside에게 고르게 하기"}
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {pick && picking && (
+        <div className="notice" role="status">
+          <p>Aside가 핀둬둬에서 고르는 중이에요. 몇 분 걸려요. 이 화면은 저절로 새로 읽어요.</p>
+        </div>
+      )}
+      {pick?.job && ["failed", "needs_check"].includes(pick.job.status) && (
+        <div className="notice error" role="alert">
+          <p>고르기가 멈췄어요. {pick.job.message}</p>
+        </div>
+      )}
+
+      {pick && (pick.orders?.length ?? 0) > 0 && <PickOrders orders={pick.orders ?? []} />}
+
+      {pick && live.length > 0 && (
+        <section className="section">
+          <div className="page-head">
+            <h2>
+              고른 물건 <span className={`badge ${pick.purpose}`}>{PURPOSE_LABEL[pick.purpose]}</span>
+            </h2>
+          </div>
+          <div className="actions">
+            <button type="button" className="btn small grow" onClick={() => setSelected(new Set(live.map((c) => c.id)))}>
+              전체 선택
+            </button>
+            <button type="button" className="btn small grow" onClick={() => setSelected(new Set())}>
+              선택 해제
+            </button>
+          </div>
+          <div className="stack">
+            {live.map((c) => (
+              <CandidateRow
+                key={c.id}
+                candidate={c}
+                checked={selected.has(c.id)}
+                choice={choices[c.id] ?? { option: "", qty: "1" }}
+                onCheck={(on) => toggle(c.id, on)}
+                onChoice={(choice) => setChoices((old) => ({ ...old, [c.id]: choice }))}
+                onRemove={() => void setStatus(c, "removed")}
+              />
+            ))}
+          </div>
+        </section>
+      )}
+      {pick && pick.job?.status === "done" && live.length === 0 && removed.length === 0 && !(pick.orders?.length) && (
+        <p className="muted">조건에 맞는 물건을 찾지 못했어요. 요청사항을 바꿔 다시 해 보세요.</p>
+      )}
+
+      {removed.length > 0 && (
+        <details className="more">
+          <summary>뺀 물건 {removed.length}개</summary>
+          <div className="stack">
+            {removed.map((c) => (
+              <div key={c.id} className="card row">
+                <span className="title-line">{c.title || c.goods_id}</span>
+                <button type="button" className="btn small" onClick={() => void setStatus(c, "new")}>
+                  되살리기
+                </button>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+
+      {chosen.length > 0 && blocks.length > 0 && (
+        <div className="notice warn" role="alert">
+          {blocks.map((b) => (
+            <p key={b}>{b}</p>
+          ))}
+        </div>
+      )}
+
+      {chosen.length > 0 && notices.length > 0 && (
+        <div className="notice" role="note">
+          {notices.map((n) => (
+            <p key={n}>{n}</p>
+          ))}
+        </div>
+      )}
+
+      {pick && live.length > 0 && est && (
+        <div className="sticky-actions">
+          <div className="inner">
+            <span>
+              {chosen.length}개 · 약 ¥{est.cny.toFixed(2)}
+              {pick.purpose === "personal" && (
+                <span className="card-sub">
+                  이번 결제 약 ${est.usd.toFixed(2)} / {est.dutyFreeUsd}달러 미만
+                </span>
+              )}
+            </span>
+            <button
+              type="button"
+              className="btn primary"
+              disabled={chosen.length === 0 || blocks.length > 0}
+              onClick={() => setConfirming(true)}
+            >
+              결제하기
+            </button>
+          </div>
+        </div>
+      )}
+    </main>
+  );
+}

@@ -1,0 +1,174 @@
+"""고르기(pdd_pick)·후보 목록·핀둬둬 설정 API."""
+
+import pytest
+
+from app import models
+from app.agent import routes as agent_routes
+from app.db import SessionLocal
+from app.pdd import pick
+from tests.conftest import login, make_user
+
+AGENT = {"Authorization": "Bearer test-agent-token"}
+
+
+def goods(n: int, **extra) -> dict:
+    return {
+        "url": f"https://mobile.yangkeduo.com/goods.html?goods_id={1000 + n}&refer_page=x",
+        "title": f"시험 상품 {n}",
+        "image_url": f"https://img.example.com/{n}.jpg",
+        "price_cny": "12.5",
+        "options": ["흰색 / L", "검정 / L"],
+        "sales_text": "已拼10万+件",
+        "rating_text": "4.9",
+        "seller": "시험 가게",
+        "reason": "조건에 맞음",
+        **extra,
+    }
+
+
+def set_profile(username: str = "mom", profile: str = "p-mom") -> None:
+    with SessionLocal() as session:
+        user = session.query(models.User).filter_by(username=username).one()
+        user.aside_profile = profile
+        session.commit()
+
+
+@pytest.fixture
+def ready(logged_in):
+    """Aside 프로필이 있고 연결기가 켜진 상태."""
+    set_profile()
+    assert logged_in.get("/api/agent/ping", headers=AGENT).status_code == 200
+    yield logged_in
+    agent_routes._last_seen.clear()
+
+
+def start(client, **body) -> dict:
+    r = client.post("/api/picks", json={"prompt": "흰 면 티셔츠, 50위안 이하", "max_count": 5, **body})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def run_job(client, status: str, result: dict, kinds=("pdd_pick",)) -> dict:
+    claimed = client.post("/api/agent/jobs/claim", json={"kinds": list(kinds)}, headers=AGENT).json()["job"]
+    assert claimed is not None
+    r = client.post(f"/api/agent/jobs/{claimed['id']}/result", json={"status": status, "result": result}, headers=AGENT)
+    assert r.status_code == 200 and r.json()["accepted"], r.text
+    return claimed
+
+
+def test_settings_default_and_auto_pay_needs_confirm(logged_in):
+    s = logged_in.get("/api/pdd/settings").json()
+    assert s["auto_pay"] is False
+    assert s["limit_per_order_cny"] == "300.00"
+    body = {"auto_pay": True, "limit_per_order_cny": "100", "limit_per_day_cny": "200", "limit_per_month_cny": "900"}
+    assert logged_in.put("/api/pdd/settings", json=body).status_code == 400
+    assert logged_in.get("/api/pdd/settings").json()["auto_pay"] is False
+    r = logged_in.put("/api/pdd/settings", json={**body, "confirm_auto_pay": True})
+    assert r.status_code == 200 and r.json()["auto_pay"] is True
+    assert r.json()["limit_per_day_cny"] == "200.00"
+    # 한도 순서가 틀리거나 0이면 막는다
+    assert logged_in.put("/api/pdd/settings", json={**body, "limit_per_order_cny": "500"}).status_code == 400
+    assert logged_in.put("/api/pdd/settings", json={**body, "limit_per_order_cny": "0"}).status_code == 422
+
+
+def test_pick_blocked_without_profile_or_agent(logged_in):
+    agent_routes._last_seen.clear()
+    r = logged_in.post("/api/picks", json={"prompt": "티셔츠"})
+    assert r.status_code == 400 and "프로필" in r.json()["detail"]
+    set_profile()
+    r = logged_in.post("/api/picks", json={"prompt": "티셔츠"})
+    assert r.status_code == 400 and "연결기" in r.json()["detail"]
+    state = logged_in.get("/api/picks/current").json()
+    assert state["pick"] is None and "연결기" in state["pick_block"]
+
+
+def test_pick_creates_job_and_remembers_prompt(ready):
+    state = start(ready)
+    assert state["pick"]["job"]["kind"] == "pdd_pick"
+    assert state["pick"]["job"]["status"] == "queued"
+    assert state["settings"]["pick_prompt"] == "흰 면 티셔츠, 50위안 이하"
+    assert "진행 중" in state["pick_block"]
+    # 진행 중이면 409
+    assert ready.post("/api/picks", json={"prompt": "또"}).status_code == 409
+    job = ready.post("/api/agent/jobs/claim", json={"kinds": ["pdd_pick"]}, headers=AGENT).json()["job"]
+    assert job["payload"] == {"pick_id": state["pick"]["id"], "prompt": "흰 면 티셔츠, 50위안 이하", "max_count": 5}
+    assert job["aside_profile"] == "p-mom"
+
+
+def test_pick_result_filters_links_and_dedupes(ready):
+    start(ready, max_count=3)
+    raw = [
+        goods(1),
+        goods(1, title="같은 상품 다시"),  # 같은 goods_id
+        goods(2, url="https://evil.example.com/goods.html?goods_id=1002"),  # 다른 사이트
+        goods(3, url="https://yangkeduo.com/goods2.html?goods_id=1003"),
+        goods(4, url="javascript:alert(1)"),
+        goods(5, url="https://mobile.yangkeduo.com/search_result.html?goods_id=1005"),  # 상품 링크 아님
+        goods(6, url="https://mobile.yangkeduo.com/goods.html?goods_id=abc"),
+        "문자열 후보",
+        goods(7, price_cny="¥8.80", options=[{"color": "빨강", "size": "M"}, "빨강 / M"], image_url="http://x/1.jpg"),
+        goods(8, price_cny="0"),
+        goods(9),  # max_count=3을 넘음
+    ]
+    run_job(ready, "done", {"candidates": raw})
+    pick_state = ready.get("/api/picks/current").json()["pick"]
+    cands = pick_state["candidates"]
+    assert [c["goods_id"] for c in cands] == ["1001", "1003", "1007"]
+    assert cands[0]["url"] == "https://mobile.yangkeduo.com/goods.html?goods_id=1001"
+    assert cands[0]["title"] == "시험 상품 1"
+    assert cands[0]["options"] == ["흰색 / L", "검정 / L"]
+    assert cands[1]["url"] == "https://mobile.yangkeduo.com/goods.html?goods_id=1003"
+    assert cands[2]["price_cny"] == "8.80"
+    assert cands[2]["options"] == ["빨강 / M"]
+    assert cands[2]["image_url"] == ""  # https 사진만
+    assert all(c["status"] == "new" for c in cands)
+    assert pick_state["job"]["result"] == {"stage": "picked", "kept": 3, "dropped": 8}
+    assert pick_state["job"]["status"] == "done"
+    assert ready.get("/api/picks/current").json()["pick_block"] == ""
+
+
+def test_pick_failed_or_bad_result_makes_no_candidates(ready):
+    start(ready)
+    run_job(ready, "failed", {"candidates": [goods(1)]})
+    assert ready.get("/api/picks/current").json()["pick"]["candidates"] == []
+    start(ready)
+    run_job(ready, "done", {"candidates": "없음"})
+    assert ready.get("/api/picks/current").json()["pick"]["candidates"] == []
+
+
+def test_remove_restore_and_choose(ready):
+    start(ready)
+    run_job(ready, "done", {"candidates": [goods(1), goods(2, options=[])]})
+    c1, c2 = ready.get("/api/picks/current").json()["pick"]["candidates"]
+    r = ready.patch(f"/api/picks/candidates/{c1['id']}", json={"status": "removed"})
+    assert r.status_code == 200 and r.json()["status"] == "removed"
+    r = ready.patch(f"/api/picks/candidates/{c1['id']}", json={"status": "new", "chosen_option": "검정 / L", "chosen_qty": 3})
+    assert r.json()["status"] == "new" and r.json()["chosen_option"] == "검정 / L" and r.json()["chosen_qty"] == 3
+    assert ready.patch(f"/api/picks/candidates/{c1['id']}", json={"chosen_option": "없는 옵션"}).status_code == 400
+    assert ready.patch(f"/api/picks/candidates/{c1['id']}", json={"chosen_qty": 0}).status_code == 422
+    assert ready.patch(f"/api/picks/candidates/{c1['id']}", json={"status": "ordered"}).status_code == 422
+    # 옵션 목록이 없는 상품은 글자를 그대로 받는다
+    assert ready.patch(f"/api/picks/candidates/{c2['id']}", json={"chosen_option": "기본"}).status_code == 200
+
+
+def test_other_account_cannot_see_or_change(ready, client):
+    state = start(ready)
+    run_job(ready, "done", {"candidates": [goods(1)]})
+    cid = ready.get("/api/picks/current").json()["pick"]["candidates"][0]["id"]
+    make_user("me")
+    client.cookies.clear()
+    login(client, "me")
+    assert client.get(f"/api/picks/{state['pick']['id']}").status_code == 404
+    assert client.get("/api/picks/current").json()["pick"] is None
+    assert client.patch(f"/api/picks/candidates/{cid}", json={"status": "removed"}).status_code == 404
+
+
+def test_goods_url_rules():
+    assert pick.goods_url("https://mobile.yangkeduo.com/goods.html?goods_id=123&x=1") == (
+        "https://mobile.yangkeduo.com/goods.html?goods_id=123",
+        "123",
+    )
+    assert pick.goods_url("https://user@mobile.yangkeduo.com/goods.html?goods_id=1") is None
+    assert pick.goods_url("https://mobile.yangkeduo.com.evil.com/goods.html?goods_id=1") is None
+    assert pick.goods_url("https://mobile.yangkeduo.com/goods.html?goods_id=1&goods_id=2") is None
+    assert pick.goods_url(None) is None
