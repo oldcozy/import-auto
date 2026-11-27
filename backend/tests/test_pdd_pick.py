@@ -15,7 +15,7 @@ def goods(n: int, **extra) -> dict:
     return {
         "url": f"https://mobile.yangkeduo.com/goods.html?goods_id={1000 + n}&refer_page=x",
         "title": f"시험 상품 {n}",
-        "image_url": f"https://img.example.com/{n}.jpg",
+        "image_url": f"https://img.pddpic.com/{n}.jpg",
         "price_cny": "12.5",
         "options": ["흰색 / L", "검정 / L"],
         "sales_text": "已拼10万+件",
@@ -71,15 +71,20 @@ def test_settings_default_and_auto_pay_needs_confirm(logged_in):
     assert logged_in.put("/api/pdd/settings", json={"auto_pay": False}).json()["auto_pay"] is False
 
 
-def test_pick_blocked_without_profile_or_agent(logged_in):
+def test_pick_blocked_without_profile_but_not_when_pc_off(logged_in):
     agent_routes._last_seen.clear()
     r = logged_in.post("/api/picks", json={"prompt": "티셔츠"})
-    assert r.status_code == 400 and "프로필" in r.json()["detail"]
-    set_profile()
-    r = logged_in.post("/api/picks", json={"prompt": "티셔츠"})
-    assert r.status_code == 400 and "연결기" in r.json()["detail"]
+    assert r.status_code == 400 and "관리자(아들)에게 알렸어요" in r.json()["detail"]
     state = logged_in.get("/api/picks/current").json()
-    assert state["pick"] is None and "연결기" in state["pick_block"]
+    assert "자동 도우미" in state["pick_block"] and "admin_detail" not in state  # 어머니 화면에 기술 설명 없음
+    set_profile()
+    # PC(연결기)가 꺼져 있어도 작업은 줄에 남는다(켜지면 돈다). 화면은 'PC가 꺼져 있어요'로 알린다.
+    r = logged_in.post("/api/picks", json={"prompt": "티셔츠"})
+    assert r.status_code == 201
+    state = r.json()
+    assert state["pick"]["job"]["status"] == "queued"
+    assert state["agent_notice"].startswith("PC가 꺼져 있어요") and "관리자(아들)에게 알렸어요" in state["agent_notice"]
+    assert "연결기" not in state["agent_notice"] and "Aside" not in state["agent_notice"]
 
 
 def test_pick_creates_job_and_remembers_prompt(ready):
@@ -121,7 +126,8 @@ def test_pick_result_filters_links_and_dedupes(ready):
     assert cands[1]["url"] == "https://mobile.yangkeduo.com/goods.html?goods_id=1003"
     assert cands[2]["price_cny"] == "8.80"
     assert cands[2]["options"] == ["빨강 / M"]
-    assert cands[2]["image_url"] == ""  # https 사진만
+    assert cands[2]["image_url"] == ""  # 핀둬둬 계열 https 사진만
+    assert cands[0]["images"] == ["https://img.pddpic.com/1.jpg"]
     assert cands[0]["shop_text"] == "시험 가게 · 已拼100万+ · 4.8"
     assert cands[0]["price_note"] == "비슷한 상품 ¥10~¥15 중 ¥12.5"
     assert all(c["status"] == "new" for c in cands)

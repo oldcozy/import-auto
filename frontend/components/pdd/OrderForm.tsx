@@ -98,7 +98,7 @@ function draftFrom(order?: Order): { order: OrderDraft; items: ItemDraft[] } {
 const MONEY = /^\d+(\.\d{1,2})?$/;
 // 백엔드와 같은 규칙(backend/app/pdd/routes.py TRACKING_RE). 공백은 지우고 본다.
 const TRACKING = /^[A-Za-z0-9-]{8,40}$/;
-const TRACKING_MESSAGE = "트래킹 번호는 영문과 숫자로 적어요(예: SF1234567890)";
+const TRACKING_MESSAGE = "운송장 번호는 영문과 숫자로 적어요(예: SF1234567890)";
 
 function cleanTracking(value: string): string {
   return value.replace(/\s+/g, "");
@@ -214,7 +214,7 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onDelete }: 
         <h2>주문 정보</h2>
         <div className="section-card">
           <div className={`field required${trackingInvalid ? " invalid" : ""}`}>
-            <label htmlFor="tracking_no">트래킹 번호</label>
+            <label htmlFor="tracking_no">운송장 번호</label>
             <input
               id="tracking_no"
               className="mono"
@@ -373,7 +373,7 @@ function ItemSection({
 
         <div className="field required">
           <label htmlFor={id("name_en")}>
-            영문상품명 {ai.includes("name_en") && <span className="badge warn">확인 필요</span>}
+            세관용 정보: 영문 이름 {ai.includes("name_en") && <span className="badge warn">확인 필요</span>}
           </label>
           <input
             id={id("name_en")}
@@ -387,7 +387,7 @@ function ItemSection({
 
         <div className="field required">
           <label htmlFor={id("hs_no")}>
-            품목번호 {ai.includes("hs_no") && <span className="badge warn">확인 필요</span>}
+            세관용 정보: 품목번호 {ai.includes("hs_no") && <span className="badge warn">확인 필요</span>}
           </label>
           <input
             id={id("hs_no")}

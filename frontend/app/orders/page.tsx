@@ -9,7 +9,7 @@ type FilterKey = "all" | "tracking" | "review" | "unbundled";
 
 const FILTERS: { key: FilterKey; label: string; filter: OrderFilter }[] = [
   { key: "all", label: "전체", filter: {} },
-  { key: "tracking", label: "트래킹 없음", filter: { tracking: "missing" } },
+  { key: "tracking", label: "운송장 없음", filter: { tracking: "missing" } },
   { key: "review", label: "확인 필요", filter: { review: "needed" } },
   { key: "unbundled", label: "묶음 안 됨", filter: { unbundled: true } },
 ];
@@ -17,7 +17,7 @@ const FILTERS: { key: FilterKey; label: string; filter: OrderFilter }[] = [
 const EMPTY_TEXT: Record<FilterKey, string> = {
   all: "아직 주문이 없어요. [핀둬둬에서 가져오기]를 눌러 시작해요.",
   review: "AI가 채워서 확인할 칸이 없어요.",
-  tracking: "트래킹 번호가 빠진 주문이 없어요.",
+  tracking: "운송장 번호가 빠진 주문이 없어요.",
   unbundled: "묶음에 안 넣은 주문이 없어요.",
 };
 
@@ -38,6 +38,15 @@ export default function OrdersPage() {
   const [error, setError] = useState("");
 
   const [reload, setReload] = useState(0);
+
+  // 처음 화면 할 일에서 /orders?filter=review 처럼 들어오면 그 거르기로 연다
+  useEffect(() => {
+    const wanted = new URLSearchParams(window.location.search).get("filter");
+    if (wanted && FILTERS.some((f) => f.key === wanted)) {
+      setOrders(null);
+      setFilterKey(wanted as FilterKey);
+    }
+  }, []);
   const refresh = useCallback(() => setReload((n) => n + 1), []);
 
   useEffect(() => {
@@ -95,13 +104,13 @@ export default function OrdersPage() {
                   <img className="thumb" src={image} alt="" loading="lazy" referrerPolicy="no-referrer" />
                 )}
                 <div className="body">
-                  <div className="title-line">{orderTitle(order)}</div>
+                  <div className="title-wrap">{orderTitle(order)}</div>
                   <span className="card-sub">
                     물건 {itemCount(order)}개 · ¥{order.total_cny}
                   </span>
                   <span className="card-sub">
                     {order.tracking_missing ? (
-                      <span className="badge error">트래킹 번호 없음</span>
+                      <span className="badge error">운송장 번호 없음</span>
                     ) : (
                       <span className="mono">{order.tracking_no}</span>
                     )}
@@ -111,9 +120,9 @@ export default function OrdersPage() {
                     <span className={`badge ${order.purpose}`}>{PURPOSE_LABEL[order.purpose]}</span>
                     {order.bundle_no && <span className="badge">묶음 {order.bundle_no}</span>}
                     {order.locked_reason && <span className="badge warn">결제 중·확인 필요</span>}
-                    {order.needs_review && <span className="badge warn">확인 필요</span>}
+                    {order.needs_review && <span className="badge warn">세관용 정보 확인 필요</span>}
                     {order.excel_missing.length > 0 && (
-                      <span className="badge warn">엑셀에 필요한 칸이 비었어요</span>
+                      <span className="badge warn">세관용 정보가 비었어요</span>
                     )}
                   </div>
                 </div>
@@ -128,7 +137,7 @@ export default function OrdersPage() {
           주문 적기
         </Link>
       </div>
-      <p className="muted">Aside가 못 읽은 주문(보안 확인, 앱에서만 산 주문)은 직접 적어요.</p>
+      <p className="muted">자동 도우미가 못 읽은 주문(보안 확인, 앱에서만 산 주문)은 직접 적어요.</p>
     </main>
   );
 }

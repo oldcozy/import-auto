@@ -143,13 +143,34 @@ def _text(value: object, limit: int) -> str:
     return " ".join(value.split())[:limit]
 
 
-def _image(value: object) -> str:
+# 후보 사진: 핀둬둬 계열 https 주소만 받는다(사진은 서버에 저장하지 않고 주소만 둔다).
+IMAGE_HOSTS = ("yangkeduo.com", "pinduoduo.com", "pddpic.com", "pddugc.com")
+MAX_IMAGES = 10
+
+
+def pdd_image(value: object) -> str:
+    """핀둬둬 계열 https 사진 주소면 그대로, 아니면 빈 글자."""
     text = _text(value, 500)
     try:
         parts = urlsplit(text)
     except ValueError:
         return ""
-    return text if parts.scheme == "https" and parts.hostname else ""
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or parts.username or not any(host == h or host.endswith("." + h) for h in IMAGE_HOSTS):
+        return ""
+    return text
+
+
+def clean_images(first: object, more: object) -> list[str]:
+    """대표 사진 + 사진 목록을 합쳐 핀둬둬 계열 주소만, 중복 없이, 최대 10장."""
+    out: list[str] = []
+    for value in [first, *(more if isinstance(more, list) else [])][: MAX_IMAGES * 3]:
+        url = pdd_image(value)
+        if url and url not in out:
+            out.append(url)
+        if len(out) >= MAX_IMAGES:
+            break
+    return out
 
 
 def _price(value: object) -> Decimal | None:
@@ -180,6 +201,11 @@ def _options(value: object) -> list[str]:
     return out
 
 
+def _image_fields(item: dict) -> dict:
+    images = clean_images(item.get("image_url"), item.get("images"))
+    return {"image_url": images[0] if images else "", "images_json": json.dumps(images, ensure_ascii=False)}
+
+
 def clean_candidates(raw: object, limit: int) -> tuple[list[dict], int]:
     """연결기 결과의 후보 목록을 검사한다. (받은 후보, 버린 개수)."""
     if not isinstance(raw, list):
@@ -205,7 +231,7 @@ def clean_candidates(raw: object, limit: int) -> tuple[list[dict], int]:
                 "url": url,
                 "goods_id": goods_id,
                 "title": _text(item.get("title"), 300),
-                "image_url": _image(item.get("image_url")),
+                **_image_fields(item),
                 "price_cny": _price(item.get("price_cny")),
                 "options_json": json.dumps(_options(item.get("options")), ensure_ascii=False),
                 "sales_text": _text(item.get("sales_text"), 100),
@@ -280,7 +306,7 @@ def clean_cart(raw: object) -> tuple[list[dict], int]:
                 "url": url,
                 "goods_id": goods_id,
                 "title": _text(item.get("title"), 300),
-                "image_url": _image(item.get("image_url")),
+                **_image_fields(item),
                 "price_cny": _price(item.get("price_cny")),
                 "options_json": json.dumps([option] if option else [], ensure_ascii=False),
                 "shop_text": _text(item.get("shop_text"), 300),
@@ -342,6 +368,17 @@ class CandidatePatch(BaseModel):
     chosen_qty: int | None = Field(None, ge=1, le=MAX_QTY)
 
 
+def _image_list(c: models.Candidate) -> list[str]:
+    try:
+        value = json.loads(c.images_json or "[]")
+    except ValueError:
+        value = []
+    images = [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+    if not images and c.image_url:
+        images = [c.image_url]
+    return images[:MAX_IMAGES]
+
+
 def candidate_out(c: models.Candidate) -> dict:
     return {
         "id": c.id,
@@ -350,6 +387,7 @@ def candidate_out(c: models.Candidate) -> dict:
         "goods_id": c.goods_id,
         "title": c.title,
         "image_url": c.image_url,
+        "images": _image_list(c),
         "price_cny": _money(c.price_cny),
         "options": jobs.loads('{"o":' + (c.options_json or "[]") + "}").get("o", []),
         "sales_text": c.sales_text,

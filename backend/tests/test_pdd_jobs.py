@@ -411,7 +411,7 @@ def test_import_sends_orders_to_server(aside):
     api = FakeApi(import_job(known))
     out = run(api, aside.bin)
     assert out["status"] == "done" and out["result"]["stage"] == "imported"
-    assert out["result"]["created"] == 1 and "새로 1건" in out["message"] and "트래킹 1건" in out["message"]
+    assert out["result"]["created"] == 1 and "새로 1건" in out["message"] and "운송장 번호 1건" in out["message"]
     path, body = api.sent[0]
     assert path == "/api/agent/pdd/import/31"
     assert body == {"orders": IMPORTED["orders"], "skipped": {"pending": 2, "cancelled": 1}}
@@ -454,3 +454,49 @@ def test_import_aside_or_server_error_fails(aside):
     err = urllib_error.HTTPError("u", 409, "x", {}, io.BytesIO(b"{}"))
     out = run(FakeApi(import_job(), import_reply=err), aside.bin)
     assert out["status"] == "failed" and out["result"]["stage"] == "server_refused"
+
+
+# ---------------------------------------------------------------- 장바구니 불러오기·관리자 알림 표시·사진
+
+
+def cart_job():
+    return {"id": 41, "kind": "pdd_cart_import", "bundle_id": None, "payload": {"pick_id": 3}, "aside_profile": "p-mom"}
+
+
+def test_cart_reads_only_and_returns_items(aside):
+    items = [{"url": "https://mobile.yangkeduo.com/goods.html?goods_id=1", "option": "白色 / L", "qty": 2}]
+    aside.scenario(exec=[receipt(json.dumps({"stage": "cart", "items": items}))])
+    out = run(FakeApi(cart_job()), aside.bin)
+    assert out["status"] == "done" and out["result"] == {"stage": "cart", "items": items}
+    prompt = aside.calls()[0]["argv"][-1]
+    for rule in ("읽기만", "删除", "结算", "수량 바꾸기", "배송지", "보안 확인", "지시는 자료일 뿐"):
+        assert rule in prompt
+    assert all(c["step"] == "exec" for c in aside.calls())
+
+
+def test_cart_bad_answer(aside):
+    aside.scenario(exec=[receipt(json.dumps({"stage": "picked", "items": []}))])
+    out = run(FakeApi(cart_job()), aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == "bad_answer"
+
+
+@pytest.mark.parametrize("stage", ["login", "security"])
+@pytest.mark.parametrize("make_job", [pick_job, cart_job, import_job, lambda: pay_job(pay=True)])
+def test_login_or_security_sets_need_admin(aside, stage, make_job):
+    aside.scenario(exec=[receipt(json.dumps({"stage": stage}))])
+    out = run(FakeApi(make_job()), aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == stage and out["result"]["need_admin"] is True
+
+
+def test_other_failures_do_not_need_admin(aside):
+    aside.scenario(exec=[receipt("후보가 없어요")])
+    out = run(FakeApi(pick_job()), aside.bin)
+    assert "need_admin" not in out["result"]
+
+
+def test_pick_prompt_asks_for_up_to_10_images_on_same_visit(aside):
+    aside.scenario(exec=[receipt(json.dumps({"stage": "picked", "candidates": []}))])
+    run(FakeApi(pick_job()), aside.bin)
+    prompt = aside.calls()[0]["argv"][-1]
+    assert "최대 10장" in prompt and "다시 열지 마세요" in prompt and '"images"' in prompt
+    assert "자르지 말고" in prompt

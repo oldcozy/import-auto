@@ -1,5 +1,6 @@
 "use client";
 
+import ImageViewer from "../ImageViewer";
 import type { Candidate } from "../../lib/api";
 import type { Choice } from "./checkout";
 
@@ -21,14 +22,11 @@ export default function CandidateRow({ candidate: c, checked, choice, onCheck, o
     <div className="card">
       <label className="check-row">
         <input type="checkbox" checked={checked} onChange={(e) => onCheck(e.target.checked)} />
-        <span className="media">
-          {c.image_url && (
-            // 핀둬둬 사진 주소를 그대로 보인다.
-            // eslint-disable-next-line @next/next/no-img-element
-            <img className="thumb" src={c.image_url} alt="" loading="lazy" referrerPolicy="no-referrer" />
-          )}
+        <span className="body">
+          <span className="title-wrap">{c.title || `상품 ${c.goods_id}`}</span>
+          {/* 사진을 눌러도 체크가 바뀌지 않는다(ImageViewer가 preventDefault·stopPropagation) */}
+          <ImageViewer images={c.images.length ? c.images : c.image_url ? [c.image_url] : []} alt={c.title || "상품 사진"} />
           <span className="body">
-            <span className="title-line">{c.title || `상품 ${c.goods_id}`}</span>
             <span className="card-sub">
               {c.price_cny ? `¥${c.price_cny}` : "가격 모름"}
               {c.sales_text && ` · ${c.sales_text}`}

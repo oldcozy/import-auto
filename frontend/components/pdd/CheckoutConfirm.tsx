@@ -52,7 +52,7 @@ export default function CheckoutConfirm({ pick, state, chosen, choices, onBack, 
           {s.auto_pay ? (
             <div className="notice warn" role="note">
               <p>
-                <strong>Aside가 Pay Now를 눌러요.</strong> 결제 화면이 아래 내용과 하나라도 다르면 누르지 않고 멈춰요.
+                <strong>자동 도우미가 Pay Now를 눌러요.</strong> 결제 화면이 아래 내용과 하나라도 다르면 누르지 않고 멈춰요.
               </p>
             </div>
           ) : (
@@ -66,7 +66,7 @@ export default function CheckoutConfirm({ pick, state, chosen, choices, onBack, 
           <div className="stack">
             {chosen.map((c) => (
               <div key={c.id} className="row">
-                <span className="title-line">{c.title || c.goods_id}</span>
+                <span className="title-wrap">{c.title || c.goods_id}</span>
                 <span className="card-sub">
                   {choices[c.id]?.option ? `${choices[c.id].option} · ` : ""}
                   {choices[c.id]?.qty ?? 1}개 · ¥{lineTotal(c, choices[c.id]).toFixed(2)}

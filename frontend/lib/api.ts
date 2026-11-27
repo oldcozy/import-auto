@@ -196,6 +196,8 @@ export const pddApi = {
     request<PickState>("/api/picks", { method: "POST", body: JSON.stringify(body) }),
   patchCandidate: (id: number, body: { status?: "new" | "removed"; chosen_option?: string; chosen_qty?: number }) =>
     request<Candidate>(`/api/picks/candidates/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  /** [장바구니 불러오기]: 자동 도우미가 핀둬둬 장바구니를 읽기만 해서 후보로 넣는다 */
+  importCart: () => request<PickState>("/api/picks/cart", { method: "POST" }),
   checkout: (pickId: number, body: CheckoutInput) =>
     request<PickState>(`/api/picks/${pickId}/checkout`, { method: "POST", body: JSON.stringify(body) }),
   pddSettings: () => request<PddSettings>("/api/pdd/settings"),
@@ -229,7 +231,7 @@ export type ImportSummary = {
   invalid?: number;
 };
 
-export type ImportState = {
+export type ImportState = AgentNotice & {
   job: (AgentJob & { result: ImportSummary }) | null;
   agent_online: boolean;
   has_aside_profile: boolean;
@@ -245,7 +247,12 @@ export type AgentJob = {
   result: Record<string, unknown>;
   created_at: string | null;
   finished_at: string | null;
+  /** 관리자에게만: 로그인·보안 확인으로 멈춘 원래 이유 */
+  admin_detail?: string;
 };
+
+/** PC(연결기)·자동 도우미 상태를 어머니 말로(비었으면 문제 없음). 관리자에게는 기술 설명(admin_detail)을 더한다 */
+export type AgentNotice = { agent_notice: string; admin_detail?: string; is_admin: boolean };
 
 export type Candidate = {
   id: number;
@@ -254,6 +261,8 @@ export type Candidate = {
   goods_id: string;
   title: string;
   image_url: string;
+  /** 사진 주소 최대 10장(첫 장 = image_url). 사진은 서버에 저장하지 않고 주소만 둔다 */
+  images: string[];
   price_cny: string | null;
   options: string[];
   sales_text: string;
@@ -302,7 +311,7 @@ export type SpendInfo = {
   duty_free_usd: string;
 };
 
-export type PickState = {
+export type PickState = AgentNotice & {
   pick: Pick | null;
   agent_online: boolean;
   has_aside_profile: boolean;

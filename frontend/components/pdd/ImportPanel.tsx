@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pddApi, type ImportState } from "../../lib/api";
+import { AgentStatus, JobStopped, WAIT_HINT } from "./AgentNotice";
 
 // [핀둬둬에서 가져오기]: Aside가 내 주문·Track order를 읽기만 해서 구매 목록을 만들거나 채운다.
 
@@ -10,19 +11,18 @@ const POLL_MS = 5000;
 function summaryText(state: ImportState): { cls: string; text: string } | null {
   const job = state.job;
   if (!job) return null;
-  if (job.status === "queued") return { cls: "", text: "Aside 차례를 기다려요." };
-  if (job.status === "running") return { cls: "", text: "Aside가 핀둬둬 주문을 읽는 중이에요. 몇 분 걸려요." };
+  if (job.status === "queued") return { cls: "", text: `자동 도우미 차례를 기다려요. ${WAIT_HINT}` };
+  if (job.status === "running") return { cls: "", text: `자동 도우미가 핀둬둬 주문을 읽는 중이에요. 몇 분 걸려요. ${WAIT_HINT}` };
   if (job.status === "done") {
     const r = job.result ?? {};
-    const parts = [`새로 ${r.created ?? 0}건`, `채움 ${r.filled ?? 0}건`, `트래킹 ${r.tracking_new ?? 0}건`];
+    const parts = [`새로 ${r.created ?? 0}건`, `채움 ${r.filled ?? 0}건`, `운송장 번호 ${r.tracking_new ?? 0}건`];
     const diff = r.tracking_diff?.length ?? 0;
     return {
       cls: diff ? "warn" : "",
-      text: `다 읽었어요: ${parts.join(", ")}.` + (diff ? ` 트래킹 번호가 다른 주문 ${diff}건이 있어요(메모 확인).` : ""),
+      text: `다 읽었어요: ${parts.join(", ")}.` + (diff ? ` 운송장 번호가 다른 주문 ${diff}건이 있어요(메모 확인).` : ""),
     };
   }
-  if (job.status === "cancelled") return null;
-  return { cls: "error", text: `가져오기가 멈췄어요. ${job.message}` };
+  return null; // 멈춤은 JobStopped가 보인다
 }
 
 export default function ImportPanel({ onFinished }: { onFinished: () => void }) {
@@ -85,6 +85,8 @@ export default function ImportPanel({ onFinished }: { onFinished: () => void }) 
         </button>
       </div>
       <p className="muted">핀둬둬 내 주문과 운송장을 읽기만 해서 목록을 채워요. 누르거나 바꾸지 않아요.</p>
+      {state && <AgentStatus state={state} />}
+      {state && <JobStopped job={state.job} what="가져오기" isAdmin={state.is_admin} />}
       {block && (
         <div className="notice warn" role="note">
           <p>{block}</p>

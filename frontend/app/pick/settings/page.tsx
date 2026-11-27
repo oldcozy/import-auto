@@ -77,7 +77,7 @@ export default function PickSettingsPage() {
             <h2>고르기 기본 기준</h2>
             <div className="section-card">
               <div className="field">
-                <label htmlFor="criteria">Aside가 고를 때마다 늘 지키는 기준</label>
+                <label htmlFor="criteria">자동 도우미가 고를 때마다 늘 지키는 기준</label>
                 <textarea
                   id="criteria"
                   rows={9}
@@ -108,11 +108,11 @@ export default function PickSettingsPage() {
           </section>
 
           <section className="section">
-            <h2>Aside 결제</h2>
+            <h2>자동 도우미 결제</h2>
             <label className="check-row">
               <input type="checkbox" checked={autoPay} onChange={(e) => toggle(e.target.checked)} />
               <span>
-                <strong>Aside가 Pay Now까지 누르기</strong>
+                <strong>자동 도우미가 Pay Now까지 누르기</strong>
                 <span className="card-sub">
                   끄면 결제 화면까지 가서 맞는지 확인만 하고 멈춰요. 결제는 사람이 해요.
                 </span>
@@ -120,7 +120,7 @@ export default function PickSettingsPage() {
             </label>
             {askingOn && (
               <div className="notice warn" role="alert">
-                <p>켜면 [결제하기]를 누른 뒤 Aside가 핀둬둬 Pay Now를 눌러요. 핀둬둬는 누르면 바로 결제돼요.</p>
+                <p>켜면 [결제하기]를 누른 뒤 자동 도우미가 핀둬둬 Pay Now를 눌러요. 핀둬둬는 누르면 바로 결제돼요.</p>
                 <p>결제 화면이 승인한 내용과 하나라도 다르면 누르지 않고 멈춰요.</p>
                 <div className="actions">
                   <button

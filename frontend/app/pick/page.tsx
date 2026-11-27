@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import CandidateRow from "../../components/pdd/CandidateRow";
 import CheckoutConfirm from "../../components/pdd/CheckoutConfirm";
 import PickOrders from "../../components/pdd/PickOrders";
+import { AgentStatus, JobStopped, WAIT_HINT } from "../../components/pdd/AgentNotice";
 import { pddApi, type Candidate, type PickState } from "../../lib/api";
 import { checkoutBlocks, checkoutNotices, estimate, type Choice } from "../../components/pdd/checkout";
 
@@ -85,6 +86,20 @@ export default function PickPage() {
     }
   }
 
+  async function importCart() {
+    setStarting(true);
+    setError("");
+    try {
+      setState(await pddApi.importCart());
+      setSelected(new Set());
+      setConfirming(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "시작하지 못했어요.");
+    } finally {
+      setStarting(false);
+    }
+  }
+
   async function setStatus(c: Candidate, status: "new" | "removed") {
     try {
       await pddApi.patchCandidate(c.id, { status });
@@ -139,6 +154,7 @@ export default function PickPage() {
         </div>
       )}
       {!state && !error && <p className="muted">불러오는 중…</p>}
+      {state && <AgentStatus state={state} />}
 
       {state && (
         <form className="section" onSubmit={startPick} noValidate>
@@ -151,7 +167,7 @@ export default function PickPage() {
                 value={prompt ?? ""}
                 onChange={(e) => setPrompt(e.target.value)}
               />
-              <span className="hint">Aside가 핀둬둬를 둘러보기만 하고 골라 와요. 사거나 담지는 않아요.</span>
+              <span className="hint">자동 도우미가 핀둬둬를 둘러보기만 하고 골라 와요. 사거나 담지는 않아요.</span>
             </div>
             <div className="grid-2">
               <div className="field">
@@ -178,22 +194,48 @@ export default function PickPage() {
                 className={live.length ? "btn grow" : "btn primary grow"}
                 disabled={starting || picking || Boolean(pickBlock)}
               >
-                {starting ? "보내는 중…" : "Aside에게 고르게 하기"}
+                {starting ? "보내는 중…" : "자동 도우미에게 고르게 하기"}
               </button>
             </div>
           </div>
         </form>
       )}
 
+      {state && (
+        <section className="section">
+          <div className="section-card">
+            <p className="muted">앱이 안 될 때는 핀둬둬에서 골라 장바구니에 담아 두세요. 아래 단추로 목록에 불러와요.</p>
+            <div className="actions">
+              <button
+                type="button"
+                className="btn grow"
+                disabled={starting || picking || Boolean(pickBlock)}
+                onClick={() => void importCart()}
+              >
+                장바구니 불러오기
+              </button>
+            </div>
+            <p className="muted">장바구니는 읽기만 해요. 결제한 뒤 장바구니에 남은 것은 직접 지워 주세요.</p>
+          </div>
+        </section>
+      )}
+
       {pick && picking && (
         <div className="notice" role="status">
-          <p>Aside가 핀둬둬에서 고르는 중이에요. 몇 분 걸려요. 이 화면은 저절로 새로 읽어요.</p>
+          <p>
+            {pick.prompt === "장바구니에서 불러옴"
+              ? "자동 도우미가 핀둬둬 장바구니를 읽는 중이에요."
+              : "자동 도우미가 핀둬둬에서 고르는 중이에요. 몇 분 걸려요."}
+          </p>
+          <p>{WAIT_HINT}</p>
         </div>
       )}
-      {pick?.job && ["failed", "needs_check"].includes(pick.job.status) && (
-        <div className="notice error" role="alert">
-          <p>고르기가 멈췄어요. {pick.job.message}</p>
-        </div>
+      {pick && (
+        <JobStopped
+          job={pick.job}
+          what={pick.prompt === "장바구니에서 불러옴" ? "장바구니 불러오기" : "고르기"}
+          isAdmin={state?.is_admin ?? false}
+        />
       )}
 
       {pick && (pick.orders?.length ?? 0) > 0 && <PickOrders orders={pick.orders ?? []} />}
@@ -238,7 +280,7 @@ export default function PickPage() {
           <div className="stack">
             {removed.map((c) => (
               <div key={c.id} className="card row">
-                <span className="title-line">{c.title || c.goods_id}</span>
+                <span className="title-wrap">{c.title || c.goods_id}</span>
                 <button type="button" className="btn small" onClick={() => void setStatus(c, "new")}>
                   되살리기
                 </button>
