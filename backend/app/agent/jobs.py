@@ -131,6 +131,11 @@ def _finish(session: Session, job: models.Job, status: str, result: dict, messag
     handler = _handlers.get(job.kind)
     if handler:
         handler(session, job, status, result or {})
+    if (result or {}).get("need_admin") or status == "needs_check":
+        # 로그인 풀림·보안 확인·결과 모름은 어머니가 고칠 수 없어 관리자에게 알린다
+        from app import notify
+
+        notify.notify_admins(session, "확인이 필요한 작업이 있어요", (message or "")[:150] or job.kind, "/")
     session.flush()
 
 

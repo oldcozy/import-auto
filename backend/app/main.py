@@ -1,23 +1,43 @@
-from contextlib import asynccontextmanager
+import asyncio
+import logging
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
 from app import auth
 from app.agent.routes import router as agent_router
 from app.asap.routes import router as asap_router
-from app.db import init_db
+from app.agent.routes import check_offline
+from app.db import SessionLocal, init_db
+from app.push_routes import router as push_router
 from app.pdd.routes import router as pdd_router
+
+
+async def _watch_agent() -> None:
+    """1분마다 연결기가 꺼져 있는지 본다(기다리는 작업이 있을 때만 관리자에게 알림)."""
+    while True:
+        await asyncio.sleep(60)
+        try:
+            with SessionLocal() as session:
+                check_offline(session)
+        except Exception:
+            logging.getLogger("app").warning("연결기 확인 실패", exc_info=True)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
+    task = asyncio.create_task(_watch_agent())
     yield
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
 
 
 app = FastAPI(title="import-auto", lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(agent_router)
+app.include_router(push_router)
 app.include_router(pdd_router)
 app.include_router(asap_router)
 

@@ -40,6 +40,28 @@ def require_agent(authorization: str = Header("")) -> None:
     _last_seen["agent"] = time.time()
 
 
+OFFLINE_ALERT_MINUTES = 10
+_alerted = {"offline": False}
+
+
+def check_offline(session: Session) -> bool:
+    """기다리는 작업이 있는데 연결기가 10분 넘게 소식이 없으면 관리자에게 한 번 알린다. 돌아오면 다시 알릴 수 있게 푼다."""
+    seen = _last_seen.get("agent")
+    offline = not seen or time.time() - seen > OFFLINE_ALERT_MINUTES * 60
+    if not offline:
+        _alerted["offline"] = False
+        return False
+    waiting = session.scalar(select(models.Job.id).where(models.Job.status == "queued").limit(1))
+    if waiting is None or _alerted["offline"]:
+        return False
+    from app import notify
+
+    notify.notify_admins(session, "PC 연결기가 꺼져 있어요", "기다리는 작업이 있어요. 서버 노트북의 연결기와 Aside를 확인해 주세요", "/")
+    session.commit()
+    _alerted["offline"] = True
+    return True
+
+
 def agent_state() -> dict:
     seen = _last_seen.get("agent")
     return {

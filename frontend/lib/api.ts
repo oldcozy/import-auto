@@ -73,6 +73,21 @@ export const api = {
     request<{ user: User }>("/api/login", { method: "POST", body: JSON.stringify({ username, password }) }),
   logout: () => request<{ ok: boolean }>("/api/logout", { method: "POST" }),
   me: () => request<User>("/api/me"),
+  pushKey: () => request<{ enabled: boolean; public_key: string }>("/api/push/key"),
+  pushSubscribe: (sub: { endpoint: string; keys: { p256dh: string; auth: string } }) =>
+    request<{ ok: boolean }>("/api/push/subscribe", { method: "POST", body: JSON.stringify(sub) }),
+  pushTest: () => request<{ sent: number }>("/api/push/test", { method: "POST" }),
+  home: () => request<HomeState>("/api/home"),
+};
+
+/** 처음 화면 할 일 한 줄. level: action(할 일) / warn(문제) / wait(기다림) */
+export type HomeItem = { source: string; title: string; detail?: string; url?: string; level?: "action" | "warn" | "wait" };
+export type HomeState = {
+  user: { display_name: string; is_admin: boolean };
+  items: HomeItem[];
+  agent: { online: boolean; last_seen_seconds_ago: number | null };
+  has_profile: boolean;
+  push_enabled: boolean;
 };
 
 /** 용도. 주문서와 묶음이 같이 쓴다(공용). */

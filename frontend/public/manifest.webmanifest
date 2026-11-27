@@ -1,0 +1,15 @@
+{
+  "name": "들여오기",
+  "short_name": "들여오기",
+  "description": "핀둬둬에서 고르고, 에이셉으로 들여오기",
+  "lang": "ko",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f6f6f4",
+  "theme_color": "#d2491f",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

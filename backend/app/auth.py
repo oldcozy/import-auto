@@ -34,6 +34,14 @@ SETUP_MESSAGE = "아직 계정이 없어요. 서버에서 python -m app.users cr
 SECRET_MESSAGE = "서버의 SESSION_SECRET을 32바이트 이상으로 설정해야 로그인할 수 있어요"
 
 
+def client_ip(request: Request) -> str:
+    """로그인 제한에 쓸 접속자. Cloudflare Tunnel 뒤에서는 Cf-Connecting-Ip(설정으로 켤 때만)."""
+    cf = request.headers.get("cf-connecting-ip", "").strip()
+    if get_settings().trust_cf_connecting_ip and cf:
+        return cf[:64]
+    return request.client.host if request.client else "-"
+
+
 def reset_failures() -> None:
     with _failure_lock:
         _failures.clear()
@@ -128,7 +136,7 @@ def login(body: LoginIn, request: Request, response: Response, session: Session 
     if users.count_users(session) == 0:
         raise HTTPException(503, SETUP_MESSAGE)
     username = body.username.strip().lower()
-    key = f"{request.client.host if request.client else '-'}|{username}"
+    key = f"{client_ip(request)}|{username}"
     _check_failures(key)
     user = session.scalar(select(models.User).where(models.User.username == username))
     if user is None:

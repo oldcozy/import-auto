@@ -1,0 +1,28 @@
+# 써봄 서버 노트북에서 돌리는 운영용(docs/DEPLOY.md). 써봄과 포트가 겹치지 않게 프런트 3100, 백엔드 8100.
+# 바깥 접속은 Cloudflare Tunnel이 localhost:3100으로 넘긴다. 포트는 이 PC 안에서만 연다(127.0.0.1).
+# 연결기(scripts/agent.py)는 Aside가 있는 Windows에서 직접 돌고 localhost:8100에 붙는다.
+name: import-auto
+services:
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: sqlite:////app/data/app.db
+      COOKIE_SECURE: "true"
+      TRUST_CF_CONNECTING_IP: "true"
+    volumes:
+      - ./data:/app/data
+    ports:
+      - "127.0.0.1:8100:8100"
+    mem_limit: 300m
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    environment:
+      BACKEND_URL: http://backend:8100
+    ports:
+      - "127.0.0.1:3100:3100"
+    depends_on:
+      - backend
+    mem_limit: 400m
