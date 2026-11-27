@@ -62,6 +62,8 @@ NO_RESULT_PATTERNS = [
     r"자료가\s*없",
     r"데이터가\s*없",
 ]
+# 신청 내역 목록 본문. 비어 있으면 결과 없음(2026-11-27 실제 확인)
+LIST_BODY_SELECTOR = "tbody#nt_order_list_member"
 NO_RESULT_SELECTORS = ".empty_table, .empty_list, .empty, .no_data, .no-data, .nodata"
 
 # 엑셀등록 화면 칸(2026-11-27 메인이 읽기만 해서 확인). 다르면 멈춘다.
@@ -104,6 +106,11 @@ async function settle(ms) {
   await page.waitForLoadState("domcontentloaded").catch(() => {});
   await page.waitForLoadState("networkidle", { timeout: ms }).catch(() => {});
 }
+// Aside repl은 처음에 page가 없다. 첫 주소는 openTab으로 열고, 그다음부터 page.goto(메인이 2026-11-27 실제 확인)
+async function go(url) {
+  if (!page) await openTab(url);
+  else await page.goto(url, { waitUntil: "domcontentloaded" });
+}
 """
 
 _HISTORY_JS = r"""
@@ -113,7 +120,7 @@ const out = await (async () => {
   const none = [];
   const requestNos = [];
   for (const q of P.searches) {
-    await page.goto(q.url, { waitUntil: "domcontentloaded" });
+    await go(q.url);
     await settle(15000);
     const g = await guard();
     if (g) return { stage: g };
@@ -132,9 +139,13 @@ const out = await (async () => {
       for (const m of text.match(/\bGR\d{6,}\b/g) || []) if (!requestNos.includes(m)) requestNos.push(m);
       continue;
     }
+    // 2026-11-27 메인 실제 확인: 결과가 없으면 안내 글 없이 목록 tbody#nt_order_list_member가 비어 있다.
+    // 결과가 있으면 그 안에 tr이 바로 채워져 있었다(나중에 채워지지 않음).
+    const listBody = page.locator(P.listBodySelector);
+    const emptyList = (await listBody.count()) === 1 && (await listBody.locator(":scope > *").count()) === 0;
     const emptyMark = (await page.locator(P.noResultSelectors).count()) > 0;
     const emptyText = P.noResultPatterns.some((p) => new RegExp(p).test(text));
-    if (!emptyMark && !emptyText) return { stage: "no_result_unconfirmed", tracking: q.tracking };
+    if (!emptyList && !emptyMark && !emptyText) return { stage: "no_result_unconfirmed", tracking: q.tracking };
     none.push(q.tracking);
   }
   return { stage: "searched", found, none, request_nos: requestNos };
@@ -166,10 +177,10 @@ const onDialog = (d) => {
   dialogs.push(d.message().slice(0, 200));
   (acceptDialogs ? d.accept() : d.dismiss()).catch(() => {});
 };
-page.on("dialog", onDialog);
 let wrote = false;
 const out = await (async () => {
-  await page.goto(P.base + P.excel, { waitUntil: "domcontentloaded" });
+  await go(P.base + P.excel);
+  page.on("dialog", onDialog); // page는 탭을 연 뒤에 생긴다
   await settle(10000);
   const g = await guard();
   if (g) return { stage: g };
@@ -234,7 +245,7 @@ const out = await (async () => {
   const requestNos = [...new Set(text.match(/\bGR\d{6,}\b/g) || [])];
   return { stage: "clicked", clicked: true, state: last, path: new URL(page.url()).pathname, request_nos: requestNos, dialogs };
 })().finally(async () => {
-  page.off("dialog", onDialog);
+  if (page) page.off("dialog", onDialog);
   if (wrote) await fs.unlink(P.fileName).catch(() => {});
 });
 console.log(JSON.stringify(out));
@@ -277,6 +288,7 @@ def history_script(tracking: list[str], today: date | None = None) -> str:
             "find": SEARCH_FIND,
             "noResultPatterns": NO_RESULT_PATTERNS,
             "noResultSelectors": NO_RESULT_SELECTORS,
+            "listBodySelector": LIST_BODY_SELECTOR,
         },
     )
 
