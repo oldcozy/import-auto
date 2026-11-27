@@ -1,0 +1,126 @@
+"""에이셉에 자동으로 올리기(흐름 7번). 할 일과 안전장치는 docs/tasks/asap-upload.md.
+
+- 사람이 앱에서 [에이셉에 올리기]를 누르는 것이 승인이다. 그때 엑셀의 지문(sha256)을 payload에 남긴다.
+  연결기가 엑셀을 받을 때 지문이 다르면(그사이 묶음·신청 정보가 바뀜) 409로 막는다.
+- payload·result에는 개인정보·통관번호를 넣지 않는다(트래킹 번호·물건 수·묶음번호만).
+- 결과를 모르는 작업(needs_check) 뒤에는 [신청하기]까지 눌렀을 수 있으므로 다시 올리지 않는다.
+"""
+
+import hashlib
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app import models
+from app.agent import jobs
+from app.asap import service
+
+KIND = "asap_upload"
+
+# 연결기 결과 result["stage"]
+STAGE_READY = "ready"  # 신청 직전에서 멈춤(사람이 Aside 브라우저에서 [신청하기])
+STAGE_SUBMITTED = "submitted"  # [신청하기]까지 눌렀고 신청 내역에서 확인함
+STAGE_ALREADY = "already_applied"  # 신청 내역에 이 묶음 트래킹 번호가 이미 있음
+
+
+def fingerprint(content: bytes) -> str:
+    return hashlib.sha256(content).hexdigest()
+
+
+def tracking_numbers(bundle: models.Bundle) -> list[str]:
+    seen: list[str] = []
+    for order in sorted(bundle.orders, key=lambda o: o.id):
+        number = service.normalize_tracking_no(order.tracking_no)
+        if number and number not in seen:
+            seen.append(number)
+    return seen
+
+
+def make_payload(bundle: models.Bundle, content: bytes, submit: bool) -> dict:
+    return {
+        "bundle_id": bundle.id,
+        "bundle_no": bundle.bundle_no,
+        "sha256": fingerprint(content),
+        "tracking_nos": tracking_numbers(bundle),
+        "item_count": sum(len(o.items) for o in bundle.orders),
+        "submit": bool(submit),
+    }
+
+
+def latest_job(session: Session, bundle: models.Bundle) -> models.Job | None:
+    return session.scalar(
+        select(models.Job)
+        .where(models.Job.owner_id == bundle.owner_id, models.Job.kind == KIND, models.Job.bundle_id == bundle.id)
+        .order_by(models.Job.id.desc())
+        .limit(1)
+    )
+
+
+def active_job(session: Session, bundle: models.Bundle) -> models.Job | None:
+    job = latest_job(session, bundle)
+    return job if job and job.status in jobs.ACTIVE else None
+
+
+def unknown_submit(job: models.Job | None) -> bool:
+    """[신청하기]까지 눌렀을 수 있는데 결과를 모르는 작업인가."""
+    if job is None or job.status != "needs_check":
+        return False
+    return bool(jobs.loads(job.payload).get("submit"))
+
+
+def handle_result(session: Session, job: models.Job, status: str, result: dict) -> None:
+    """연결기 결과를 묶음에 반영한다(jobs.finish와 같은 트랜잭션)."""
+    if job.bundle_id is None:
+        return
+    bundle = session.get(models.Bundle, job.bundle_id)
+    if bundle is None or bundle.owner_id != job.owner_id:
+        return
+    if status == "done" and result.get("stage") == STAGE_SUBMITTED:
+        request_no = str(result.get("request_no") or "").strip()[:200]
+        if request_no:
+            bundle.asap_request_no = request_no
+        if bundle.status in ("draft", "excel_made"):
+            bundle.status = "applied"
+    # 신청 직전에서 멈춤(ready), 이미 신청됨, 실패, 확인 필요는 묶음 상태를 바꾸지 않는다.
+    # 사람이 Aside 브라우저나 에이셉 신청 내역을 보고 [에이셉에 올렸어요]를 누른다.
+
+
+jobs.on_result(KIND, handle_result)
+
+
+def job_state(job: models.Job | None) -> dict | None:
+    """화면에 보일 올리기 작업 상태."""
+    if job is None:
+        return None
+    data = jobs.job_out(job)
+    result = data["result"]
+    stage = result.get("stage") if isinstance(result, dict) else None
+    if job.status == "queued":
+        view = "waiting"
+    elif job.status == "running":
+        view = "running"
+    elif job.status == "done" and stage == STAGE_SUBMITTED:
+        view = "submitted"
+    elif job.status == "done" and stage == STAGE_READY:
+        view = "ready"
+    elif job.status == "needs_check":
+        view = "needs_check"
+    elif job.status == "cancelled":
+        view = "cancelled"
+    elif job.status == "failed" and stage == STAGE_ALREADY:
+        view = "already_applied"
+    elif job.status == "failed":
+        view = "failed"
+    else:
+        view = "needs_check"  # done인데 단계를 모름
+    payload = jobs.loads(job.payload)
+    return {
+        "id": job.id,
+        "status": job.status,
+        "view": view,
+        "submit": bool(payload.get("submit")),
+        "message": job.message,
+        "request_no": str(result.get("request_no") or "") if isinstance(result, dict) else "",
+        "created_at": data["created_at"],
+        "finished_at": data["finished_at"],
+    }

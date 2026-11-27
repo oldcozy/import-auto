@@ -173,6 +173,8 @@ export type AsapSettings = {
   business_no_masked: string;
   has_business_no: boolean;
   last_ship_method: number | null;
+  /** 에이셉 올리기에서 [신청하기]까지 누를지(처음엔 끔) */
+  auto_submit: boolean;
 };
 
 /** 보내는 값. 통관번호는 비워 보내면 그대로 둔다. */
@@ -245,6 +247,27 @@ export type BundleDetail = BundleSummary & {
   ship_method_auto: boolean;
   last_ship_method: number | null;
   check: BundleCheck;
+  /** 에이셉 신청서 번호(GR…) */
+  asap_request_no: string;
+  /** 가장 최근 에이셉 올리기 작업 */
+  upload: UploadJob | null;
+  /** [에이셉에 올리기]를 누를 수 없는 이유. 비면 누를 수 있다 */
+  upload_block: string;
+  agent_online: boolean;
+  has_aside_profile: boolean;
+  auto_submit: boolean;
+};
+
+/** 올리기 작업 상태. view: 기다림/진행 중/신청 직전에서 멈춤/신청됨/이미 신청됨/확인 필요/실패/멈춤 */
+export type UploadJob = {
+  id: number;
+  status: "queued" | "running" | "done" | "failed" | "needs_check" | "cancelled";
+  view: "waiting" | "running" | "ready" | "submitted" | "already_applied" | "needs_check" | "failed" | "cancelled";
+  submit: boolean;
+  message: string;
+  request_no: string;
+  created_at: string | null;
+  finished_at: string | null;
 };
 
 export type BundleUpdate = { ship_method?: number | null; note?: string; status?: BundleStatus };
@@ -281,6 +304,9 @@ export const asapApi = {
   removeOrder: (id: number, orderId: number) =>
     request<BundleDetail>(`/api/bundles/${id}/orders/${orderId}`, { method: "DELETE" }),
   /** 엑셀(.xls) 받기. 막히면 ApiError(문구는 줄바꿈으로 이어짐). */
+  /** 사람의 승인: 연결기(Aside)가 에이셉 엑셀등록 화면에 올린다. */
+  upload: (id: number) => request<BundleDetail>(`/api/bundles/${id}/upload`, { method: "POST" }),
+  cancelUpload: (jobId: number) => request<unknown>(`/api/jobs/${jobId}/cancel`, { method: "POST" }),
   downloadExcel: (id: number, bundleNo: string) =>
     download(`/api/bundles/${id}/excel`, { method: "POST" }, `asap_${bundleNo}.xls`),
 };

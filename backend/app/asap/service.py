@@ -16,6 +16,7 @@ from app.asap.rules import (
     normalize_tracking_no,
     tracking_problem,
 )
+from app.asap.excel import ExcelError, ShipOrderExcel, build_personal_ship_order
 from app.config import get_settings
 
 # 묶음에 넣을 수 있는 주문 상태. 1단계는 이미 결제한 주문(paid)만 적는다.
@@ -243,3 +244,20 @@ def bundle_detail(
         check=bundle_check(bundle, settings),
     )
     return data
+
+
+def build_excel(bundle: models.Bundle, settings: models.AsapSettings | None) -> tuple[ShipOrderExcel, int]:
+    """그 묶음의 엑셀과 운송방법. DB는 바꾸지 않는다. 막히면 ExcelError."""
+    if bundle.purpose != Purpose.PERSONAL:
+        raise ExcelError([BUSINESS_NOT_READY])
+    rule_bundle, problems = to_rule_bundle(bundle)
+    if problems:
+        raise ExcelError(problems)
+    result = build_personal_ship_order(
+        [rule_bundle],
+        recipient=recipient_of(settings),
+        customs_no=settings.personal_customs_no if settings else "",
+        usd_per_cny=usd_per_cny(),
+        previous_ship_method=settings.last_ship_method if settings else None,
+    )
+    return result, result.ship_methods[bundle.bundle_no]

@@ -21,8 +21,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app import models
-from app.asap import service
-from app.asap.excel import ExcelError, build_personal_ship_order
+from app.agent import jobs
+from app.agent.routes import agent_state, require_agent
+from app.asap import service, upload
+from app.asap.excel import ExcelError
 from app.asap.rules import SHIP_INCHEON, SHIP_PYEONGTAEK, Purpose, check_personal_customs_no
 from app.auth import current_user
 from app.db import get_session
@@ -47,6 +49,7 @@ router = APIRouter(prefix="/api", route_class=_QuietValidationRoute)
 
 EDITABLE_STATUSES = ("draft", "excel_made")  # 이 상태에서만 주문·항구를 바꾼다
 LOCKED_MESSAGE = "에이셉에 이미 올린 묶음이라 바꿀 수 없어요."
+UPLOADING_MESSAGE = "에이셉에 올리는 중이라 바꿀 수 없어요. 올리기를 멈추거나 끝난 뒤에 바꿔 주세요."
 
 
 # ---------------------------------------------------------------- 신청 정보
@@ -85,6 +88,8 @@ class SettingsIn(BaseModel):
     phone: str | None = None
     # 비어 오면 그대로 둔다. 형식 오류 문구에 번호를 넣지 않으려고 타입 검사도 직접 한다.
     personal_customs_no: Any = None
+    # 에이셉 올리기에서 [신청하기]까지 누를지. 처음엔 끄고 쓴다(docs/tasks/asap-upload.md).
+    auto_submit: bool | None = None
 
 
 def _settings_out(row: models.AsapSettings | None) -> dict:
@@ -97,6 +102,7 @@ def _settings_out(row: models.AsapSettings | None) -> dict:
         business_no_masked=service.mask_number(business),
         has_business_no=bool(business),
         last_ship_method=row.last_ship_method if row else None,
+        auto_submit=bool(row.auto_submit) if row else False,
     )
     return data
 
@@ -136,6 +142,9 @@ def put_asap_settings(
                 raise HTTPException(400, "개인통관고유부호 형식이 맞지 않아요(P와 숫자 12자리).")
             row.personal_customs_no = customs
 
+    if body.auto_submit is not None:
+        row.auto_submit = body.auto_submit
+
     session.commit()
     return _settings_out(row)
 
@@ -168,9 +177,11 @@ def _get_bundle(session: Session, user: models.User, bundle_id: int) -> models.B
     return bundle
 
 
-def _require_editable(bundle: models.Bundle) -> None:
+def _require_editable(bundle: models.Bundle, session: Session | None = None) -> None:
     if bundle.status not in EDITABLE_STATUSES:
         raise HTTPException(400, LOCKED_MESSAGE)
+    if session is not None and upload.active_job(session, bundle):
+        raise HTTPException(400, UPLOADING_MESSAGE)
 
 
 def _mark_changed(bundle: models.Bundle) -> None:
@@ -215,6 +226,8 @@ def create_bundle(
 
 
 def _detail(session: Session, user: models.User, bundle_id: int) -> dict:
+    jobs.mark_stale(session)  # 오래 결과가 없는 올리기는 '확인 필요'로
+    session.commit()
     session.expire_all()  # 커밋 뒤에도 묶음에 든 주문 목록을 새로 읽는다(expire_on_commit=False)
     bundle = _get_bundle(session, user, bundle_id)
     settings = session.get(models.AsapSettings, user.id)
@@ -229,7 +242,48 @@ def _detail(session: Session, user: models.User, bundle_id: int) -> dict:
         .options(selectinload(models.Order.items))
         .order_by(models.Order.id.desc())
     ).all()
-    return service.bundle_detail(bundle, settings, list(available))
+    data = service.bundle_detail(bundle, settings, list(available))
+    data.update(_upload_info(session, user, bundle, settings, data["check"]))
+    return data
+
+
+def _upload_block(
+    session: Session, user: models.User, bundle: models.Bundle, check: dict, latest: models.Job | None
+) -> str:
+    """[에이셉에 올리기]를 누를 수 없는 이유. 없으면 빈 글자."""
+    if bundle.purpose != "personal":
+        return service.BUSINESS_NOT_READY
+    if bundle.status not in EDITABLE_STATUSES or bundle.asap_request_no:
+        return "이미 에이셉에 올린 묶음이에요."
+    if latest and latest.status in ("queued", "running"):
+        return "올리기가 이미 진행 중이에요."
+    if upload.unknown_submit(latest):
+        return "지난 올리기가 신청까지 됐는지 몰라요. 에이셉 신청 내역을 확인하고 [에이셉에 올렸어요]를 눌러 주세요."
+    if not check["can_download"]:
+        return "엑셀을 받을 수 없는 문제가 있어요. 위 빨간 칸을 먼저 고쳐 주세요."
+    if not user.aside_profile:
+        return "이 계정의 Aside 브라우저 프로필이 정해지지 않았어요. 관리자에게 알려 주세요."
+    return ""
+
+
+def _upload_info(
+    session: Session,
+    user: models.User,
+    bundle: models.Bundle,
+    settings: models.AsapSettings | None,
+    check: dict,
+) -> dict:
+    latest = upload.latest_job(session, bundle)
+    block = _upload_block(session, user, bundle, check, latest)
+    agent = agent_state()
+    return {
+        "asap_request_no": bundle.asap_request_no,
+        "upload": upload.job_state(latest),
+        "upload_block": block,
+        "agent_online": agent["online"],
+        "has_aside_profile": bool(user.aside_profile),
+        "auto_submit": bool(settings.auto_submit) if settings else False,
+    }
 
 
 @router.get("/bundles/{bundle_id}")
@@ -250,7 +304,7 @@ def update_bundle(
     fields = body.model_fields_set
 
     if "ship_method" in fields and body.ship_method != bundle.ship_method:
-        _require_editable(bundle)
+        _require_editable(bundle, session)
         if body.ship_method is not None and body.ship_method not in (SHIP_INCHEON, SHIP_PYEONGTAEK):
             raise HTTPException(400, "항구는 해운인천(29)이나 평택해운(31)만 고를 수 있어요.")
         bundle.ship_method = body.ship_method
@@ -278,6 +332,8 @@ def delete_bundle(
     bundle = _get_bundle(session, user, bundle_id)
     if bundle.status != "draft":
         raise HTTPException(400, "엑셀을 받기 전(모으는 중)인 묶음만 지울 수 있어요.")
+    if upload.active_job(session, bundle):
+        raise HTTPException(400, UPLOADING_MESSAGE)
     for order in bundle.orders:
         order.bundle_id = None
     session.flush()
@@ -294,7 +350,7 @@ def add_orders(
     session: Session = Depends(get_session),
 ) -> dict:
     bundle = _get_bundle(session, user, bundle_id)
-    _require_editable(bundle)
+    _require_editable(bundle, session)
     orders = session.scalars(
         select(models.Order).where(models.Order.id.in_(body.order_ids), models.Order.owner_id == user.id)
     ).all()
@@ -327,7 +383,7 @@ def remove_order(
     session: Session = Depends(get_session),
 ) -> dict:
     bundle = _get_bundle(session, user, bundle_id)
-    _require_editable(bundle)
+    _require_editable(bundle, session)
     order = next((o for o in bundle.orders if o.id == order_id), None)
     if order is None:
         raise HTTPException(404, "이 묶음에 그 주문이 없어요.")
@@ -347,22 +403,10 @@ def download_excel(
         return _excel_error([service.BUSINESS_NOT_READY])
 
     settings = session.get(models.AsapSettings, user.id)
-    previous = settings.last_ship_method if settings else None
-    rule_bundle, problems = service.to_rule_bundle(bundle)
-    if problems:
-        return _excel_error(problems)
     try:
-        result = build_personal_ship_order(
-            [rule_bundle],
-            recipient=service.recipient_of(settings),
-            customs_no=settings.personal_customs_no if settings else "",
-            usd_per_cny=service.usd_per_cny(),
-            previous_ship_method=previous,
-        )
+        result, method = service.build_excel(bundle, settings)
     except ExcelError as e:
         return _excel_error(e.problems)
-
-    method = result.ship_methods[bundle.bundle_no]
     if settings is None:  # build가 수취인 검사로 막으므로 여기 오지 않는다
         raise HTTPException(400, "신청 정보를 먼저 적어 주세요.")
     # 이 묶음의 항구를 고정해 두어 다시 받아도 같은 항구가 되게 하고, 다음 묶음은 다른 항구가 기본이 되게 한다.
@@ -381,3 +425,56 @@ def download_excel(
 
 def _excel_error(problems: list[str]) -> JSONResponse:
     return JSONResponse(status_code=400, content={"detail": "\n".join(problems), "problems": problems})
+
+
+# ---------------------------------------------------------------- 에이셉에 자동으로 올리기(Aside)
+
+
+@router.post("/bundles/{bundle_id}/upload")
+def approve_upload(
+    bundle_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)
+) -> Any:
+    """사람의 승인. 엑셀 막힘이 없는 개인용 묶음만 올리기 작업을 만든다."""
+    session.expire_all()
+    bundle = _get_bundle(session, user, bundle_id)
+    settings = session.get(models.AsapSettings, user.id)
+    latest = upload.latest_job(session, bundle)
+    check = service.bundle_check(bundle, settings)
+    block = _upload_block(session, user, bundle, check, latest)
+    if block:
+        raise HTTPException(400, block)
+    try:
+        result, method = service.build_excel(bundle, settings)
+    except ExcelError as e:
+        return _excel_error(e.problems)
+    assert settings is not None  # build_excel이 수취인·통관번호 검사로 막는다
+    # 엑셀 받기와 같이 항구를 고정한다(올리는 동안 다른 묶음 때문에 엑셀이 바뀌지 않게).
+    bundle.ship_method = method
+    settings.last_ship_method = method
+    if bundle.status == "draft":
+        bundle.status = "excel_made"
+    upload_payload = upload.make_payload(bundle, result.content, settings.auto_submit)
+    jobs.enqueue(session, user, upload.KIND, upload_payload, bundle_id=bundle.id)
+    session.commit()
+    return _detail(session, user, bundle_id)
+
+
+@router.get("/agent/asap/bundles/{bundle_id}/excel", dependencies=[Depends(require_agent)])
+def agent_excel(bundle_id: int, job: int, session: Session = Depends(get_session)) -> Response:
+    """연결기용: 그 작업이 승인한 엑셀. 그사이 내용이 바뀌었으면 409."""
+    row = session.get(models.Job, job)
+    if row is None or row.kind != upload.KIND or row.bundle_id != bundle_id:
+        raise HTTPException(404, "작업이 없어요")
+    if row.status != "running":
+        raise HTTPException(409, "진행 중인 작업이 아니에요")
+    bundle = session.get(models.Bundle, bundle_id)
+    if bundle is None or bundle.owner_id != row.owner_id:
+        raise HTTPException(404, "묶음이 없어요")
+    settings = session.get(models.AsapSettings, row.owner_id)
+    try:
+        result, _ = service.build_excel(bundle, settings)
+    except ExcelError:
+        raise HTTPException(409, "승인한 뒤 묶음이 바뀌어 엑셀을 만들 수 없어요. 앱에서 다시 올려 주세요.") from None
+    if upload.fingerprint(result.content) != jobs.loads(row.payload).get("sha256"):
+        raise HTTPException(409, "승인한 뒤 묶음이나 신청 정보가 바뀌었어요. 앱에서 다시 올려 주세요.")
+    return Response(content=result.content, media_type="application/vnd.ms-excel")
