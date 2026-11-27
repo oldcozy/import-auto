@@ -28,9 +28,8 @@ def ready(logged_in):
     agent_routes._last_seen.clear()
 
 
-def settings(client, auto_pay=False, order="1000", day="5000", month="20000"):
-    body = {"auto_pay": auto_pay, "confirm_auto_pay": auto_pay, "limit_per_order_cny": order,
-            "limit_per_day_cny": day, "limit_per_month_cny": month}
+def settings(client, auto_pay=False):
+    body = {"auto_pay": auto_pay, "confirm_auto_pay": auto_pay}
     r = client.put("/api/pdd/settings", json=body)
     assert r.status_code == 200, r.text
 
@@ -91,7 +90,7 @@ def test_checkout_creates_orders_and_pay_jobs(ready):
     assert [o["status"] for o in orders] == ["approved", "approved"]
     assert [o["approved_total_cny"] for o in orders] == ["25.00", "30.00"]
     assert all(c["status"] == "ordered" for c in state["pick"]["candidates"])
-    assert state["spend"]["spent_today_cny"] == "55.00"
+    assert "spent_today_cny" not in state["spend"]
 
     o1 = order_of(orders[0]["order_id"])
     assert o1.approved_at is not None and o1.pay_attempted_at is None
@@ -143,45 +142,18 @@ def test_checkout_blocks_removed_or_bad_qty_or_no_price(ready):
     assert counts() == (0, 0)
 
 
-def set_limits(order, day, month):
-    """화면 규칙(한 건 ≤ 하루 ≤ 한 달)과 상관없이 한도를 바로 넣는다(서버가 각각 막는지 보려고)."""
-    with SessionLocal() as s:
-        owner = s.query(models.User).filter_by(username="mom").one()
-        row = s.get(models.PddSettings, owner.id) or models.PddSettings(user_id=owner.id)
-        row.limit_per_order_cny, row.limit_per_day_cny, row.limit_per_month_cny = map(Decimal, (order, day, month))
-        s.add(row)
-        s.commit()
-
-
-@pytest.mark.parametrize(
-    "limits, word",
-    [
-        (("20", "1000", "1000"), "한 건"),  # 12.5 × 2 = 25
-        (("1000", "20", "1000"), "하루"),
-        (("1000", "1000", "20"), "한 달"),
-    ],
-)
-def test_checkout_limits_create_nothing(ready, limits, word):
+def test_no_amount_limits(ready, monkeypatch):
+    """결제 금액 한도(한 건·하루·한 달)는 없다(2026-11-27 사용자). 개인용 150달러 미만만 본다."""
+    monkeypatch.setattr(checkout_mod, "usd_per_cny", lambda: Decimal("0.01"))
     settings(ready)
-    set_limits(*limits)
-    pick = picked(ready, [goods(1)])
-    r = checkout(ready, pick, qtys={str(pick["candidates"][0]["id"]): 2})
-    assert r.status_code == 400 and word in r.json()["detail"], r.text
-    assert counts() == (0, 0)
-
-
-def test_day_limit_counts_earlier_approvals_but_not_failed(ready):
-    settings(ready)
-    set_limits("100", "40", "1000")
-    pick = picked(ready, [goods(1, price_cny="20"), goods(2, price_cny="20"), goods(3, price_cny="20")])
-    c1, c2, c3 = pick["candidates"]
-    assert checkout(ready, pick, ids=[c1["id"]]).status_code == 200
-    assert checkout(ready, pick, ids=[c2["id"]]).status_code == 200
-    assert checkout(ready, pick, ids=[c3["id"]]).status_code == 400  # 오늘 40 + 20 > 40
-    # 앞 주문서가 멈춤(failed, 돈 안 나감)이면 한도에서 뺀다
-    job = claim_pay(ready)
-    send(ready, job["id"], "failed", {"stage": "mismatch"}, "총액이 달라요")
-    assert checkout(ready, pick, ids=[c3["id"]]).status_code == 200
+    pick = picked(ready, [goods(n, price_cny="4000") for n in range(1, 5)])
+    c1, c2, c3, c4 = pick["candidates"]
+    # 한 번에 ¥8,000(약 $80)
+    assert checkout(ready, pick, ids=[c1["id"], c2["id"]]).status_code == 200
+    # 같은 날 또 ¥8,000
+    assert checkout(ready, pick, ids=[c3["id"], c4["id"]]).status_code == 200
+    assert counts() == (4, 4)
+    assert "limit_per_order_cny" not in ready.get("/api/pdd/settings").json()
 
 
 def test_other_account_cannot_checkout(ready, client):
@@ -245,12 +217,22 @@ def test_unsent_excludes_failed_business_and_applied_bundles(ready):
     assert spend["duty_free_usd"] == "150"
 
 
-def test_business_has_no_150_limit(ready):
+def test_pick_is_always_personal(ready):
+    """고르기에는 용도가 없다. purpose를 보내도 개인용이고 150달러 제한을 받는다."""
     settings(ready)
     pick = picked(ready, [goods(1, price_cny="500")], purpose="business")
+    assert pick["purpose"] == "personal"
+    assert checkout(ready, pick).status_code == 400
+    with SessionLocal() as s:  # 예전에 판매용으로 저장된 고르기도 개인용으로 처리한다
+        s.get(models.PickRequest, pick["id"]).purpose = "business"
+        s.commit()
+    assert checkout(ready, pick).status_code == 400
+    pick = picked(ready, [goods(2, price_cny="100")], purpose="business")
     r = checkout(ready, pick)
     assert r.status_code == 200, r.text
-    assert pay_jobs()[0]["purpose"] == "business"
+    assert pay_jobs()[0]["purpose"] == "personal"
+    o = order_of(r.json()["pick"]["orders"][0]["order_id"])
+    assert (o.purpose, o.source) == ("personal", "pick")
 
 
 def test_personal_blocked_without_rate(ready, monkeypatch):

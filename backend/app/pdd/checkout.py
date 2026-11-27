@@ -2,7 +2,9 @@
 
 화면
 - POST /api/picks/{id}/checkout {candidate_ids, options, qtys} → 사람의 승인. 후보마다 주문서(approved)와 pdd_pay 작업
-  - 옵션 빠짐·가격 모름·한도(한 건·오늘·이번 달) 넘음·개인용 이번 결제 150달러 이상이면 400이고 아무것도 만들지 않는다.
+  - 옵션 빠짐·가격 모름·개인용 이번 결제 150달러 이상이면 400이고 아무것도 만들지 않는다.
+  - 결제 금액 한도(한 건·하루·한 달)는 없다(2026-11-27 사용자). 남는 안전장치는 사람 승인, 개인용 150달러 미만,
+    결제 화면 대조(총액은 승인 총액 이하), 한 번만 결제, auto_pay 스위치다.
   - 아직 에이셉에 신청하지 않은 개인용 주문과 합친 금액은 알리기만 한다(state의 spend.unsent_personal_cny).
 연결기
 - POST /api/agent/pdd/pay/{job_id}/start → Pay Now를 누르기 바로 전에 부른다. 서버가 허락해야만 누른다.
@@ -13,12 +15,11 @@
 - 주문서마다 작업을 만들므로 jobs.enqueue(dedupe=False)를 쓰고, 중복 막기는 주문서 단위로 여기서 한다.
 """
 
-from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app import models
@@ -36,8 +37,6 @@ router = APIRouter()
 # 아직 에이셉에 신청하지 않은 개인용 주문(알림용)
 UNSENT_STATUSES = ("approved", "paying", "paid", "needs_check")
 UNSENT_BUNDLE_STATUSES = ("draft", "excel_made")
-# 오늘·이번 달 결제 한도에 넣는 승인 주문서(멈춘 것은 돈이 나가지 않았으므로 뺀다)
-SPENT_STATUSES = ("approved", "paying", "paid", "needs_check")
 
 
 def _money(value: Decimal | None) -> str:
@@ -49,26 +48,6 @@ def usd_per_cny() -> Decimal:
         return Decimal(str(app_settings().usd_per_cny))
     except (InvalidOperation, ValueError):
         return Decimal("0")
-
-
-def _month_start(now: datetime) -> datetime:
-    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-
-
-def _day_start(now: datetime) -> datetime:
-    return now.replace(hour=0, minute=0, second=0, microsecond=0)
-
-
-def approved_since(session: Session, user: models.User, since: datetime) -> Decimal:
-    total = session.scalar(
-        select(func.coalesce(func.sum(models.Order.approved_total_cny), 0)).where(
-            models.Order.owner_id == user.id,
-            models.Order.approved_at.is_not(None),
-            models.Order.approved_at >= since,
-            models.Order.status.in_(SPENT_STATUSES),
-        )
-    )
-    return Decimal(str(total or 0))
 
 
 def order_goods_cny(order: models.Order) -> Decimal:
@@ -92,11 +71,8 @@ def unsent_personal_cny(session: Session, user: models.User) -> Decimal:
 
 
 def spend_out(session: Session, user: models.User) -> dict:
-    now = jobs.now()
     return {
         "spend": {
-            "spent_today_cny": _money(approved_since(session, user, _day_start(now))),
-            "spent_month_cny": _money(approved_since(session, user, _month_start(now))),
             "unsent_personal_cny": _money(unsent_personal_cny(session, user)),
             "usd_per_cny": str(usd_per_cny()),
             "duty_free_usd": str(DUTY_FREE_USD),
@@ -231,16 +207,11 @@ def checkout(
     settings = get_settings(session, user)
     totals = [(c, option, qty, (c.price_cny * qty).quantize(CENT)) for c, option, qty in lines]
     total = sum((t for *_, t in totals), Decimal("0"))
-    over = [c for c, _, _, t in totals if t > settings.limit_per_order_cny]
-    if over:
-        raise HTTPException(400, f"한 건 한도(¥{_money(settings.limit_per_order_cny)})를 넘어요: {_names(over)}")
     now = jobs.now()
-    if approved_since(session, user, _day_start(now)) + total > settings.limit_per_day_cny:
-        raise HTTPException(400, f"하루 결제 한도(¥{_money(settings.limit_per_day_cny)})를 넘어요.")
-    if approved_since(session, user, _month_start(now)) + total > settings.limit_per_month_cny:
-        raise HTTPException(400, f"한 달 결제 한도(¥{_money(settings.limit_per_month_cny)})를 넘어요.")
     rate = usd_per_cny()
-    if pick.purpose == "personal":
+    # 고르기 결제는 항상 개인용이다(2026-11-27 사용자). 예전 고르기가 판매용이어도 개인용으로 처리한다.
+    purpose = "personal"
+    if purpose == "personal":
         if rate <= 0:
             raise HTTPException(400, "환율 설정이 없어 150달러 한도를 확인할 수 없어요. 관리자에게 알려 주세요.")
         usd = total * rate
@@ -255,7 +226,8 @@ def checkout(
     for c, option, qty, line_total in totals:
         order = models.Order(
             owner_id=user.id,
-            purpose=pick.purpose,
+            purpose=purpose,
+            source="pick",
             status="approved",
             approved_total_cny=line_total,
             approved_at=now,
@@ -290,7 +262,7 @@ def checkout(
                 "qty": qty,
                 "unit_price_cny": _money(c.price_cny),
                 "approved_total_cny": _money(line_total),
-                "purpose": pick.purpose,
+                "purpose": purpose,
                 "usd_per_cny": str(rate),
                 "duty_free_usd": str(DUTY_FREE_USD),
             },

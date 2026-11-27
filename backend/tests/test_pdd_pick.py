@@ -58,17 +58,14 @@ def run_job(client, status: str, result: dict, kinds=("pdd_pick",)) -> dict:
 
 def test_settings_default_and_auto_pay_needs_confirm(logged_in):
     s = logged_in.get("/api/pdd/settings").json()
-    assert s["auto_pay"] is False
-    assert s["limit_per_order_cny"] == "300.00"
-    body = {"auto_pay": True, "limit_per_order_cny": "100", "limit_per_day_cny": "200", "limit_per_month_cny": "900"}
+    assert s == {"auto_pay": False, "pick_prompt": ""}  # 결제 금액 한도는 없다
+    body = {"auto_pay": True}
     assert logged_in.put("/api/pdd/settings", json=body).status_code == 400
     assert logged_in.get("/api/pdd/settings").json()["auto_pay"] is False
     r = logged_in.put("/api/pdd/settings", json={**body, "confirm_auto_pay": True})
     assert r.status_code == 200 and r.json()["auto_pay"] is True
-    assert r.json()["limit_per_day_cny"] == "200.00"
-    # 한도 순서가 틀리거나 0이면 막는다
-    assert logged_in.put("/api/pdd/settings", json={**body, "limit_per_order_cny": "500"}).status_code == 400
-    assert logged_in.put("/api/pdd/settings", json={**body, "limit_per_order_cny": "0"}).status_code == 422
+    # 끌 때는 확인 없이 된다
+    assert logged_in.put("/api/pdd/settings", json={"auto_pay": False}).json()["auto_pay"] is False
 
 
 def test_pick_blocked_without_profile_or_agent(logged_in):
