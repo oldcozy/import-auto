@@ -12,6 +12,7 @@ for _key in ("VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "PUBLIC_URL"):
     os.environ[_key] = ""
 os.environ["TRUST_CF_CONNECTING_IP"] = "false"
 os.environ["COOKIE_SECURE"] = "false"
+os.environ["SCHEDULE_ENABLED"] = "false"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

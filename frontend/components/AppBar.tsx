@@ -8,8 +8,9 @@ import { api } from "../lib/api";
 const TABS = [
   { href: "/", label: "홈" },
   { href: "/pick", label: "고르기" },
-  { href: "/bundles", label: "신청" },
   { href: "/orders", label: "구매 목록" },
+  { href: "/bundles", label: "배송신청" },
+  { href: "/shipments", label: "배송내역" },
 ];
 
 export default function AppBar() {

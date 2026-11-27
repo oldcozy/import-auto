@@ -63,11 +63,25 @@ class Bundle(Base):
     bundle_no: Mapped[str] = mapped_column(String(30))  # 엑셀 B열
     purpose: Mapped[str] = mapped_column(String(20), default="personal")
     ship_method: Mapped[int | None] = mapped_column(default=None)  # 비우면 번갈아 정한다
-    # draft(모으는 중) → excel_made(엑셀 만듦) → applied(에이셉 신청함) → arrived(입고) → shipping_paid(배송비 냄)
+    # draft(모으는 중) → excel_made(엑셀 만듦) → applied(에이셉 신청함) → arrived(창고 입고) → payment_wait(배송비 결제 대기)
+    # → shipping_paid(배송비 냄) → shipped(출고, 한국 배송 중) → received(집에 받음, 사람이 [받았어요])
     status: Mapped[str] = mapped_column(String(20), default="draft")
     note: Mapped[str] = mapped_column(Text, default="")
     # 에이셉 신청서 번호(GR…, 여러 개면 쉼표). Aside 올리기 결과나 사람이 적는다.
     asap_request_no: Mapped[str] = mapped_column(String(200), default="", server_default="")
+    # 에이셉 신청 내역에서 읽은 것(배송내역). asap 담당이 채운다.
+    asap_state: Mapped[str] = mapped_column(String(50), default="", server_default="")  # 에이셉 화면의 단계 글(예: 입고완료)
+    arrived_count: Mapped[int] = mapped_column(default=0, server_default="0")  # 창고에 들어온 물건 수
+    photos_json: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")  # 입고 사진 주소 목록
+    shipping_fee_text: Mapped[str] = mapped_column(String(100), default="", server_default="")  # 배송비(화면 글, 예: 27,450KRW)
+    weight_text: Mapped[str] = mapped_column(String(50), default="", server_default="")
+    kr_carrier: Mapped[str] = mapped_column(String(50), default="", server_default="")  # 한국 택배사(예: CJ대한통운)
+    kr_tracking_no: Mapped[str] = mapped_column(String(100), default="", server_default="")  # 한국 운송장(여러 개면 쉼표)
+    applied_at: Mapped[datetime | None] = mapped_column(default=None)
+    arrived_at: Mapped[datetime | None] = mapped_column(default=None)
+    shipped_at: Mapped[datetime | None] = mapped_column(default=None)
+    received_at: Mapped[datetime | None] = mapped_column(default=None)
+    asap_synced_at: Mapped[datetime | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 

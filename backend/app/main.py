@@ -4,7 +4,8 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
-from app import auth
+from app import auth, schedule
+from app.config import get_settings
 from app.agent.routes import router as agent_router
 from app.asap.routes import router as asap_router
 from app.agent.routes import check_offline
@@ -14,12 +15,14 @@ from app.pdd.routes import router as pdd_router
 
 
 async def _watch_agent() -> None:
-    """1분마다 연결기가 꺼져 있는지 본다(기다리는 작업이 있을 때만 관리자에게 알림)."""
+    """1분마다: 연결기가 꺼져 있는지 보고(기다리는 작업이 있을 때만 관리자에게 알림), 정해진 시각의 일(app/schedule.py)을 돌린다."""
     while True:
         await asyncio.sleep(60)
         try:
             with SessionLocal() as session:
                 check_offline(session)
+                if get_settings().schedule_enabled:
+                    schedule.tick(session)
         except Exception:
             logging.getLogger("app").warning("연결기 확인 실패", exc_info=True)
 

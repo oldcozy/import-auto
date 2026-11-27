@@ -66,13 +66,17 @@ export default function Home() {
           <Link href="/pick" className="btn primary">
             고르기 시작
           </Link>
-          <Link href="/bundles" className="card link-card">
-            <strong>신청</strong>
-            <span className="card-sub">한 번에 보낼 물건을 묶어 에이셉에 신청해요.</span>
-          </Link>
           <Link href="/orders" className="card link-card">
             <strong>구매 목록</strong>
             <span className="card-sub">산 물건과 운송장 번호를 봐요.</span>
+          </Link>
+          <Link href="/bundles" className="card link-card">
+            <strong>배송신청</strong>
+            <span className="card-sub">한 번에 보낼 물건을 묶어 에이셉에 신청해요.</span>
+          </Link>
+          <Link href="/shipments" className="card link-card">
+            <strong>배송내역</strong>
+            <span className="card-sub">신청한 물건이 어디까지 왔는지 보고, 받은 것은 넘겨요.</span>
           </Link>
         </div>
       </section>

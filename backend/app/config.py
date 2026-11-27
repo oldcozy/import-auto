@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     vapid_subject: str = "mailto:admin@example.com"
     # 바깥 주소(알림을 눌렀을 때 열 주소의 앞부분). 예: https://app.example.com
     public_url: str = ""
+    # 정해진 시각의 일(자동 운송장 가져오기, 에이셉 배송 상태 읽기 등). 테스트에서는 끈다.
+    schedule_enabled: bool = True
 
 
 @lru_cache
