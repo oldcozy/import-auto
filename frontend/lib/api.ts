@@ -75,9 +75,12 @@ export const api = {
   me: () => request<User>("/api/me"),
 };
 
+/** 용도. 주문서와 묶음이 같이 쓴다(공용). */
+export type Purpose = "personal" | "business";
+export const PURPOSE_LABEL: Record<Purpose, string> = { personal: "개인용", business: "판매용" };
+
 // ---------------------------------------------------------------- 핀둬둬(pdd 에이전트)
 
-export type Purpose = "personal" | "business";
 
 /** 주문서의 물건 한 줄(에이셉 엑셀 한 줄). 돈은 "12.50" 같은 문자열이다. */
 export type OrderItemInput = {
@@ -143,8 +146,6 @@ export const pddApi = {
   deleteOrder: (id: number) => request<void>(`/api/orders/${id}`, { method: "DELETE" }),
 };
 
-export const PURPOSE_LABEL: Record<Purpose, string> = { personal: "개인용", business: "판매용" };
-
 /** 에이셉 품목번호 조회 창 주소. 사람이 직접 찾는다. */
 export function hsCodeSearchUrl(keyword: string): string {
   return `https://asap-china.com/service/hs_code_pop.php?value=${encodeURIComponent(keyword)}`;
@@ -152,7 +153,6 @@ export function hsCodeSearchUrl(keyword: string): string {
 
 // ---------------------------------------------------------------- 에이셉(asap 에이전트)
 
-export type Purpose = "personal" | "business";
 export type BundleStatus = "draft" | "excel_made" | "applied" | "arrived" | "shipping_paid";
 
 /** 신청 정보. 통관번호는 가린 값만 온다. */
@@ -255,8 +255,6 @@ export const BUNDLE_STATUS_LABEL: Record<BundleStatus, string> = {
   arrived: "입고",
   shipping_paid: "배송비 냄",
 };
-
-export const PURPOSE_LABEL: Record<Purpose, string> = { personal: "개인용", business: "판매용" };
 
 export const asapApi = {
   settings: () => request<AsapSettings>("/api/asap/settings"),
