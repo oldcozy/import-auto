@@ -378,6 +378,7 @@ export type BundleItem = {
   color: string;
   size: string;
   image_url: string;
+  ai_unreviewed: boolean;
 };
 
 export type BundleOrder = {
@@ -433,6 +434,11 @@ export type BundleDetail = BundleSummary & {
   upload_block: string;
   /** 시험 올리기 뒤 [에이셉에 신청하기]를 누를 수 없는 이유. 비면 누를 수 있다. 시험이 없으면 null */
   submit_block: string | null;
+  /** 관리자에게만 보이는 기술 설명(PC 꺼짐·프로필 없음 등). 어머니 계정이면 빈 목록 */
+  is_admin: boolean;
+  admin_notes: string[];
+  /** 세관용 정보(영문 이름·품목)를 자동으로 채우고 아직 확인하지 않은 물건 수. 막지는 않는다 */
+  unreviewed_item_count: number;
   agent_online: boolean;
   has_aside_profile: boolean;
   auto_submit: boolean;
@@ -459,8 +465,8 @@ export const SHIP_PORTS = [
 
 export const BUNDLE_STATUS_LABEL: Record<BundleStatus, string> = {
   draft: "모으는 중",
-  excel_made: "엑셀 받음",
-  applied: "에이셉에 올림",
+  excel_made: "올릴 준비",
+  applied: "에이셉 신청",
   arrived: "입고",
   shipping_paid: "배송비 냄",
 };

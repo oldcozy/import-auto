@@ -1,0 +1,78 @@
+"""처음 화면 할 일(에이셉 쪽). app/push_routes.py의 register_todo('asap', ...)로 등록한다.
+
+level: action(사람이 누를 것) / warn(확인할 것) / wait(기다리는 중). 글에는 묶음번호만 넣는다(개인정보 없음).
+"""
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app import models
+from app.asap import service, upload
+from app.push_routes import register_todo
+
+EDITABLE = ("draft", "excel_made")
+
+
+def asap_todo(session: Session, user: models.User) -> list[dict]:
+    items: list[dict] = []
+    bundles = session.scalars(
+        select(models.Bundle)
+        .where(models.Bundle.owner_id == user.id, models.Bundle.status.in_(EDITABLE))
+        .order_by(models.Bundle.id)
+    ).all()
+    for bundle in bundles:
+        state = upload.job_state(upload.latest_job(session, bundle))
+        if state is None or bundle.asap_request_no:
+            continue
+        url = f"/bundles/{bundle.id}"
+        name = f"묶음 {bundle.bundle_no}"
+        view = state["view"]
+        if view == "ready":
+            items.append({"title": "시험 올리기가 잘 됐어요. 신청할까요?", "detail": name, "url": url, "level": "action"})
+        elif view in ("waiting", "running"):
+            items.append(
+                {"title": "에이셉에 올리는 중이에요", "detail": f"{name} · 끝나면 알림이 와요", "url": url, "level": "wait"}
+            )
+        elif view == "needs_check":
+            items.append({"title": "에이셉에 신청됐는지 확인이 필요해요", "detail": name, "url": url, "level": "warn"})
+        elif view in ("failed", "already_applied"):
+            items.append({"title": "에이셉 올리기가 멈췄어요", "detail": name, "url": url, "level": "warn"})
+
+    loose = session.scalar(
+        select(func.count(models.Order.id)).where(
+            models.Order.owner_id == user.id,
+            models.Order.purpose == "personal",
+            models.Order.bundle_id.is_(None),
+            models.Order.status.in_(service.BUNDLEABLE_ORDER_STATUSES),
+        )
+    ) or 0
+    if loose:
+        items.append(
+            {
+                "title": f"묶음에 안 든 결제 주문 {loose}건",
+                "detail": "한 번에 보낼 묶음으로 묶어서 보낼까요?",
+                "url": "/bundles",
+                "level": "action",
+            }
+        )
+
+    has_any = bool(bundles) or loose > 0
+    if has_any and settings_missing(session.get(models.AsapSettings, user.id)):
+        items.append(
+            {
+                "title": "신청 정보가 비었어요",
+                "detail": "받는 사람·주소·개인통관고유부호를 적어 주세요",
+                "url": "/asap/settings",
+                "level": "warn",
+            }
+        )
+    return items
+
+
+def settings_missing(settings: models.AsapSettings | None) -> bool:
+    if settings is None or not settings.personal_customs_no:
+        return True
+    return bool(service.check_recipient(service.recipient_of(settings)))
+
+
+register_todo("asap", asap_todo)

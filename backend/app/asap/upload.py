@@ -11,7 +11,7 @@ import hashlib
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import models
+from app import models, notify
 from app.agent import jobs
 from app.asap import service
 
@@ -83,6 +83,31 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
             bundle.status = "applied"
     # 시험 올리기(ready), 이미 신청됨, 실패, 확인 필요는 묶음 상태를 바꾸지 않는다.
     # ready면 앱에서 [에이셉에 신청하기]로, 나머지는 신청 내역을 보고 [에이셉에 올렸어요]로 사람이 이어 간다.
+    title, body = result_notice(bundle, job, status, result)
+    if title:
+        # 알림 글에는 묶음번호·신청서 번호만 넣는다(개인정보·통관번호 없음)
+        notify.notify(session, job.owner_id, title, body, f"/bundles/{bundle.id}")
+
+
+def result_notice(bundle: models.Bundle, job: models.Job, status: str, result: dict) -> tuple[str, str]:
+    """올리기 결과 알림(제목, 내용). 보낼 것이 없으면 ("", "")."""
+    stage = result.get("stage")
+    name = f"묶음 {bundle.bundle_no}"
+    if status == "done" and stage == STAGE_READY:
+        return "시험 올리기가 잘 됐어요", f"{name}: 에이셉에 신청할까요? 눌러서 확인해 주세요."
+    if status == "done" and stage == STAGE_SUBMITTED:
+        request_no = str(result.get("request_no") or "").strip()
+        return "에이셉에 신청했어요", f"{name}" + (f" · 신청서 {request_no}" if request_no else "")
+    if status == "needs_check":
+        return "확인이 필요해요", f"{name}: 에이셉에 신청됐는지 몰라요. 관리자(아들)에게도 알렸어요."
+    if status == "failed" and stage == STAGE_ALREADY:
+        return "이미 신청된 묶음이에요", f"{name}: 에이셉 신청 내역에 이미 있어서 올리지 않았어요."
+    if status == "failed":
+        reason = (job.message or "").strip()
+        if result.get("need_admin"):
+            reason = "관리자(아들)에게 알렸어요."
+        return "에이셉 올리기가 멈췄어요", f"{name}: {reason}"[:200]
+    return "", ""
 
 
 jobs.on_result(KIND, handle_result)

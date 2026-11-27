@@ -163,11 +163,11 @@ def tracking_problem(tracking_no: str) -> str | None:
     value = normalize_tracking_no(tracking_no)
     if not value:
         return (
-            "트래킹 번호가 없어요. 에이셉은 이 번호로 물건을 찾아요"
+            "운송장 번호가 없어요. 에이셉은 이 번호로 물건을 찾아요"
             "(없으면 '미트레킹 입고대기'로 빠져요). 구매 목록에서 적어 주세요."
         )
     if not _TRACKING_NO.match(value):
-        return "트래킹 번호 형식이 맞지 않아요(영문·숫자·- 8~40자). 구매 목록에서 고쳐 주세요."
+        return "운송장 번호 형식이 맞지 않아요(영문·숫자·- 8~40자). 구매 목록에서 고쳐 주세요."
     return None
 
 
