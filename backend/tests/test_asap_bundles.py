@@ -312,7 +312,7 @@ def test_detail_check_shows_missing_and_warnings(logged_in):
     check = detail["check"]
     assert check["can_download"] is False
     assert any("개인통관고유부호" in m for m in check["missing"])
-    assert any("수취인" in m for m in check["missing"])
+    assert not any("수취인" in m for m in check["missing"])  # 기본은 에이셉에 저장된 배송지
     assert any("150달러" in w for w in check["warnings"])
     assert check["errors"] == []
 
@@ -418,16 +418,45 @@ def test_excel_success(logged_in):
     assert FAKE_CUSTOMS_NO not in logged_in.get(f"/api/bundles/{b['id']}").text
 
 
-def test_excel_fails_without_recipient(logged_in):
-    logged_in.put("/api/asap/settings", json={"personal_customs_no": FAKE_CUSTOMS_NO})
+def test_excel_with_saved_address_leaves_recipient_blank(logged_in):
+    # 기본: 에이셉에 저장된 배송지를 쓴다. 수취인 칸(AF~AM)은 비우고 통관번호(AN)만 적는다.
+    data = logged_in.put("/api/asap/settings", json={"personal_customs_no": FAKE_CUSTOMS_NO}).json()
+    assert data["use_saved_address"] is True
+    b = new_bundle(logged_in)
+    add(logged_in, b["id"], make_order())
+    check = logged_in.get(f"/api/bundles/{b['id']}").json()["check"]
+    assert check["missing"] == [] and check["can_download"] is True
+    r = logged_in.post(f"/api/bundles/{b['id']}/excel")
+    assert r.status_code == 200, r.text
+    sheet = sheet_of(r.content)
+    for letters in ("AF", "AG", "AH", "AI", "AJ", "AK", "AL", "AM"):
+        assert cell(sheet, 2, letters) == ""
+    assert cell(sheet, 2, "AN") == FAKE_CUSTOMS_NO
+    assert cell(sheet, 2, "U") == "SF0000000001"
+
+
+def test_direct_recipient_must_be_complete(logged_in):
+    # 직접 적기(한 칸이라도 적음)를 고르면 지금처럼 모든 칸이 있어야 한다
+    data = logged_in.put(
+        "/api/asap/settings", json={"personal_customs_no": FAKE_CUSTOMS_NO, "recipient_name": "홍길동"}
+    ).json()
+    assert data["use_saved_address"] is False
     b = new_bundle(logged_in)
     add(logged_in, b["id"], make_order())
     r = logged_in.post(f"/api/bundles/{b['id']}/excel")
     assert r.status_code == 400
-    body = r.json()
-    assert any("수취인" in p for p in body["problems"])
+    assert any("수취인" in p or "주소" in p for p in r.json()["problems"])
     assert FAKE_CUSTOMS_NO not in r.text
     assert logged_in.get(f"/api/bundles/{b['id']}").json()["status"] == "draft"
+
+
+def test_switch_back_to_saved_address(logged_in):
+    setup_settings(logged_in)
+    assert logged_in.get("/api/asap/settings").json()["use_saved_address"] is False
+    data = logged_in.put("/api/asap/settings", json={"use_saved_address": True}).json()
+    assert data["use_saved_address"] is True
+    assert data["recipient_name"] == "" and data["phone"] == ""
+    assert data["personal_customs_no_masked"] == "P*********123"  # 통관번호는 그대로
 
 
 def test_excel_fails_without_customs_no(logged_in):

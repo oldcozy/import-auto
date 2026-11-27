@@ -61,7 +61,7 @@ def _money(value: Decimal) -> float | int:
 
 def build_personal_ship_order(
     bundles: list[Bundle],
-    recipient: Recipient,
+    recipient: Recipient | None,
     customs_no: str,
     usd_per_cny: Decimal,
     previous_ship_method: int | None = None,
@@ -69,6 +69,7 @@ def build_personal_ship_order(
 ) -> ShipOrderExcel:
     """개인용 묶음으로 에이셉 배송대행 엑셀을 만든다.
 
+    - recipient: 직접 적은 수취인. None이면 에이셉에 저장된 배송지를 쓰고 AF~AM을 비운다.
     - customs_no: 개인통관고유부호(계정 설정에서 받는다. 코드·로그에 남기지 않는다).
     - usd_per_cny: 150달러 면세 한도 알림에 쓰는 환율.
     - previous_ship_method: 바로 전 묶음의 운송방법. 첫 묶음은 이와 다른 항구가 된다.
@@ -78,7 +79,11 @@ def build_personal_ship_order(
     customs_problem = check_personal_customs_no(customs_no)
     if customs_problem:
         problems.append(customs_problem)
-    problems.extend(check_recipient(recipient))
+    if recipient is None:
+        # 에이셉에 저장된 배송지를 쓴다: 수취인 칸(AF~AM)을 비워 둔다(받아지는지는 첫 실제 신청에서 확인)
+        recipient = Recipient(name="", name_en="", zipcode="", address="", address_detail="", phone="")
+    else:
+        problems.extend(check_recipient(recipient))
     check = check_bundles(bundles, usd_per_cny)
     problems.extend(check.errors)
     if problems:

@@ -61,7 +61,7 @@ def asap_todo(session: Session, user: models.User) -> list[dict]:
         items.append(
             {
                 "title": "신청 정보가 비었어요",
-                "detail": "받는 사람·주소·개인통관고유부호를 적어 주세요",
+                "detail": "개인통관고유부호를 적어 주세요",
                 "url": "/asap/settings",
                 "level": "warn",
             }
@@ -72,7 +72,7 @@ def asap_todo(session: Session, user: models.User) -> list[dict]:
 def settings_missing(settings: models.AsapSettings | None) -> bool:
     if settings is None or not settings.personal_customs_no:
         return True
-    return bool(service.check_recipient(service.recipient_of(settings)))
+    return bool(service.recipient_problems(settings))
 
 
 register_todo("asap", asap_todo)
