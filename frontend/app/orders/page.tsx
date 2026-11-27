@@ -2,29 +2,73 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { PURPOSE_LABEL, pddApi, type Order } from "../../lib/api";
+import { PURPOSE_LABEL, pddApi, type Order, type OrderFilter } from "../../lib/api";
 
+type FilterKey = "all" | "tracking" | "unbundled";
+
+const FILTERS: { key: FilterKey; label: string; filter: OrderFilter }[] = [
+  { key: "all", label: "전체", filter: {} },
+  { key: "tracking", label: "트래킹 없음", filter: { tracking: "missing" } },
+  { key: "unbundled", label: "묶음 안 됨", filter: { unbundled: true } },
+];
+
+const EMPTY_TEXT: Record<FilterKey, string> = {
+  all: "아직 적은 주문이 없어요. [주문 적기]를 눌러 시작해요.",
+  tracking: "트래킹 번호가 빠진 주문이 없어요.",
+  unbundled: "묶음에 안 넣은 주문이 없어요.",
+};
+
+/** 카드 제목: 영문상품명이 있으면 그것, 없으면 원문. 물건이 여럿이면 '외 N개'. */
 function orderTitle(order: Order): string {
   const first = order.items[0];
-  const name = first ? first.title || first.name_en || "이름 없는 물건" : "물건 없음";
+  const name = first ? first.name_en.trim() || first.title.trim() || "이름 없는 물건" : "물건 없음";
   return order.items.length > 1 ? `${name} 외 ${order.items.length - 1}개` : name;
 }
 
+function itemCount(order: Order): number {
+  return order.items.reduce((sum, item) => sum + item.qty, 0);
+}
+
 export default function OrdersPage() {
+  const [filterKey, setFilterKey] = useState<FilterKey>("all");
   const [orders, setOrders] = useState<Order[] | null>(null);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    pddApi.orders().then(setOrders, (e) => setError(e instanceof Error ? e.message : "목록을 불러오지 못했어요."));
-  }, []);
+    let alive = true;
+    setOrders(null);
+    setError("");
+    const filter = FILTERS.find((f) => f.key === filterKey)?.filter ?? {};
+    pddApi.orders(filter).then(
+      (list) => alive && setOrders(list),
+      (e) => alive && setError(e instanceof Error ? e.message : "목록을 불러오지 못했어요."),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [filterKey]);
 
   return (
     <main>
-      <h1>구매 목록</h1>
-      <div className="actions">
-        <Link href="/orders/new" className="btn primary grow">
+      <div className="page-head">
+        <h1>구매 목록</h1>
+        <Link href="/orders/new" className="btn primary">
           주문 적기
         </Link>
+      </div>
+
+      <div className="chips" role="group" aria-label="걸러 보기">
+        {FILTERS.map((f) => (
+          <button
+            key={f.key}
+            type="button"
+            className={f.key === filterKey ? "chip active" : "chip"}
+            aria-pressed={f.key === filterKey}
+            onClick={() => setFilterKey(f.key)}
+          >
+            {f.label}
+          </button>
+        ))}
       </div>
 
       {error && (
@@ -33,28 +77,43 @@ export default function OrdersPage() {
         </div>
       )}
       {orders === null && !error && <p className="muted">불러오는 중…</p>}
-      {orders?.length === 0 && <p className="muted">아직 적은 주문이 없어요. [주문 적기]를 눌러 시작해요.</p>}
+      {orders?.length === 0 && <p className="muted">{EMPTY_TEXT[filterKey]}</p>}
 
       <div className="stack">
-        {orders?.map((order) => (
-          <Link key={order.id} href={`/orders/${order.id}`} className="card link-card">
-            <div className="row">
-              <span className={`badge ${order.purpose}`}>{PURPOSE_LABEL[order.purpose]}</span>
-              <strong>¥{order.total_cny}</strong>
-            </div>
-            <span className="card-sub">{orderTitle(order)}</span>
-            <span className="card-sub">
-              {order.tracking_no ? "운송장 있음" : "운송장 없음"}
-              {" · "}
-              {order.bundle_no ? `묶음 ${order.bundle_no}` : "묶음 전"}
-            </span>
-            {order.excel_missing.length > 0 && (
-              <div className="notice warn">
-                <p>엑셀에 필요한 칸이 비었어요({order.excel_missing.join(", ")})</p>
+        {orders?.map((order) => {
+          const image = order.items.find((i) => i.image_url)?.image_url;
+          return (
+            <Link key={order.id} href={`/orders/${order.id}`} className="card link-card">
+              <div className="media">
+                {image && (
+                  // 핀둬둬 사진 주소를 그대로 보인다(Next 이미지 최적화 대상이 아님).
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img className="thumb" src={image} alt="" loading="lazy" referrerPolicy="no-referrer" />
+                )}
+                <div className="body">
+                  <div className="title-line">{orderTitle(order)}</div>
+                  <span className="card-sub">
+                    물건 {itemCount(order)}개 · ¥{order.total_cny}
+                  </span>
+                  <span className="card-sub">
+                    {order.tracking_missing ? (
+                      <span className="badge error">트래킹 번호 없음</span>
+                    ) : (
+                      <span className="mono">{order.tracking_no}</span>
+                    )}
+                  </span>
+                  <div className="card-sub row">
+                    <span className={`badge ${order.purpose}`}>{PURPOSE_LABEL[order.purpose]}</span>
+                    {order.bundle_no && <span className="badge">묶음 {order.bundle_no}</span>}
+                    {order.excel_missing.length > 0 && (
+                      <span className="badge warn">엑셀에 필요한 칸이 비었어요</span>
+                    )}
+                  </div>
+                </div>
               </div>
-            )}
-          </Link>
-        ))}
+            </Link>
+          );
+        })}
       </div>
     </main>
   );

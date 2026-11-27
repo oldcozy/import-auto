@@ -19,12 +19,14 @@
 - 칸이 더 필요하면 메인에 요청한다.
 
 ## API (`backend/app/pdd/routes.py`, 로그인 필요, 자기 주문만)
-- `GET /api/orders?purpose=&status=&unbundled=true`: 최근 것부터. 물건 목록, 합계(위안), 묶음 번호를 함께 준다.
+- `GET /api/orders?purpose=&status=&unbundled=true&tracking=missing`: 최근 것부터. 물건 목록, 합계(위안), 묶음 번호, `tracking_missing`을 함께 준다.
 - `POST /api/orders`: 주문서와 물건을 한 번에 만든다.
 - `GET /api/orders/{id}`, `PUT /api/orders/{id}`(물건 목록 통째로 바꿈), `DELETE /api/orders/{id}`
 - 검사
   - 단가는 0보다 크고, 수량은 1 이상이다.
   - 용도는 personal 또는 business다.
+  - 트래킹 번호(`tracking_no`)는 공백을 모두 지운 뒤, 값이 있으면 `^[A-Za-z0-9-]{8,40}$`여야 한다. 아니면 400 "트래킹 번호는 영문과 숫자로 적어요(예: SF1234567890)". 비어도 저장된다(발송 전 주문).
+    - 에이셉은 이 번호로 입고를 찾는다(없으면 '미트레킹 입고대기'). 에이셉 화면의 괄호 창고 메모(`(已验…)`)는 창고가 붙이는 것이라 적지 않는다.
   - 영문상품명과 품목번호는 비어도 저장된다. 엑셀을 만들 때 asap가 막는다. 목록에는 "엑셀에 필요한 칸이 비었어요"를 표시한다.
 - 묶음에 들어간 주문(`bundle_id` 있음)의 용도는 바꾸지 못하게 한다(묶음 용도 섞임 방지). 지우기는 묶음에서 뺀 뒤에만 된다.
 - `bundle_id`는 이 API로 바꾸지 않는다.

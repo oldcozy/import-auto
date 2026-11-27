@@ -23,6 +23,9 @@ export default function EditOrderPage() {
 
   return (
     <main>
+      <Link href="/orders" className="back">
+        구매 목록
+      </Link>
       <h1>주문 고치기</h1>
       {error && (
         <div className="notice error" role="alert">

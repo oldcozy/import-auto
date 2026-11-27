@@ -198,3 +198,46 @@ def test_bundled_order_purpose_and_delete_locked(logged_in):
         session.get(models.Order, order["id"]).bundle_id = None
         session.commit()
     assert logged_in.delete(f"/api/orders/{order['id']}").status_code == 204
+
+
+def test_tracking_spaces_removed(logged_in):
+    r = logged_in.post("/api/orders", json=order_body(tracking_no="  SF 5140 9724 69632 \n"))
+    assert r.status_code == 201, r.text
+    assert r.json()["tracking_no"] == "SF5140972469632"
+    assert r.json()["tracking_missing"] is False
+
+
+def test_tracking_valid_shapes(logged_in):
+    for no in ["JT0026810619261", "YT0724132004262", "DPK212722390763", "ab-12345678"]:
+        r = logged_in.post("/api/orders", json=order_body(tracking_no=no))
+        assert r.status_code == 201, (no, r.text)
+
+
+def test_tracking_invalid_is_400(logged_in):
+    bad = ["SF123", "SF5140972469632(已验11.8大件2)", "운송장12345678", "A" * 41, "SF_12345678"]
+    for no in bad:
+        r = logged_in.post("/api/orders", json=order_body(tracking_no=no))
+        assert r.status_code == 400, (no, r.text)
+        assert r.json()["detail"] == "트래킹 번호는 영문과 숫자로 적어요(예: SF1234567890)"
+    with SessionLocal() as session:
+        assert session.query(models.Order).count() == 0
+
+    order = logged_in.post("/api/orders", json=order_body()).json()
+    r = logged_in.put(f"/api/orders/{order['id']}", json=order_body(tracking_no="SF12", note="안 바뀜"))
+    assert r.status_code == 400
+    got = logged_in.get(f"/api/orders/{order['id']}").json()
+    assert got["tracking_no"] == "TEST000000001"
+    assert got["note"] == "시험 주문"
+
+
+def test_tracking_blank_saved_and_filter(logged_in):
+    has = logged_in.post("/api/orders", json=order_body()).json()
+    blank = logged_in.post("/api/orders", json=order_body(tracking_no="   ")).json()
+    assert blank["tracking_no"] == ""
+    assert blank["tracking_missing"] is True
+    assert has["tracking_missing"] is False
+
+    missing = logged_in.get("/api/orders", params={"tracking": "missing"}).json()
+    assert [o["id"] for o in missing] == [blank["id"]]
+    assert len(logged_in.get("/api/orders").json()) == 2
+    assert logged_in.get("/api/orders", params={"tracking": "other"}).status_code == 422

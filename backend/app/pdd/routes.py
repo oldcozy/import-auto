@@ -7,6 +7,7 @@
 - 영문상품명·품목번호는 비어도 저장한다. 엑셀을 만들 때 asap가 막고, 목록에는 빈 칸을 알린다.
 """
 
+import re
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -28,6 +29,17 @@ CENT = Decimal("0.01")
 PURPOSE_LOCKED = "묶음에 들어간 주문은 용도를 바꿀 수 없어요. 묶음에서 먼저 빼 주세요."
 DELETE_LOCKED = "묶음에 들어간 주문은 지울 수 없어요. 묶음에서 먼저 빼 주세요."
 NOT_FOUND = "주문을 찾지 못했어요"
+TRACKING_INVALID = "트래킹 번호는 영문과 숫자로 적어요(예: SF1234567890)"
+# 에이셉은 핀둬둬 운송장 번호로 입고를 찾는다. 창고 메모(괄호)는 에이셉이 붙이므로 우리는 번호만 적는다.
+TRACKING_RE = re.compile(r"^[A-Za-z0-9-]{8,40}$")
+
+
+def normalize_tracking(value: str) -> str:
+    """앞뒤·가운데 공백을 지우고 모양을 확인한다. 비어 있으면 그대로 둔다(발송 전 주문)."""
+    cleaned = re.sub(r"\s+", "", value)
+    if cleaned and not TRACKING_RE.fullmatch(cleaned):
+        raise HTTPException(400, TRACKING_INVALID)
+    return cleaned
 
 
 class ItemIn(BaseModel):
@@ -50,7 +62,7 @@ class OrderIn(BaseModel):
     purpose: Purpose = "personal"
     pdd_order_no: str = Field("", max_length=50)
     carrier: str = Field("", max_length=50)
-    tracking_no: str = Field("", max_length=50)
+    tracking_no: str = Field("", max_length=100)  # 공백을 지운 뒤 40자 이하인지 따로 본다
     local_shipping_cny: Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)] = Decimal("0")
     service_fee_cny: Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)] = Decimal("0")
     paid_total_cny: Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)] | None = None
@@ -103,6 +115,7 @@ def _order_out(order: models.Order) -> dict:
         "note": order.note,
         "bundle_id": order.bundle_id,
         "bundle_no": order.bundle.bundle_no if order.bundle else None,
+        "tracking_missing": not order.tracking_no,
         "items": [_item_out(i) for i in order.items],
         "items_total_cny": _money(items_total),
         "total_cny": _money(items_total + (order.local_shipping_cny or Decimal("0"))),
@@ -129,10 +142,11 @@ def _get_own(session: Session, user: models.User, order_id: int) -> models.Order
 
 def _apply(order: models.Order, body: OrderIn) -> None:
     """주문 칸과 물건 목록을 통째로 바꾼다. bundle_id와 status는 건드리지 않는다."""
+    tracking_no = normalize_tracking(body.tracking_no)  # 틀리면 아무것도 바꾸기 전에 400
     order.purpose = body.purpose
     order.pdd_order_no = body.pdd_order_no.strip()
     order.carrier = body.carrier.strip()
-    order.tracking_no = body.tracking_no.strip()
+    order.tracking_no = tracking_no
     order.local_shipping_cny = body.local_shipping_cny
     order.service_fee_cny = body.service_fee_cny
     order.paid_total_cny = body.paid_total_cny
@@ -150,6 +164,7 @@ def list_orders(
     purpose: Purpose | None = None,
     status: str | None = Query(None, max_length=20),
     unbundled: bool = False,
+    tracking: Literal["missing"] | None = None,
     user: models.User = Depends(current_user),
     session: Session = Depends(get_session),
 ) -> list[dict]:
@@ -160,6 +175,8 @@ def list_orders(
         query = query.where(models.Order.status == status)
     if unbundled:
         query = query.where(models.Order.bundle_id.is_(None))
+    if tracking == "missing":
+        query = query.where(models.Order.tracking_no == "")
     query = query.order_by(models.Order.created_at.desc(), models.Order.id.desc())
     return [_order_out(o) for o in session.scalars(query)]
 

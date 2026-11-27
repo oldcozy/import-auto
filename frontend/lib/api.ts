@@ -118,6 +118,8 @@ export type Order = Omit<OrderInput, "items"> & {
   status: string;
   bundle_id: number | null;
   bundle_no: string | null;
+  /** 트래킹 번호가 비었다(에이셉이 물건을 못 찾는다) */
+  tracking_missing: boolean;
   items: OrderItem[];
   items_total_cny: string;
   total_cny: string;
@@ -127,7 +129,7 @@ export type Order = Omit<OrderInput, "items"> & {
   updated_at: string | null;
 };
 
-export type OrderFilter = { purpose?: Purpose; status?: string; unbundled?: boolean };
+export type OrderFilter = { purpose?: Purpose; status?: string; unbundled?: boolean; tracking?: "missing" };
 
 export const pddApi = {
   orders: (filter: OrderFilter = {}) => {
@@ -135,6 +137,7 @@ export const pddApi = {
     if (filter.purpose) params.set("purpose", filter.purpose);
     if (filter.status) params.set("status", filter.status);
     if (filter.unbundled) params.set("unbundled", "true");
+    if (filter.tracking) params.set("tracking", filter.tracking);
     const query = params.toString();
     return request<Order[]>(`/api/orders${query ? `?${query}` : ""}`);
   },
