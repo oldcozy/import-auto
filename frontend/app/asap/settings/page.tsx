@@ -133,7 +133,7 @@ export default function AsapSettingsPage() {
       <div className="page-head">
         <h1>신청 정보</h1>
       </div>
-      <p className="muted">에이셉에 신청할 때 쓰는 받는 사람 정보예요.</p>
+      <p className="muted">에이셉 신청서(엑셀)에 들어가는 정보예요. 한 번만 적어 두면 돼요.</p>
 
       {!form && !error && <p className="muted">불러오는 중…</p>}
       {!form && error && (
