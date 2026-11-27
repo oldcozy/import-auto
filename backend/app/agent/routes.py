@@ -47,7 +47,7 @@ _alerted = {"offline": False}
 def check_offline(session: Session) -> bool:
     """기다리는 작업이 있는데 연결기가 10분 넘게 소식이 없으면 관리자에게 한 번 알린다. 돌아오면 다시 알릴 수 있게 푼다."""
     seen = _last_seen.get("agent")
-    offline = not seen or time.time() - seen > OFFLINE_ALERT_MINUTES * 60
+    offline = (not seen or time.time() - seen > OFFLINE_ALERT_MINUTES * 60) and not _working()
     if not offline:
         _alerted["offline"] = False
         return False
@@ -62,10 +62,19 @@ def check_offline(session: Session) -> bool:
     return True
 
 
+def _working() -> bool:
+    """연결기가 작업을 가져가 아직 결과를 보내지 않았는가. 작업하는 동안은 신호가 없어도 켜진 것으로 본다
+    (2026-11-27: 장바구니 불러오기 중에 'PC가 꺼져 있어요'로 잘못 보였다)."""
+    started = _last_seen.get("working")
+    return bool(started and time.time() - started < jobs.STALE_MINUTES * 60)
+
+
 def agent_state() -> dict:
     seen = _last_seen.get("agent")
+    working = _working()
     return {
-        "online": bool(seen and time.time() - seen < ONLINE_SECONDS),
+        "online": bool(seen and time.time() - seen < ONLINE_SECONDS) or working,
+        "working": working,
         "last_seen_seconds_ago": int(time.time() - seen) if seen else None,
     }
 
@@ -90,7 +99,9 @@ def claim(body: ClaimIn, session: Session = Depends(get_session)) -> dict:
     job = jobs.claim(session, body.kinds)
     session.commit()
     if job is None:
+        _last_seen.pop("working", None)
         return {"job": None}
+    _last_seen["working"] = time.time()
     owner = session.get(models.User, job.owner_id)
     return {
         "job": {
@@ -112,6 +123,7 @@ def result(job_id: int, body: ResultIn, session: Session = Depends(get_session))
         raise HTTPException(404, "작업이 없어요")
     accepted = jobs.finish(session, job, body.status, body.result, body.message)
     session.commit()
+    _last_seen.pop("working", None)
     return {"accepted": accepted, "status": job.status}
 
 

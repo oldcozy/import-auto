@@ -103,3 +103,23 @@ def test_cf_ip_used_only_when_trusted(client, monkeypatch):
         client.post("/api/login", json={"username": "mom", "password": "wrong-pass"}, headers={"cf-connecting-ip": "1.1.1.1"})
     r = client.post("/api/login", json={"username": "mom", "password": "wrong-pass"}, headers={"cf-connecting-ip": "2.2.2.2"})
     assert r.status_code == 401
+
+
+def test_agent_counts_as_online_while_working(client, db):
+    from tests.test_agent_jobs import AUTH
+
+    mom = make_user("mom")
+    row = db.get(models.User, mom.id)
+    row.aside_profile = "p"
+    db.commit()
+    job = jobs.enqueue(db, row, "k_work", {})
+    db.commit()
+    got = client.post("/api/agent/jobs/claim", json={"kinds": ["k_work"]}, headers=AUTH).json()["job"]
+    assert got["id"] == job.id
+    agent_routes._last_seen["agent"] = time.time() - 600  # 작업하느라 10분 동안 신호 없음
+    state = agent_routes.agent_state()
+    assert state["online"] is True and state["working"] is True
+    assert agent_routes.check_offline(db) is False
+    client.post(f"/api/agent/jobs/{job.id}/result", json={"status": "done"}, headers=AUTH)
+    agent_routes._last_seen["agent"] = time.time() - 600
+    assert agent_routes.agent_state()["online"] is False
