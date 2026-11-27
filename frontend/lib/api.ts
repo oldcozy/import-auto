@@ -151,3 +151,132 @@ export function hsCodeSearchUrl(keyword: string): string {
 }
 
 // ---------------------------------------------------------------- 에이셉(asap 에이전트)
+
+export type Purpose = "personal" | "business";
+export type BundleStatus = "draft" | "excel_made" | "applied" | "arrived" | "shipping_paid";
+
+/** 신청 정보. 통관번호는 가린 값만 온다. */
+export type AsapSettings = {
+  recipient_name: string;
+  recipient_name_en: string;
+  zipcode: string;
+  address: string;
+  address_detail: string;
+  address_en: string;
+  address_detail_en: string;
+  phone: string;
+  personal_customs_no_masked: string;
+  has_personal_customs_no: boolean;
+  business_no_masked: string;
+  has_business_no: boolean;
+  last_ship_method: number | null;
+};
+
+/** 보내는 값. 통관번호는 비워 보내면 그대로 둔다. */
+export type AsapSettingsInput = Partial<
+  Omit<
+    AsapSettings,
+    | "personal_customs_no_masked"
+    | "has_personal_customs_no"
+    | "business_no_masked"
+    | "has_business_no"
+    | "last_ship_method"
+  >
+> & { personal_customs_no?: string };
+
+export type BundleItem = {
+  id: number;
+  title: string;
+  name_en: string;
+  hs_no: number | null;
+  hs_name: string;
+  unit_price_cny: string;
+  qty: number;
+  color: string;
+  size: string;
+  image_url: string;
+};
+
+export type BundleOrder = {
+  id: number;
+  purpose: Purpose;
+  status: string;
+  pdd_order_no: string;
+  carrier: string;
+  tracking_no: string;
+  local_shipping_cny: string;
+  total_cny: string;
+  note: string;
+  items: BundleItem[];
+};
+
+export type BundleSummary = {
+  id: number;
+  bundle_no: string;
+  purpose: Purpose;
+  status: BundleStatus;
+  ship_method: number | null;
+  note: string;
+  order_count: number;
+  item_count: number;
+  total_cny: string;
+  approx_usd: string;
+  created_at: string | null;
+};
+
+export type BundleCheck = {
+  errors: string[];
+  warnings: string[];
+  missing: string[];
+  can_download: boolean;
+};
+
+export type BundleDetail = BundleSummary & {
+  orders: BundleOrder[];
+  available_orders: BundleOrder[];
+  effective_ship_method: number;
+  ship_method_name: string;
+  ship_method_auto: boolean;
+  last_ship_method: number | null;
+  check: BundleCheck;
+};
+
+export type BundleUpdate = { ship_method?: number | null; note?: string; status?: BundleStatus };
+
+export const SHIP_PORTS = [
+  { value: 29, label: "해운인천" },
+  { value: 31, label: "평택해운" },
+] as const;
+
+export const BUNDLE_STATUS_LABEL: Record<BundleStatus, string> = {
+  draft: "모으는 중",
+  excel_made: "엑셀 받음",
+  applied: "에이셉에 올림",
+  arrived: "입고",
+  shipping_paid: "배송비 냄",
+};
+
+export const PURPOSE_LABEL: Record<Purpose, string> = { personal: "개인용", business: "판매용" };
+
+export const asapApi = {
+  settings: () => request<AsapSettings>("/api/asap/settings"),
+  saveSettings: (input: AsapSettingsInput) =>
+    request<AsapSettings>("/api/asap/settings", { method: "PUT", body: JSON.stringify(input) }),
+  bundles: () => request<BundleSummary[]>("/api/bundles"),
+  createBundle: (purpose: Purpose) =>
+    request<BundleSummary>("/api/bundles", { method: "POST", body: JSON.stringify({ purpose }) }),
+  bundle: (id: number) => request<BundleDetail>(`/api/bundles/${id}`),
+  updateBundle: (id: number, input: BundleUpdate) =>
+    request<BundleDetail>(`/api/bundles/${id}`, { method: "PUT", body: JSON.stringify(input) }),
+  deleteBundle: (id: number) => request<{ ok: boolean }>(`/api/bundles/${id}`, { method: "DELETE" }),
+  addOrders: (id: number, orderIds: number[]) =>
+    request<BundleDetail>(`/api/bundles/${id}/orders`, {
+      method: "POST",
+      body: JSON.stringify({ order_ids: orderIds }),
+    }),
+  removeOrder: (id: number, orderId: number) =>
+    request<BundleDetail>(`/api/bundles/${id}/orders/${orderId}`, { method: "DELETE" }),
+  /** 엑셀(.xls) 받기. 막히면 ApiError(문구는 줄바꿈으로 이어짐). */
+  downloadExcel: (id: number, bundleNo: string) =>
+    download(`/api/bundles/${id}/excel`, { method: "POST" }, `asap_${bundleNo}.xls`),
+};
