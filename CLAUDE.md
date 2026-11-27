@@ -52,7 +52,7 @@
   - `asap`(에이셉 쪽)
 - 정의는 `.claude/agents/`에, 담당 파일과 규칙은 `.claude/agent-rules.md`에 있다.
 - Orca 작업 폴더
-  - 메인 작업 폴더 아래 고정 작업 폴더(worktree)에 하나씩 띄워 둔다(Orca 이름 핀둬둬·에이셉).
+  - 고정 작업 폴더(worktree)에 하나씩 띄워 둔다. Orca 이름은 `pdd`, `asap`이고, 위치는 `C:SERSJY.AHNORCAWORKSPACESIMPORT-AUTOPDD`, `...SAP`이다.
   - 메인이 `orca orchestration send`로 일을 준다.
   - 기능 에이전트는 자기 브랜치에 커밋하고, 공통 파일과 DB 변경은 메인에 요청한다.
 - 에이전트가 끝나면 메인이 테스트하고 `main`에 합친다.
