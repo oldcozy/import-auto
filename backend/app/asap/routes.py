@@ -92,8 +92,6 @@ class SettingsIn(BaseModel):
     personal_customs_no: Any = None
     # 에이셉 올리기에서 [신청하기]까지 누를지. 처음엔 끄고 쓴다(docs/tasks/asap-upload.md).
     auto_submit: bool | None = None
-    # true면 에이셉에 저장된 배송지를 쓴다(직접 적은 수취인 칸을 지움)
-    use_saved_address: bool | None = None
 
 
 def _settings_out(row: models.AsapSettings | None) -> dict:
@@ -107,8 +105,6 @@ def _settings_out(row: models.AsapSettings | None) -> dict:
         has_business_no=bool(business),
         last_ship_method=row.last_ship_method if row else None,
         auto_submit=bool(row.auto_submit) if row else False,
-        # 에이셉에 저장된 배송지를 쓰는가(기본, 수취인 칸이 모두 비었을 때). 이때 엑셀 AF~AM은 비운다.
-        use_saved_address=service.uses_saved_address(row),
     )
     return data
 
@@ -147,11 +143,6 @@ def put_asap_settings(
             if check_personal_customs_no(customs):
                 raise HTTPException(400, "개인통관고유부호 형식이 맞지 않아요(P와 숫자 12자리).")
             row.personal_customs_no = customs
-
-    if body.use_saved_address:
-        # 저장된 배송지 쓰기로 돌아간다: 직접 적은 수취인 칸을 지운다
-        for name in SETTING_FIELDS:
-            setattr(row, name, "")
 
     if body.auto_submit is not None:
         row.auto_submit = body.auto_submit

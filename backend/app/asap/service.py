@@ -86,35 +86,6 @@ def bundle_total_cny(bundle: models.Bundle) -> Decimal:
     return sum((order_goods_cny(o) for o in bundle.orders), Decimal("0"))
 
 
-RECIPIENT_FIELDS = (
-    "recipient_name",
-    "recipient_name_en",
-    "zipcode",
-    "address",
-    "address_detail",
-    "address_en",
-    "address_detail_en",
-    "phone",
-)
-
-
-def uses_saved_address(settings: models.AsapSettings | None) -> bool:
-    """에이셉에 저장된 배송지를 쓰는가(기본). 수취인 칸을 하나도 적지 않았으면 그렇다.
-    직접 적기를 고르면(한 칸이라도 적으면) 지금처럼 모든 칸이 있어야 한다."""
-    if settings is None:
-        return True
-    return not any((getattr(settings, name) or "").strip() for name in RECIPIENT_FIELDS)
-
-
-def recipient_for_excel(settings: models.AsapSettings | None) -> Recipient | None:
-    """엑셀에 적을 수취인. 저장된 배송지를 쓰면 None(AF~AM 비움)."""
-    return None if uses_saved_address(settings) else recipient_of(settings)
-
-
-def recipient_problems(settings: models.AsapSettings | None) -> list[str]:
-    return [] if uses_saved_address(settings) else check_recipient(recipient_of(settings))
-
-
 def recipient_of(settings: models.AsapSettings | None) -> Recipient:
     s = settings
     return Recipient(
@@ -190,7 +161,7 @@ def bundle_check(bundle: models.Bundle, settings: models.AsapSettings | None) ->
             missing.append(NO_CUSTOMS_NO)
         elif check_personal_customs_no(customs):
             missing.append(check_personal_customs_no(customs) or "")
-        missing.extend(recipient_problems(settings))
+        missing.extend(check_recipient(recipient_of(settings)))
 
         rule_bundle, problems = to_rule_bundle(bundle)
         errors.extend(problems)
@@ -297,7 +268,7 @@ def build_excel(bundle: models.Bundle, settings: models.AsapSettings | None) -> 
         raise ExcelError(problems)
     result = build_personal_ship_order(
         [rule_bundle],
-        recipient=recipient_for_excel(settings),
+        recipient=recipient_of(settings),
         customs_no=settings.personal_customs_no if settings else "",
         usd_per_cny=usd_per_cny(),
         previous_ship_method=settings.last_ship_method if settings else None,

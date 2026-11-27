@@ -239,16 +239,6 @@ def test_missing_recipient_field():
     assert any("연락처" in p for p in e.value.problems)
 
 
-def test_saved_address_leaves_recipient_columns_blank():
-    # recipient=None: 에이셉에 저장된 배송지를 쓴다. AF~AM은 비우고, 통관번호(AN)는 적는다.
-    result = build([Bundle("1", [item()])], recipient=None)
-    sheet = sheet_of(result.content)
-    for letters in ("AF", "AG", "AH", "AI", "AJ", "AK", "AL", "AM"):
-        assert cell(sheet, 2, letters) == ""
-    assert cell(sheet, 2, "AN") == FAKE_CUSTOMS_NO
-    assert cell(sheet, 2, "O") == "Cotton T-shirt"
-
-
 def test_bundle_problems():
     with pytest.raises(ExcelError):
         build([])
