@@ -198,6 +198,8 @@ export const pddApi = {
     request<Candidate>(`/api/picks/candidates/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   /** [장바구니 불러오기]: 자동 도우미가 핀둬둬 장바구니를 읽기만 해서 후보로 넣는다 */
   importCart: () => request<PickState>("/api/picks/cart", { method: "POST" }),
+  /** [사진 더 가져오기]: 사진 1장 이하 후보의 상품 페이지에서 큰 사진을 최대 10장 읽는다 */
+  moreImages: (pickId: number) => request<PickState>(`/api/picks/${pickId}/images`, { method: "POST" }),
   checkout: (pickId: number, body: CheckoutInput) =>
     request<PickState>(`/api/picks/${pickId}/checkout`, { method: "POST", body: JSON.stringify(body) }),
   pddSettings: () => request<PddSettings>("/api/pdd/settings"),
@@ -319,6 +321,9 @@ export type PickState = AgentNotice & {
   pick_block: string;
   settings: PddSettings;
   spend?: SpendInfo;
+  /** 상품 페이지에서 사진을 더 가져오는 중인 후보 id */
+  images_pending?: number[];
+  images_job_active?: boolean;
 };
 
 export type CheckoutInput = {

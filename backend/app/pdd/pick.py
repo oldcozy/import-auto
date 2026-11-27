@@ -349,6 +349,13 @@ def handle_cart_result(session: Session, job: models.Job, status: str, result: d
     )
     body = f"{added}개를 목록에 넣었어요." + (f" 이미 있던 {skipped}개는 넣지 않았어요." if skipped else "")
     common.tell(session, job.owner_id, "장바구니를 불러왔어요", body, "/pick")
+    # 장바구니 화면에는 작은 사진 한 장뿐이다. 사진 1장 이하 후보는 상품 페이지에서 큰 사진을 더 가져온다(자동).
+    session.flush()
+    owner = session.get(models.User, job.owner_id)
+    if owner is not None and owner.aside_profile:
+        from app.pdd import images  # 순환 불러오기를 피하려고 여기서
+
+        images.enqueue_for_pick(session, owner, pick)
 
 
 jobs.on_result(CART_KIND, handle_cart_result)

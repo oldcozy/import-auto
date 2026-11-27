@@ -39,13 +39,14 @@ export default function PickPage() {
   const pick = state?.pick ?? null;
   const picking = pick?.job?.status === "queued" || pick?.job?.status === "running";
   const paying = (pick?.orders ?? []).some((o) => o.pay_job && ["queued", "running"].includes(o.pay_job.status));
+  const loadingImages = Boolean(state?.images_job_active);
 
   // 진행 중이면 몇 초마다 새로 읽는다
   useEffect(() => {
-    if (!picking && !paying) return;
+    if (!picking && !paying && !loadingImages) return;
     const timer = setInterval(() => void load(), POLL_MS);
     return () => clearInterval(timer);
-  }, [picking, paying, load]);
+  }, [picking, paying, loadingImages, load]);
 
   // 후보마다 고른 옵션·수량(서버에 기억된 값에서 시작)
   useEffect(() => {
@@ -97,6 +98,16 @@ export default function PickPage() {
       setError(e instanceof Error ? e.message : "시작하지 못했어요.");
     } finally {
       setStarting(false);
+    }
+  }
+
+  async function moreImages() {
+    if (!pick) return;
+    setError("");
+    try {
+      setState(await pddApi.moreImages(pick.id));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "시작하지 못했어요.");
     }
   }
 
@@ -255,6 +266,17 @@ export default function PickPage() {
               선택 해제
             </button>
           </div>
+          {loadingImages ? (
+            <p className="muted">상품 사진을 더 가져오는 중이에요. 화면을 닫아도 돼요.</p>
+          ) : (
+            live.some((c) => c.images.length <= 1) && (
+              <div className="actions">
+                <button type="button" className="btn small ghost" onClick={() => void moreImages()}>
+                  사진 더 가져오기
+                </button>
+              </div>
+            )
+          )}
           <div className="stack">
             {live.map((c) => (
               <CandidateRow
@@ -265,6 +287,7 @@ export default function PickPage() {
                 onCheck={(on) => toggle(c.id, on)}
                 onChoice={(choice) => setChoices((old) => ({ ...old, [c.id]: choice }))}
                 onRemove={() => void setStatus(c, "removed")}
+                loadingImages={(state?.images_pending ?? []).includes(c.id)}
               />
             ))}
           </div>

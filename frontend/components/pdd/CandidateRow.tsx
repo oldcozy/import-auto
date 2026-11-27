@@ -14,9 +14,11 @@ type Props = {
   onCheck: (on: boolean) => void;
   onChoice: (choice: Choice) => void;
   onRemove: () => void;
+  /** 상품 페이지에서 사진을 더 가져오는 중 */
+  loadingImages?: boolean;
 };
 
-export default function CandidateRow({ candidate: c, checked, choice, onCheck, onChoice, onRemove }: Props) {
+export default function CandidateRow({ candidate: c, checked, choice, onCheck, onChoice, onRemove, loadingImages }: Props) {
   const needOption = c.options.length > 0 && !choice.option;
   return (
     <div className="card">
@@ -26,6 +28,7 @@ export default function CandidateRow({ candidate: c, checked, choice, onCheck, o
           <span className="title-wrap">{c.title || `상품 ${c.goods_id}`}</span>
           {/* 사진을 눌러도 체크가 바뀌지 않는다(ImageViewer가 preventDefault·stopPropagation) */}
           <ImageViewer images={c.images.length ? c.images : c.image_url ? [c.image_url] : []} alt={c.title || "상품 사진"} />
+          {loadingImages && <span className="card-sub">사진 가져오는 중…</span>}
           <span className="body">
             <span className="card-sub">
               {c.price_cny ? `¥${c.price_cny}` : "가격 모름"}
