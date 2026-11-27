@@ -60,6 +60,9 @@
 - 테스트: `cd backend && ..\.venv\Scripts\python -X utf8 -m pytest -q -p no:cacheprovider`, 프런트 타입 검사는 `cd frontend && npm run typecheck`
 - DB 표 변경: `models.py`를 고친 뒤 `cd backend && ..\.venv\Scripts\alembic revision --autogenerate --rev-id 00NN -m "영문_요약"`로 리비전을 만들고 내용을 검토한다. `alembic.ini`는 ASCII로만 쓴다.
 
+## 인계
+- 지금 상태, 다음 할 일, 집 PC에서 시작하는 법은 `docs/HANDOFF.md`에 있다.
+
 ## 에이전트 분담 (2026-11-27 사용자 결정, 써봄 방식)
 - **메인 세션**: 사용자의 말을 받아 일을 나눠 주고 결과를 모아 알린다. 공통 파일·DB 표·문서를 맡고, `main` 합치기를 한다. push는 사용자에게 묻는다.
 - **기능 에이전트**

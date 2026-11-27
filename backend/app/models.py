@@ -82,6 +82,8 @@ class Bundle(Base):
     shipped_at: Mapped[datetime | None] = mapped_column(default=None)
     received_at: Mapped[datetime | None] = mapped_column(default=None)
     asap_synced_at: Mapped[datetime | None] = mapped_column(default=None)
+    # 앱 밖에서(사람이 직접) 에이셉에 신청한 것을 신청 내역에서 찾아 만든 묶음이면 true
+    found_in_asap: Mapped[bool] = mapped_column(default=False, server_default="0")
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
@@ -117,6 +119,8 @@ class Order(Base):
     # 핀둬둬 Track order의 배송 상태 글(예: 已签收)과 마지막으로 읽은 시각
     delivery_status: Mapped[str] = mapped_column(String(100), default="", server_default="")
     synced_at: Mapped[datetime | None] = mapped_column(default=None)
+    # 에이셉 신청 내역에서 이 주문의 운송장을 찾아본 시각(이미 신청한 주문인지 확인, asap 담당)
+    asap_checked_at: Mapped[datetime | None] = mapped_column(default=None)
     # 사람이 고친 칸 이름 목록(JSON). 가져오기는 이 칸을 덮어쓰지 않는다.
     edited_fields: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
