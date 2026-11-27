@@ -99,7 +99,7 @@ def test_approve_blocked_without_profile(ready):
     client, b = ready
     set_profile(profile="")
     detail = client.get(f"/api/bundles/{b['id']}").json()
-    assert "Aside" in detail["upload_block"]
+    assert "관리자(아들)에게 알렸어요" in detail["upload_block"]
     assert detail["has_aside_profile"] is False
     assert client.post(f"/api/bundles/{b['id']}/upload").status_code == 400
     assert jobs_of(b["id"]) == []

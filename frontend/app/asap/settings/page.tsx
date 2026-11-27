@@ -128,12 +128,12 @@ export default function AsapSettingsPage() {
   return (
     <main>
       <Link href="/bundles" className="back">
-        묶음·신청
+        보낼 묶음
       </Link>
       <div className="page-head">
         <h1>신청 정보</h1>
       </div>
-      <p className="muted">에이셉 신청 엑셀의 모든 줄에 들어가요.</p>
+      <p className="muted">에이셉에 신청할 때 쓰는 받는 사람 정보예요.</p>
 
       {!form && !error && <p className="muted">불러오는 중…</p>}
       {!form && error && (

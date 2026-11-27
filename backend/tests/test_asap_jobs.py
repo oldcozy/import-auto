@@ -271,6 +271,8 @@ def test_login_or_security_stops(fake, stage, step):
     body = fake.run(scenario, job=make_job(submit=True))
     assert body["status"] == "failed"
     assert body["result"]["stage"] == stage
+    assert body["result"]["need_admin"] is True  # 메인 jobs가 관리자에게 알린다
+    assert "관리자(아들)에게 알렸어요" in body["message"]
 
 
 def test_search_form_mismatch_stops(fake):

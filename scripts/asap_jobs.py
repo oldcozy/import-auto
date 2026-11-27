@@ -86,8 +86,8 @@ WANTED = {"agree": True, "weihai": True, "japan": False, "korea": True, "deposit
 REQUEST_NO = re.compile(r"\bGR\d{6,}\b")
 
 STOP_MESSAGES = {
-    "login": "에이셉 로그인이 필요해요. Aside 브라우저에서 사람이 로그인한 뒤 다시 올려 주세요.",
-    "security": "에이셉에 보안 확인(캡차 등)이 나와서 멈췄어요. Aside 브라우저에서 사람이 확인해 주세요.",
+    "login": "에이셉 로그인이 풀려서 멈췄어요. 관리자(아들)에게 알렸어요.",
+    "security": "에이셉에 보안 확인이 나와서 멈췄어요. 관리자(아들)에게 알렸어요.",
 }
 
 
@@ -355,7 +355,8 @@ def _fail(stage: str, message: str, **extra) -> Outcome:
 
 def _stop_for_guard(stage: str) -> Outcome | None:
     if stage in STOP_MESSAGES:
-        return _fail(stage, STOP_MESSAGES[stage])
+        # 어머니가 고칠 수 없는 멈춤: 메인 jobs가 관리자에게 알린다
+        return _fail(stage, STOP_MESSAGES[stage], need_admin=True)
     return None
 
 
@@ -381,7 +382,7 @@ def run_upload(job: dict, ctx) -> Outcome:
     sha = str(payload.get("sha256") or "")
     submit = payload.get("submit") is True
     if not bundle_id or not tracking or len(sha) != 64:
-        return _fail("bad_payload", "작업 내용(묶음·트래킹 번호·지문)이 모자라서 하지 않았어요.")
+        return _fail("bad_payload", "작업 내용(묶음·운송장 번호·지문)이 모자라서 하지 않았어요.")
     file_name = f"asap_{payload.get('bundle_no') or bundle_id}.xls"
     file_name = re.sub(r"[^A-Za-z0-9_.-]", "_", file_name)
 
@@ -404,13 +405,13 @@ def run_upload(job: dict, ctx) -> Outcome:
     if stage == "search_form_mismatch":
         return _fail(
             stage,
-            "신청 내역 검색 화면이 알던 것과 달라 멈췄어요(트래킹 번호로 찾은 화면이 아님). 아무것도 올리지 않았어요.",
+            "신청 내역 검색 화면이 알던 것과 달라 멈췄어요(운송장 번호로 찾은 화면이 아님). 아무것도 올리지 않았어요.",
             reason=seen.get("reason", ""),
         )
     if stage == "no_result_unconfirmed":
         return _fail(
             stage,
-            "신청 내역에서 트래킹 번호가 안 보였지만 '검색 결과 없음' 표시도 확인하지 못해 멈췄어요. "
+            "신청 내역에서 운송장 번호가 안 보였지만 '검색 결과 없음' 표시도 확인하지 못해 멈췄어요. "
             "이미 신청했는지 모르니 에이셉 신청 내역을 확인해 주세요(아무것도 올리지 않음).",
         )
     if stage != "searched":
@@ -418,11 +419,11 @@ def run_upload(job: dict, ctx) -> Outcome:
     if seen.get("found"):
         return _fail(
             "already_applied",
-            f"에이셉 신청 내역에 이 묶음의 트래킹 번호가 이미 있어요({len(seen['found'])}개). 올리지 않았어요.",
+            f"에이셉 신청 내역에 이 묶음의 운송장 번호가 이미 있어요({len(seen['found'])}개). 올리지 않았어요.",
             found=seen["found"],
         )
     if sorted(seen.get("none") or []) != sorted(tracking):
-        return _fail("history", "신청 내역에서 트래킹 번호를 모두 확인하지 못해 멈췄어요(아무것도 올리지 않음).")
+        return _fail("history", "신청 내역에서 운송장 번호를 모두 확인하지 못해 멈췄어요(아무것도 올리지 않음).")
 
     # 3. 엑셀등록 화면 채우기(+ submit이면 [신청하기]). 탭이 repl마다 닫히므로 한 번의 repl에서 한다.
     form = parse(ctx.aside_repl(form_script(content, file_name, submit), timeout_s=180))
@@ -480,7 +481,7 @@ def _after_submit(ctx, tracking: list[str], form: dict) -> Outcome:
     if after.get("stage") != "searched" or sorted(found) != sorted(tracking):
         return Outcome(
             "needs_check",
-            "[신청하기]를 눌렀지만 신청 내역에서 이 묶음의 트래킹 번호를 모두 찾지 못했어요. 에이셉에서 확인해 주세요.",
+            "[신청하기]를 눌렀지만 신청 내역에서 이 묶음의 운송장 번호를 모두 찾지 못했어요. 에이셉에서 확인해 주세요.",
             {"stage": "clicked", "found": found, "request_nos": request_nos},
         )
     request_no = request_nos[0] if len(request_nos) == 1 else ",".join(request_nos[:5])

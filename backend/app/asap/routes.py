@@ -23,7 +23,8 @@ from sqlalchemy.orm import Session, selectinload
 from app import models
 from app.agent import jobs
 from app.agent.routes import agent_state, require_agent
-from app.asap import service, upload
+from app import notify
+from app.asap import service, todo, upload
 from app.asap.excel import ExcelError
 from app.asap.rules import SHIP_INCHEON, SHIP_PYEONGTAEK, Purpose, check_personal_customs_no
 from app.auth import current_user
@@ -49,6 +50,7 @@ router = APIRouter(prefix="/api", route_class=_QuietValidationRoute)
 
 EDITABLE_STATUSES = ("draft", "excel_made")  # 이 상태에서만 주문·항구를 바꾼다
 LOCKED_MESSAGE = "에이셉에 이미 올린 묶음이라 바꿀 수 없어요."
+NO_PROFILE_MESSAGE = "자동 도우미가 아직 준비되지 않았어요. 관리자(아들)에게 알렸어요."
 UPLOADING_MESSAGE = "에이셉에 올리는 중이라 바꿀 수 없어요. 올리기를 멈추거나 끝난 뒤에 바꿔 주세요."
 
 
@@ -262,8 +264,23 @@ def _upload_block(
     if not check["can_download"]:
         return "엑셀을 받을 수 없는 문제가 있어요. 위 빨간 칸을 먼저 고쳐 주세요."
     if not user.aside_profile:
-        return "이 계정의 Aside 브라우저 프로필이 정해지지 않았어요. 관리자에게 알려 주세요."
+        return NO_PROFILE_MESSAGE
     return ""
+
+
+_told: dict[str, float] = {}
+TELL_ADMIN_HOURS = 12
+
+
+def _tell_admins_once(session: Session, key: str, title: str, body: str) -> None:
+    """어머니 화면에 '관리자(아들)에게 알렸어요'를 보일 때 실제로 알린다. 같은 일은 12시간에 한 번."""
+    import time
+
+    now = time.time()
+    if now - _told.get(key, 0) < TELL_ADMIN_HOURS * 3600:
+        return
+    _told[key] = now
+    notify.notify_admins(session, title, body, "/")
 
 
 def _upload_info(
@@ -277,7 +294,21 @@ def _upload_info(
     block = _upload_block(session, user, bundle, check, latest)
     view = upload.job_state(latest)
     agent = agent_state()
+    if not user.aside_profile and bundle.status in EDITABLE_STATUSES:
+        _tell_admins_once(session, f"profile:{user.id}", "자동 도우미 프로필이 없어요", f"계정 {user.username}: set-profile이 필요해요")
+    admin_notes: list[str] = []
+    if user.is_admin:
+        # 기술 설명은 관리자에게만 보인다
+        if not user.aside_profile:
+            admin_notes.append("이 계정의 aside_profile이 비어 있어요: python -m app.users set-profile --username ... --profile ...")
+        if not agent["online"]:
+            seen = agent.get("last_seen_seconds_ago")
+            admin_notes.append(
+                "연결기(scripts/agent.py)가 꺼져 있어요" + (f"(마지막 접속 {seen}초 전)" if seen is not None else "(접속 기록 없음)")
+            )
     return {
+        "is_admin": user.is_admin,
+        "admin_notes": admin_notes,
         "asap_request_no": bundle.asap_request_no,
         "upload": view,
         "upload_block": block,
@@ -287,6 +318,12 @@ def _upload_info(
         "has_aside_profile": bool(user.aside_profile),
         "auto_submit": bool(settings.auto_submit) if settings else False,
     }
+
+
+@router.get("/asap/todo")
+def asap_todo(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    """처음 화면 할 일(에이셉). 메인 /api/home에도 register_todo로 들어간다."""
+    return {"items": todo.asap_todo(session, user)}
 
 
 @router.get("/bundles/{bundle_id}")
@@ -477,7 +514,7 @@ def _submit_block(
     if bundle.status not in EDITABLE_STATUSES or bundle.asap_request_no:
         return "이미 에이셉에 올린 묶음이에요."
     if not user.aside_profile:
-        return "이 계정의 Aside 브라우저 프로필이 정해지지 않았어요. 관리자에게 알려 주세요."
+        return NO_PROFILE_MESSAGE
     try:
         result, _ = service.build_excel(bundle, settings)
     except ExcelError:
