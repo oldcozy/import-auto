@@ -98,3 +98,10 @@ def test_list_and_cancel_own_jobs(client, db):
     assert client.post(f"/api/jobs/{theirs.id}/cancel").status_code == 404
     assert client.post(f"/api/jobs/{mine.id}/cancel").json()["status"] == "cancelled"
     assert client.post(f"/api/jobs/{mine.id}/cancel").status_code == 409
+
+
+def test_enqueue_without_dedupe_always_creates(db):
+    user = _user_with_profile(db)
+    a = jobs.enqueue(db, user, "test_kind", {"order": 1}, dedupe=False)
+    b = jobs.enqueue(db, user, "test_kind", {"order": 2}, dedupe=False)
+    assert a.id != b.id

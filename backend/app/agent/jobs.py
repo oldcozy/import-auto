@@ -48,15 +48,25 @@ def loads(text: str) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def enqueue(session: Session, owner: models.User, kind: str, payload: dict, bundle_id: int | None = None) -> models.Job:
-    query = select(models.Job).where(
-        models.Job.owner_id == owner.id, models.Job.kind == kind, models.Job.status.in_(ACTIVE)
-    )
-    if bundle_id is not None:
-        query = query.where(models.Job.bundle_id == bundle_id)
-    existing = session.scalar(query.order_by(models.Job.id))
-    if existing:
-        return existing
+def enqueue(
+    session: Session,
+    owner: models.User,
+    kind: str,
+    payload: dict,
+    bundle_id: int | None = None,
+    dedupe: bool = True,
+) -> models.Job:
+    """dedupe=True(기본): 같은 사람·kind·묶음의 진행 중 작업이 있으면 그것을 돌려준다.
+    dedupe=False: 항상 새로 만든다(예: 주문서마다 따로 도는 결제 작업). 중복 방지는 부르는 쪽이 맡는다."""
+    if dedupe:
+        query = select(models.Job).where(
+            models.Job.owner_id == owner.id, models.Job.kind == kind, models.Job.status.in_(ACTIVE)
+        )
+        if bundle_id is not None:
+            query = query.where(models.Job.bundle_id == bundle_id)
+        existing = session.scalar(query.order_by(models.Job.id))
+        if existing:
+            return existing
     job = models.Job(
         owner_id=owner.id,
         kind=kind,
