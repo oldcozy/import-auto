@@ -10,6 +10,7 @@ import {
   type BundleDetail,
   type BundleOrder,
   type BundleStatus,
+  type UploadJob,
 } from "../../../lib/api";
 
 const STEPS: { status: BundleStatus; label: string }[] = [
@@ -34,6 +35,49 @@ function blockReason(bundle: BundleDetail): string {
   if (check.missing.length > 0) return "신청 정보(받는 사람·통관번호)를 먼저 적어 주세요.";
   if (check.errors.length > 0) return "위 빨간 칸의 문제를 먼저 고쳐 주세요.";
   return "";
+}
+
+const UPLOAD_VIEW: Record<UploadJob["view"], { label: string; tone: string; help: string }> = {
+  waiting: { label: "기다리는 중", tone: "", help: "PC 연결기가 가져가기를 기다려요." },
+  running: { label: "올리는 중", tone: "warn", help: "Aside가 에이셉 화면에서 일하고 있어요." },
+  ready: {
+    label: "신청 직전에서 멈춤",
+    tone: "warn",
+    help: "Aside 브라우저에서 화면을 확인하고 [신청하기]를 눌러 주세요. 누른 뒤 [에이셉에 올렸어요]를 눌러요.",
+  },
+  submitted: { label: "신청됨", tone: "ok", help: "" },
+  already_applied: {
+    label: "이미 신청됨",
+    tone: "warn",
+    help: "에이셉 신청 내역에 이 묶음 트래킹 번호가 있어요. 확인하고 맞으면 [에이셉에 올렸어요]를 눌러요.",
+  },
+  needs_check: {
+    label: "확인 필요",
+    tone: "error",
+    help: "신청까지 됐는지 몰라요. 에이셉 신청 내역을 확인해 주세요. 다시 올리지 마세요.",
+  },
+  failed: { label: "멈춤", tone: "error", help: "" },
+  cancelled: { label: "멈춤(사람이 멈춤)", tone: "", help: "" },
+};
+
+function UploadStatus({ job }: { job: UploadJob }) {
+  const view = UPLOAD_VIEW[job.view] ?? UPLOAD_VIEW.needs_check;
+  return (
+    <div className="card">
+      <div className="row">
+        <strong>올리기</strong>
+        <span className={`badge ${view.tone}`}>{view.label}</span>
+        {!job.submit && <span className="muted">신청 직전까지</span>}
+      </div>
+      {job.request_no && (
+        <span className="card-sub">
+          신청서 번호 <span className="mono">{job.request_no}</span>
+        </span>
+      )}
+      {job.message && <span className="card-sub">{job.message}</span>}
+      {view.help && <span className="card-sub">{view.help}</span>}
+    </div>
+  );
 }
 
 function TrackingLine({ order }: { order: BundleOrder }) {
@@ -79,6 +123,14 @@ export default function BundleDetailPage() {
   }, [id]);
 
   useEffect(load, [load]);
+
+  // 올리기 작업이 기다리거나 진행 중이면 5초마다 다시 읽는다
+  const uploadView = bundle?.upload?.view;
+  useEffect(() => {
+    if (uploadView !== "waiting" && uploadView !== "running") return;
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, [uploadView, load]);
 
   async function run(action: () => Promise<BundleDetail | void>, fallback: string) {
     setBusy(true);
@@ -131,6 +183,29 @@ export default function BundleDetailPage() {
 
   const setStatus = (status: BundleStatus) =>
     run(() => asapApi.updateBundle(id, { status }), "상태를 바꾸지 못했어요.");
+
+  const uploadBlock =
+    bundle.upload_block ||
+    (!bundle.has_aside_profile
+      ? "이 계정의 Aside 브라우저 프로필이 정해지지 않았어요."
+      : !bundle.agent_online
+        ? "PC의 연결기(Aside)가 꺼져 있어요. 연결기를 켠 뒤 눌러 주세요."
+        : "");
+
+  const startUpload = () =>
+    run(async () => {
+      const what = bundle.auto_submit
+        ? "Aside가 에이셉 엑셀등록 화면에 이 묶음 엑셀을 넣고 [신청하기]까지 눌러요."
+        : "Aside가 에이셉 엑셀등록 화면에 이 묶음 엑셀을 넣고 [신청하기] 직전에서 멈춰요.";
+      if (!window.confirm(`${what} 예치금 자동결제[배송비]는 끄고 올려요. 시작할까요?`)) return;
+      return asapApi.upload(id);
+    }, "올리기를 시작하지 못했어요.");
+
+  const cancelUpload = (jobId: number) =>
+    run(async () => {
+      await asapApi.cancelUpload(jobId);
+      return asapApi.bundle(id);
+    }, "올리기를 멈추지 못했어요.");
 
   const remove = () =>
     run(async () => {
@@ -292,7 +367,45 @@ export default function BundleDetailPage() {
       )}
 
       <section className="section">
-        <h2>에이셉에 올리기</h2>
+        <h2>에이셉에 자동으로 올리기</h2>
+        {bundle.asap_request_no && (
+          <p>
+            신청서 번호 <strong className="mono">{bundle.asap_request_no}</strong>
+          </p>
+        )}
+        {bundle.upload && <UploadStatus job={bundle.upload} />}
+        {bundle.upload?.view === "waiting" && (
+          <div className="actions">
+            <button
+              type="button"
+              className="btn ghost small"
+              disabled={busy}
+              onClick={() => cancelUpload(bundle.upload!.id)}
+            >
+              올리기 멈추기
+            </button>
+          </div>
+        )}
+        {editable && bundle.upload?.view !== "waiting" && bundle.upload?.view !== "running" && (
+          <>
+            <p className="muted">
+              {bundle.auto_submit
+                ? "Aside가 엑셀을 넣고 [신청하기]까지 눌러요."
+                : "Aside가 엑셀을 넣고 [신청하기] 직전에서 멈춰요. 사람이 Aside 브라우저에서 확인하고 눌러요."}{" "}
+              예치금 자동결제[배송비]는 끄고 올려요.
+            </p>
+            {uploadBlock && <p className="notice error">{uploadBlock}</p>}
+            <div className="actions">
+              <button type="button" className="btn grow" disabled={busy || !!uploadBlock} onClick={startUpload}>
+                에이셉에 올리기
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+
+      <section className="section">
+        <h2>손으로 올리기</h2>
         <div className="notice warn" role="note">
           <p>
             <strong>예치금 자동결제[배송비]는 꺼 주세요.</strong> 입고 사진을 보고 나서 배송비를 내요.

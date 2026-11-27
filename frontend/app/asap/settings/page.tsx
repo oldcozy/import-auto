@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { asapApi, type AsapSettings, type AsapSettingsInput } from "../../../lib/api";
 
-type TextField = Exclude<keyof AsapSettingsInput, "personal_customs_no">;
+type TextField = Exclude<keyof AsapSettingsInput, "personal_customs_no" | "auto_submit">;
 type FieldDef = {
   name: TextField;
   label: string;
@@ -78,6 +78,27 @@ export default function AsapSettingsPage() {
       setCustomsNo("");
       setEditingNo(false);
       setDone(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "저장하지 못했어요.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleAutoSubmit(on: boolean) {
+    if (
+      on &&
+      !window.confirm(
+        "에이셉 [신청하기]까지 자동으로 누를까요? 신청 직전에서 멈추는 방식으로 몇 번 문제없이 올린 뒤에 켜 주세요.",
+      )
+    )
+      return;
+    setBusy(true);
+    setError("");
+    setDone(false);
+    try {
+      const next = await asapApi.saveSettings({ auto_submit: on });
+      setSaved(next);
     } catch (e) {
       setError(e instanceof Error ? e.message : "저장하지 못했어요.");
     } finally {
@@ -180,6 +201,25 @@ export default function AsapSettingsPage() {
                 </div>
               </div>
             )}
+          </section>
+
+          <section className="section">
+            <h2>에이셉에 자동으로 올리기</h2>
+            <label className="check-row">
+              <input
+                type="checkbox"
+                checked={saved.auto_submit}
+                disabled={busy}
+                onChange={(e) => toggleAutoSubmit(e.target.checked)}
+              />
+              <div>
+                <strong>에이셉 신청까지 자동으로(처음엔 끄고 쓰세요)</strong>
+                <p className="hint muted">
+                  끄면 Aside가 엑셀을 넣고 [신청하기] 직전에서 멈춰요. 사람이 Aside 브라우저에서 확인하고 눌러요.
+                  켜면 [신청하기]까지 눌러요. 예치금 자동결제[배송비]는 어느 쪽이든 끄고 올려요.
+                </p>
+              </div>
+            </label>
           </section>
 
           {error && (

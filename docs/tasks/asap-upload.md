@@ -44,3 +44,17 @@
 ## 먼저 확인할 것
 - 에이셉에 문의한 9번: 엑셀로 낸 신청서에 트래킹 번호를 나중에 넣거나 고칠 수 있는지, 한 파일에서 여러 묶음을 낼 수 있는지.
 - 신청 직후 화면이 무엇을 보여 주는지(신청서 번호가 나오는지). 첫 1단계 확인 때 사람이 신청하고 본다.
+
+## 만든 것 (2026-11-27 asap)
+- 서버(`backend/app/asap/upload.py`, `routes.py`)
+  - `POST /api/bundles/{id}/upload`: 사람의 승인.
+    - 개인용이고 엑셀 막힘이 없고 draft/excel_made이고 Aside 프로필이 있을 때만 된다.
+    - 항구를 고정하고, payload에 `bundle_no`, `sha256`, `tracking_nos`, `item_count`, `submit`(그때의 `auto_submit`)만 넣는다.
+    - 진행 중 작업이 있거나, 지난 작업이 [신청하기]까지 눌렀을 수 있는 '확인 필요'면 막는다.
+  - 올리는 동안(queued/running)은 묶음의 주문·항구를 바꾸거나 지울 수 없다.
+  - `GET /api/agent/asap/bundles/{id}/excel?job=`(연결기 토큰): running 작업의 엑셀. 지문이 다르면 409.
+  - 결과: done+`stage=submitted` → `asap_request_no`, applied. done+`ready`, failed(`already_applied` 등), needs_check는 묶음을 바꾸지 않고 화면에 보인다.
+  - 묶음 상세에 `upload`(최근 작업, `view`), `upload_block`, `agent_online`, `has_aside_profile`, `auto_submit`, `asap_request_no`.
+- 연결기(`scripts/asap_jobs.py`): aside repl 세 번(신청 내역 찾기 → 칸 확인·동의·자동결제 끄기·파일 넣기 → [신청하기]), 신청 뒤 신청 내역을 다시 찾는다.
+  - 상태 확인(자동결제 꺼짐, 파일 이름)은 브라우저 코드와 Python 양쪽에서 하고, [신청하기] 직전에 한 번 더 한다.
+- 첫 실제 확인 때 볼 것: `SEARCH_SELECTORS`(신청 내역 검색 칸), aside repl의 `page`·최상위 await·출력 모양, repl 사이에 탭이 남는지, `setInputFiles`, [신청하기] 버튼 모양, 신청 직후 화면(GR 번호), 자동결제를 끌 때 확인 창이 뜨는지(뜨면 지금은 닫고 멈춘다).
