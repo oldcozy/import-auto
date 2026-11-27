@@ -98,6 +98,13 @@ class Order(Base):
     approved_at: Mapped[datetime | None] = mapped_column(default=None)
     # 결제를 한 번 시도한 시각. 값이 있으면 다시 시도하지 않는다(결과를 모르면 needs_check).
     pay_attempted_at: Mapped[datetime | None] = mapped_column(default=None)
+    # 어디서 왔나: manual(사람이 적음) / pick(앱 고르기·결제) / import(핀둬둬에서 가져오기)
+    source: Mapped[str] = mapped_column(String(20), default="manual", server_default="manual")
+    # 핀둬둬 Track order의 배송 상태 글(예: 已签收)과 마지막으로 읽은 시각
+    delivery_status: Mapped[str] = mapped_column(String(100), default="", server_default="")
+    synced_at: Mapped[datetime | None] = mapped_column(default=None)
+    # 사람이 고친 칸 이름 목록(JSON). 가져오기는 이 칸을 덮어쓰지 않는다.
+    edited_fields: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
@@ -127,6 +134,10 @@ class OrderItem(Base):
     option3: Mapped[str] = mapped_column(String(100), default="")  # Z
     option4: Mapped[str] = mapped_column(String(100), default="")  # AA
     memo: Mapped[str] = mapped_column(String(300), default="")  # AE 입고메모
+    # 사람이 고친 칸(JSON 목록). 가져오기는 덮어쓰지 않는다.
+    edited_fields: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
+    # AI가 채워서 사람 확인이 필요한 칸(JSON 목록, 예: ["name_en", "hs_no"]). 사람이 확인·고치면 뺀다.
+    ai_filled: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
 
     order: Mapped[Order] = relationship(back_populates="items")
 
