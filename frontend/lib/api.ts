@@ -140,6 +140,8 @@ export type Order = Omit<OrderInput, "items"> & {
   bundle_no: string | null;
   /** 트래킹 번호가 비었다(에이셉이 물건을 못 찾는다) */
   tracking_missing: boolean;
+  /** 결제하고 5일이 지나도 운송장 번호가 없음(그 전에는 '운송장 기다림' = 정상) */
+  tracking_late: boolean;
   items: OrderItem[];
   items_total_cny: string;
   total_cny: string;
@@ -157,6 +159,8 @@ export type Order = Omit<OrderInput, "items"> & {
   created_at: string | null;
   updated_at: string | null;
 };
+
+export type OrderCounts = { all: number; tracking: number; review: number; unbundled: number };
 
 export type OrderFilter = {
   purpose?: Purpose;
@@ -178,6 +182,8 @@ export const pddApi = {
     return request<Order[]>(`/api/orders${query ? `?${query}` : ""}`);
   },
   order: (id: number) => request<Order>(`/api/orders/${id}`),
+  /** 거르기 단추 건수(목록 거르기와 같은 기준) */
+  orderCounts: () => request<OrderCounts>("/api/orders/counts"),
   createOrder: (body: OrderInput) =>
     request<Order>("/api/orders", { method: "POST", body: JSON.stringify(body) }),
   updateOrder: (id: number, body: OrderInput) =>

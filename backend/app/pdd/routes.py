@@ -9,7 +9,7 @@
 
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -125,6 +125,16 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
 
+TRACKING_LATE_DAYS = 5
+
+
+def _tracking_late(order: models.Order) -> bool:
+    if order.tracking_no or order.status != "paid":
+        return False
+    paid_at = order.approved_at or order.created_at
+    return bool(paid_at) and jobs.now() - paid_at > timedelta(days=TRACKING_LATE_DAYS)
+
+
 def paying_order_ids(session: Session, owner_id: int) -> set[int]:
     """pdd_pay 작업이 queued/running인 주문서 id."""
     out: set[int] = set()
@@ -159,6 +169,8 @@ def _order_out(order: models.Order, paying: set[int] | frozenset = frozenset()) 
         "bundle_id": order.bundle_id,
         "bundle_no": order.bundle.bundle_no if order.bundle else None,
         "tracking_missing": not order.tracking_no,
+        # 결제하고 5일이 지나도 운송장 번호가 없음(판매자가 안 보냈을 수 있음). 그 전에는 '운송장 기다림'(정상)
+        "tracking_late": _tracking_late(order),
         "items": [_item_out(i) for i in order.items],
         "items_total_cny": _money(items_total),
         "total_cny": _money(items_total + (order.local_shipping_cny or Decimal("0"))),
@@ -245,6 +257,20 @@ def create_order(
     session.add(order)
     session.commit()
     return _order_out(_get_own(session, user, order.id))
+
+
+@router.get("/orders/counts")
+def order_counts(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    """거르기 단추 건수(목록 거르기와 같은 기준): 전체, 운송장 기다림, 세관용 정보 확인, 묶음 안 됨."""
+    rows = session.scalars(
+        select(models.Order).where(models.Order.owner_id == user.id).options(selectinload(models.Order.items))
+    ).all()
+    return {
+        "all": len(rows),
+        "tracking": sum(1 for o in rows if not o.tracking_no),
+        "review": sum(1 for o in rows if any(_load_list(i.ai_filled) for i in o.items)),
+        "unbundled": sum(1 for o in rows if o.bundle_id is None),
+    }
 
 
 @router.get("/orders/{order_id}")

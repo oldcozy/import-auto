@@ -3,21 +3,21 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import ImportPanel from "../../components/pdd/ImportPanel";
-import { PURPOSE_LABEL, pddApi, type Order, type OrderFilter } from "../../lib/api";
+import { PURPOSE_LABEL, pddApi, type Order, type OrderCounts, type OrderFilter } from "../../lib/api";
 
 type FilterKey = "all" | "tracking" | "review" | "unbundled";
 
 const FILTERS: { key: FilterKey; label: string; filter: OrderFilter }[] = [
   { key: "all", label: "전체", filter: {} },
-  { key: "tracking", label: "운송장 없음", filter: { tracking: "missing" } },
-  { key: "review", label: "확인 필요", filter: { review: "needed" } },
+  { key: "tracking", label: "운송장 기다림", filter: { tracking: "missing" } },
+  { key: "review", label: "세관용 정보 확인", filter: { review: "needed" } },
   { key: "unbundled", label: "묶음 안 됨", filter: { unbundled: true } },
 ];
 
 const EMPTY_TEXT: Record<FilterKey, string> = {
   all: "아직 주문이 없어요. [핀둬둬에서 가져오기]를 눌러 시작해요.",
-  review: "AI가 채워서 확인할 칸이 없어요.",
-  tracking: "운송장 번호가 빠진 주문이 없어요.",
+  review: "확인할 세관용 정보가 없어요.",
+  tracking: "운송장 번호를 기다리는 주문이 없어요.",
   unbundled: "묶음에 안 넣은 주문이 없어요.",
 };
 
@@ -34,6 +34,7 @@ function itemCount(order: Order): number {
 
 export default function OrdersPage() {
   const [filterKey, setFilterKey] = useState<FilterKey>("all");
+  const [counts, setCounts] = useState<OrderCounts | null>(null);
   const [orders, setOrders] = useState<Order[] | null>(null);
   const [error, setError] = useState("");
 
@@ -62,13 +63,29 @@ export default function OrdersPage() {
     };
   }, [filterKey, reload]);
 
+  // 거르기 단추 건수(서버가 한 번에 준다)
+  useEffect(() => {
+    pddApi.orderCounts().then(setCounts, () => setCounts(null));
+  }, [reload]);
+
+  // 지금 고른 단추가 0건이 되면 '전체'로 돌아간다
+  useEffect(() => {
+    if (counts && filterKey !== "all" && counts[filterKey] === 0) {
+      setOrders(null);
+      setFilterKey("all");
+    }
+  }, [counts, filterKey]);
+
+  // '전체'를 뺀 단추는 0건이면 숨긴다(건수를 모르면 다 보인다)
+  const shownFilters = FILTERS.filter((f) => f.key === "all" || !counts || counts[f.key] > 0);
+
   return (
     <main>
       <h1>구매 목록</h1>
       <ImportPanel onFinished={refresh} />
 
       <div className="chips" role="group" aria-label="걸러 보기">
-        {FILTERS.map((f) => (
+        {shownFilters.map((f) => (
           <button
             key={f.key}
             type="button"
@@ -80,6 +97,7 @@ export default function OrdersPage() {
             }}
           >
             {f.label}
+            {counts ? ` ${counts[f.key]}` : ""}
           </button>
         ))}
       </div>
@@ -109,8 +127,10 @@ export default function OrdersPage() {
                     물건 {itemCount(order)}개 · ¥{order.total_cny}
                   </span>
                   <span className="card-sub">
-                    {order.tracking_missing ? (
-                      <span className="badge error">운송장 번호 없음</span>
+                    {order.tracking_late ? (
+                      <span className="badge error">운송장이 아직 없어요(5일 지남)</span>
+                    ) : order.tracking_missing ? (
+                      <span className="badge warn">운송장 기다림</span>
                     ) : (
                       <span className="mono">{order.tracking_no}</span>
                     )}

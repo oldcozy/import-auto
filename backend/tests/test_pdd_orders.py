@@ -241,3 +241,53 @@ def test_tracking_blank_saved_and_filter(logged_in):
     assert [o["id"] for o in missing] == [blank["id"]]
     assert len(logged_in.get("/api/orders").json()) == 2
     assert logged_in.get("/api/orders", params={"tracking": "other"}).status_code == 422
+
+
+# ---------------------------------------------------------------- 거르기 단추 건수, 운송장 기다림·5일 지남
+
+
+def test_order_counts(logged_in):
+    from app.db import SessionLocal as SL
+
+    assert logged_in.get("/api/orders/counts").json() == {"all": 0, "tracking": 0, "review": 0, "unbundled": 0}
+    a = logged_in.post("/api/orders", json=order_body()).json()
+    b = logged_in.post("/api/orders", json=order_body(tracking_no="")).json()
+    logged_in.post("/api/orders", json=order_body(tracking_no=""))
+    put_in_bundle(a["id"])
+    with SL() as s:
+        s.get(models.Order, b["id"]).items[0].ai_filled = '["name_en"]'
+        s.commit()
+    counts = logged_in.get("/api/orders/counts").json()
+    assert counts == {"all": 3, "tracking": 2, "review": 1, "unbundled": 2}
+    # 거르기 목록과 같은 기준
+    assert len(logged_in.get("/api/orders", params={"tracking": "missing"}).json()) == counts["tracking"]
+    assert len(logged_in.get("/api/orders", params={"review": "needed"}).json()) == counts["review"]
+    assert len(logged_in.get("/api/orders", params={"unbundled": "true"}).json()) == counts["unbundled"]
+
+
+def test_order_counts_only_mine(client, user):
+    make_user("me")
+    login(client, "mom")
+    client.post("/api/orders", json=order_body())
+    client.post("/api/logout")
+    client.cookies.clear()
+    login(client, "me")
+    assert client.get("/api/orders/counts").json()["all"] == 0
+
+
+def test_tracking_late_after_5_days(logged_in):
+    from datetime import timedelta
+
+    from app.agent import jobs as jobs_mod
+    from app.db import SessionLocal as SL
+
+    o = logged_in.post("/api/orders", json=order_body(tracking_no="")).json()
+    assert o["tracking_missing"] is True and o["tracking_late"] is False  # 기다림(정상)
+    with SL() as s:
+        s.get(models.Order, o["id"]).created_at = jobs_mod.now() - timedelta(days=6)
+        s.commit()
+    assert logged_in.get(f"/api/orders/{o['id']}").json()["tracking_late"] is True
+    with SL() as s:  # 결제 전(승인)은 늦음으로 보지 않는다
+        s.get(models.Order, o["id"]).status = "approved"
+        s.commit()
+    assert logged_in.get(f"/api/orders/{o['id']}").json()["tracking_late"] is False
