@@ -125,7 +125,7 @@
   - 연결기는 Pay Now를 누르기 바로 전에 `POST /api/agent/pdd/pay/{job_id}/start`로 서버 허락을 받는다.
   - 서버는 작업이 running·pay=true·주문서 approved·`pay_attempted_at` 비어 있음·승인 총액 같음·지금 설정도 Aside 결제 켜짐일 때만 허락한다.
   - 허락하면 `pay_attempted_at`을 적고 주문서를 `paying`으로 바꾼다. 두 번째 허락은 없다.
-  - 공용 `jobs.enqueue`는 묶음 없는 같은 kind 작업을 계정당 하나로 합치므로, 주문서마다 작업을 만들려고 `checkout.enqueue_pay`가 Job을 직접 만든다(주문서 단위로 중복을 막음).
+  - 주문서마다 작업을 만들므로 `checkout.enqueue_pay`는 `jobs.enqueue(..., dedupe=False)`를 쓰고, 중복은 주문서 단위로 막는다.
 - `pdd_pay` 단계
   1. open(aside exec): 결제 화면까지 간다. 지시문에 결제 버튼 금지.
   2. read(aside repl): 결제 화면을 읽고 `compare()`로 대조한다.

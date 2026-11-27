@@ -10,11 +10,9 @@
 
 결제는 한 번만
 - 작업을 만들 때 pay_attempted_at·진행 중 작업을 보고 막는다(enqueue_pay).
-- 공용 jobs.enqueue는 같은 kind의 진행 중 작업이 있으면 그것을 돌려주므로(묶음 없을 때 계정당 하나),
-  주문서마다 작업을 만들려고 여기서 Job을 직접 만든다. 중복 막기는 주문서 단위로 한다.
+- 주문서마다 작업을 만들므로 jobs.enqueue(dedupe=False)를 쓰고, 중복 막기는 주문서 단위로 여기서 한다.
 """
 
-import json
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
@@ -130,15 +128,8 @@ def enqueue_pay(session: Session, user: models.User, order: models.Order, pay: b
     existing = pay_jobs_for(session, user.id).get(order.id)
     if existing is not None and existing.status in jobs.ACTIVE:
         raise HTTPException(409, "이 주문서의 결제 작업이 이미 진행 중이에요.")
-    job = models.Job(
-        owner_id=user.id,
-        kind=PAY_KIND,
-        payload=json.dumps({**payload, "order_id": order.id, "pay": bool(pay)}, ensure_ascii=False),
-        status="queued",
-    )
-    session.add(job)
-    session.flush()
-    return job
+    # 주문서마다 따로 도는 작업이라 공용 중복 합치기는 끄고(dedupe=False), 위에서 주문서 단위로 막는다.
+    return jobs.enqueue(session, user, PAY_KIND, {**payload, "order_id": order.id, "pay": bool(pay)}, dedupe=False)
 
 
 def _pick_orders(session: Session, pick: models.PickRequest) -> dict:

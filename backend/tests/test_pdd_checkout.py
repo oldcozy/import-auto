@@ -373,3 +373,64 @@ def test_result_needs_check(ready):
     send(ready, job["id"], "needs_check", {"stage": "clicked"}, "결과를 못 읽었어요")
     o = order_of(order_id)
     assert o.status == "needs_check" and o.pay_attempted_at is not None
+
+
+# ---------------------------------------------------------------- 결제 중·확인 필요 주문서는 /api/orders로 고치기·지우기 막음
+
+LOCKED = "결제 진행 중이거나 결과 확인이 필요한 주문은 고칠 수 없어요"
+EDIT_BODY = {"purpose": "personal", "items": [{"title": "바꿈", "unit_price_cny": "1", "qty": 1}]}
+
+
+def assert_locked(client, order_id):
+    r = client.put(f"/api/orders/{order_id}", json=EDIT_BODY)
+    assert r.status_code == 409 and r.json()["detail"] == LOCKED
+    r = client.delete(f"/api/orders/{order_id}")
+    assert r.status_code == 409 and r.json()["detail"] == LOCKED
+    assert client.get(f"/api/orders/{order_id}").json()["locked_reason"] == LOCKED
+
+
+def test_orders_api_locks_approved_paying_needs_check(ready):
+    job, order_id = approved_job(ready)  # approved, 작업 running
+    assert_locked(ready, order_id)
+    listed = {o["id"]: o for o in ready.get("/api/orders").json()}
+    assert listed[order_id]["locked_reason"] == LOCKED
+    start(ready, job["id"])  # paying
+    assert_locked(ready, order_id)
+    send(ready, job["id"], "needs_check", {"stage": "clicked"}, "모름")  # needs_check
+    assert_locked(ready, order_id)
+    with SessionLocal() as s:
+        assert s.get(models.Order, order_id).items[0].title == "시험 상품 1"
+
+
+def test_orders_api_locks_while_pay_job_active_even_if_status_changed(ready):
+    job, order_id = approved_job(ready, auto_pay=False)
+    with SessionLocal() as s:  # 상태가 바뀌었어도 작업이 running이면 막는다
+        s.get(models.Order, order_id).status = "failed"
+        s.commit()
+    assert_locked(ready, order_id)
+    send(ready, job["id"], "failed", {"stage": "mismatch"}, "총액이 달라요")
+    assert ready.get(f"/api/orders/{order_id}").json()["locked_reason"] == ""
+    assert ready.put(f"/api/orders/{order_id}", json=EDIT_BODY).status_code == 200
+    assert ready.delete(f"/api/orders/{order_id}").status_code == 204
+
+
+def test_paid_and_manual_orders_are_not_locked(ready):
+    job, order_id = approved_job(ready)
+    start(ready, job["id"])
+    send(ready, job["id"], "done", {"stage": "paid", "order_no": "X1", "paid_total_cny": "20"})
+    assert ready.get(f"/api/orders/{order_id}").json()["locked_reason"] == ""
+    assert ready.put(f"/api/orders/{order_id}", json=EDIT_BODY).status_code == 200
+    manual = ready.post("/api/orders", json=EDIT_BODY).json()
+    assert manual["locked_reason"] == ""
+    assert ready.delete(f"/api/orders/{manual['id']}").status_code == 204
+
+
+def test_enqueue_pay_uses_shared_queue_one_job_per_order(ready):
+    settings(ready)
+    pick = picked(ready, [goods(1), goods(2), goods(3)])
+    checkout(ready, pick)
+    with SessionLocal() as s:
+        rows = s.query(models.Job).filter_by(kind="pdd_pay").all()
+        assert len(rows) == 3 and all(j.status == "queued" for j in rows)
+        assert sorted(checkout_mod.jobs.loads(j.payload)["order_id"] for j in rows) == sorted(
+            o["order_id"] for o in ready.get("/api/picks/current").json()["pick"]["orders"])

@@ -105,6 +105,7 @@ export default function OrdersPage() {
                   <div className="card-sub row">
                     <span className={`badge ${order.purpose}`}>{PURPOSE_LABEL[order.purpose]}</span>
                     {order.bundle_no && <span className="badge">묶음 {order.bundle_no}</span>}
+                    {order.locked_reason && <span className="badge warn">결제 중·확인 필요</span>}
                     {order.excel_missing.length > 0 && (
                       <span className="badge warn">엑셀에 필요한 칸이 비었어요</span>
                     )}

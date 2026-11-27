@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app import models
+from app.agent import jobs
 from app.auth import current_user
 from app.db import get_session
 
@@ -28,6 +29,9 @@ CENT = Decimal("0.01")
 
 PURPOSE_LOCKED = "묶음에 들어간 주문은 용도를 바꿀 수 없어요. 묶음에서 먼저 빼 주세요."
 DELETE_LOCKED = "묶음에 들어간 주문은 지울 수 없어요. 묶음에서 먼저 빼 주세요."
+PAY_LOCKED = "결제 진행 중이거나 결과 확인이 필요한 주문은 고칠 수 없어요"
+# 결제(고르기 → 승인)에서 온 주문서 중 고치기·지우기를 막는 상태. Aside 결제 작업이 대조하는 내용이 바뀌지 않게 한다.
+PAY_LOCKED_STATUSES = ("approved", "paying", "needs_check")
 NOT_FOUND = "주문을 찾지 못했어요"
 TRACKING_INVALID = "트래킹 번호는 영문과 숫자로 적어요(예: SF1234567890)"
 # 에이셉은 핀둬둬 운송장 번호로 입고를 찾는다. 창고 메모(괄호)는 에이셉이 붙이므로 우리는 번호만 적는다.
@@ -100,7 +104,25 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
 
-def _order_out(order: models.Order) -> dict:
+def paying_order_ids(session: Session, owner_id: int) -> set[int]:
+    """pdd_pay 작업이 queued/running인 주문서 id."""
+    out: set[int] = set()
+    for job in session.scalars(
+        select(models.Job).where(
+            models.Job.owner_id == owner_id, models.Job.kind == "pdd_pay", models.Job.status.in_(jobs.ACTIVE)
+        )
+    ):
+        order_id = jobs.loads(job.payload).get("order_id")
+        if isinstance(order_id, int):
+            out.add(order_id)
+    return out
+
+
+def _pay_locked(order: models.Order, paying: set[int]) -> bool:
+    return order.status in PAY_LOCKED_STATUSES or order.id in paying
+
+
+def _order_out(order: models.Order, paying: set[int] | frozenset = frozenset()) -> dict:
     items_total = sum((i.unit_price_cny * i.qty for i in order.items), Decimal("0"))
     return {
         "id": order.id,
@@ -120,6 +142,8 @@ def _order_out(order: models.Order) -> dict:
         "items_total_cny": _money(items_total),
         "total_cny": _money(items_total + (order.local_shipping_cny or Decimal("0"))),
         "excel_missing": _excel_missing(order),
+        # 비어 있지 않으면 고치기·지우기를 막는다(화면은 이 문구를 보인다).
+        "locked_reason": PAY_LOCKED if _pay_locked(order, paying) else "",
         "created_at": _iso(order.created_at),
         "updated_at": _iso(order.updated_at),
     }
@@ -178,7 +202,8 @@ def list_orders(
     if tracking == "missing":
         query = query.where(models.Order.tracking_no == "")
     query = query.order_by(models.Order.created_at.desc(), models.Order.id.desc())
-    return [_order_out(o) for o in session.scalars(query)]
+    paying = paying_order_ids(session, user.id)
+    return [_order_out(o, paying) for o in session.scalars(query)]
 
 
 @router.post("/orders", status_code=201)
@@ -194,7 +219,7 @@ def create_order(
 
 @router.get("/orders/{order_id}")
 def get_order(order_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
-    return _order_out(_get_own(session, user, order_id))
+    return _order_out(_get_own(session, user, order_id), paying_order_ids(session, user.id))
 
 
 @router.put("/orders/{order_id}")
@@ -205,6 +230,8 @@ def update_order(
     session: Session = Depends(get_session),
 ) -> dict:
     order = _get_own(session, user, order_id)
+    if _pay_locked(order, paying_order_ids(session, user.id)):
+        raise HTTPException(409, PAY_LOCKED)
     if order.bundle_id is not None and body.purpose != order.purpose:
         raise HTTPException(409, PURPOSE_LOCKED)
     _apply(order, body)
@@ -216,6 +243,8 @@ def update_order(
 @router.delete("/orders/{order_id}", status_code=204)
 def delete_order(order_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)):
     order = _get_own(session, user, order_id)
+    if _pay_locked(order, paying_order_ids(session, user.id)):
+        raise HTTPException(409, PAY_LOCKED)
     if order.bundle_id is not None:
         raise HTTPException(409, DELETE_LOCKED)
     session.delete(order)

@@ -161,6 +161,8 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onDelete }: 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const bundled = initial?.bundle_id != null;
+  // 결제 진행 중이거나 결과 확인이 필요한 주문은 고치기·지우기를 막는다(서버도 409로 막는다).
+  const locked = initial?.locked_reason ?? "";
   const trackingInvalid = !trackingOk(order.tracking_no);
   const orderMoreOpen = Boolean(start.order.carrier || start.order.pdd_order_no || start.order.note);
 
@@ -170,6 +172,7 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onDelete }: 
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (locked) return;
     const body = toInput(order, items);
     if (typeof body === "string") {
       setError(body);
@@ -186,7 +189,7 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onDelete }: 
   }
 
   async function remove() {
-    if (!onDelete) return;
+    if (!onDelete || locked) return;
     setBusy(true);
     setError("");
     try {
@@ -295,7 +298,9 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onDelete }: 
 
       {onDelete && (
         <section className="section">
-          {bundled ? (
+          {locked ? (
+            <p className="muted">{locked}</p>
+          ) : bundled ? (
             <p className="muted">묶음에 들어간 주문은 묶음에서 먼저 빼야 지울 수 있어요.</p>
           ) : (
             <div className="actions">
@@ -313,8 +318,8 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onDelete }: 
 
       <div className="sticky-actions">
         <div className="inner">
-          <button type="submit" className="btn primary grow" disabled={busy}>
-            {busy ? "저장하는 중…" : submitLabel}
+          <button type="submit" className="btn primary grow" disabled={busy || Boolean(locked)}>
+            {locked ? "고칠 수 없어요" : busy ? "저장하는 중…" : submitLabel}
           </button>
         </div>
       </div>

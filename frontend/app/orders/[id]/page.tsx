@@ -38,6 +38,11 @@ export default function EditOrderPage() {
       {!order && !error && <p className="muted">불러오는 중…</p>}
       {order && (
         <>
+          {order.locked_reason && (
+            <div className="notice error" role="note">
+              <p>{order.locked_reason}. 결제가 끝나거나 멈춘 뒤에 고칠 수 있어요.</p>
+            </div>
+          )}
           {order.excel_missing.length > 0 && (
             <div className="notice warn" role="note">
               <p>엑셀에 필요한 칸이 비었어요({order.excel_missing.join(", ")}). 채워야 에이셉 엑셀을 만들 수 있어요.</p>

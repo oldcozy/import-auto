@@ -125,6 +125,8 @@ export type Order = Omit<OrderInput, "items"> & {
   total_cny: string;
   /** 에이셉 엑셀에 필요한데 빈 칸(예: "영문상품명", "품목번호") */
   excel_missing: string[];
+  /** 비어 있지 않으면 고치기·지우기를 막는다(결제 진행 중·결과 확인 필요). 서버가 준 이유 문구 */
+  locked_reason: string;
   created_at: string | null;
   updated_at: string | null;
 };
