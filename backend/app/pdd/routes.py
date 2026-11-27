@@ -227,3 +227,6 @@ def delete_order(order_id: int, user: models.User = Depends(current_user), sessi
 from app.pdd import pick as _pick  # noqa: E402
 
 router.include_router(_pick.router)
+from app.pdd import checkout as _checkout  # noqa: E402
+
+router.include_router(_checkout.router)

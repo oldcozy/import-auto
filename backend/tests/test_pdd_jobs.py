@@ -8,8 +8,10 @@
 """
 
 import importlib.util
+import io
 import json
 import sys
+import urllib.error as urllib_error
 from pathlib import Path
 
 import pytest
@@ -31,7 +33,7 @@ FAKE_ASIDE = r"""
 import json, os, re, sys
 args = sys.argv[1:]
 cmd = args[0]
-code = sys.stdin.read() if cmd == "repl" else ""
+code = sys.stdin.buffer.read().decode("utf-8") if cmd == "repl" else ""
 step = "exec" if cmd == "exec" else re.search(r"// step: (\w+)", code).group(1)
 log_path = os.environ["FAKE_ASIDE_LOG"]
 with open(log_path, "a", encoding="utf-8") as f:
@@ -45,12 +47,12 @@ reply = replies[min(n, len(replies) - 1)] if replies else {}
 if isinstance(reply, dict) and reply.get("exit"):
     sys.exit(reply["exit"])
 if cmd == "exec":
-    print(json.dumps(reply, ensure_ascii=False))
+    print(json.dumps(reply))
 elif isinstance(reply, dict) and "repl_error" in reply:
     print(json.dumps({"run": {"content": [], "error": reply["repl_error"]}}))
 else:
     text = "✔︎ Opened page\nsome log\n" + json.dumps(reply, ensure_ascii=False)
-    print(json.dumps({"run": {"content": [{"type": "text", "text": text}], "error": None}}, ensure_ascii=False))
+    print(json.dumps({"run": {"content": [{"type": "text", "text": text}], "error": None}}))
 """
 
 
@@ -162,3 +164,197 @@ def test_repl_output_unwraps_real_shape():
     assert pdd_jobs.repl_output(R())["stage"] == "repl_error"
     R.stdout = "not json"
     assert pdd_jobs.repl_output(R()) == {}
+
+
+# ---------------------------------------------------------------- pdd_pay
+
+
+def pay_payload(**kw):
+    p = {
+        "order_id": 5, "url": "https://mobile.yangkeduo.com/goods.html?goods_id=1001", "goods_id": "1001",
+        "title": "시험 상품 1", "option": "흰색 / L", "qty": 2, "unit_price_cny": "12.50", "approved_total_cny": "25.00",
+        "purpose": "personal", "usd_per_cny": "0.14", "duty_free_usd": "150", "pay": False,
+    }
+    p.update(kw)
+    return p
+
+
+def pay_job(**kw):
+    return {"id": 21, "kind": "pdd_pay", "bundle_id": None, "payload": pay_payload(**kw), "aside_profile": "p-mom"}
+
+
+def readings(**kw):
+    r = {
+        "url_has_goods_id": True, "title_found": True, "option_found": True, "qty_values": [2],
+        "amounts": [12.5, 25.0], "total": 25.0, "markers": {"威海": True}, "pay_buttons": 1,
+    }
+    r.update(kw)
+    return r
+
+
+OPENED = receipt(json.dumps({"stage": "checkout_open"}))
+PAID = {"stage": "clicked", "clicked": True, "success": True, "guard_after": None,
+        "order_no": "231127-000000000000001", "paid_total_cny": "25.00"}
+
+
+def pay_scenario(aside, read=None, pay=None, exec_reply=None):
+    aside.scenario(exec=[exec_reply or OPENED], read=[read or {"stage": "read", "readings": readings()}],
+                   pay=[pay or PAID])
+
+
+def starts(api):
+    return [p for p, _ in api.sent if p.startswith("/api/agent/pdd/pay/")]
+
+
+def test_pay_false_stops_after_match(aside):
+    pay_scenario(aside)
+    api = FakeApi(pay_job(pay=False))
+    out = run(api, aside.bin)
+    assert out["status"] == "done" and out["result"]["stage"] == "ready"
+    assert aside.steps() == ["exec", "read"]  # Pay Now 단계는 부르지 않음
+    assert starts(api) == []
+    prompt = aside.calls()[0]["argv"][-1]
+    assert "goods_id=1001" in prompt and "흰색 / L" in prompt and "2개" in prompt
+    assert "누르지 마세요" in prompt and "Pay Now" in prompt
+    # 읽기 코드에는 클릭이 없다
+    assert ".click(" not in aside.calls()[1]["code"]
+
+
+@pytest.mark.parametrize(
+    "changed, name",
+    [
+        ({"total": 25.01}, "total"),
+        ({"total": None}, "total_missing"),
+        ({"option_found": False}, "option"),
+        ({"qty_values": [1]}, "qty"),
+        ({"amounts": [12.4, 24.8], "total": 24.8}, "unit_price"),
+        ({"markers": {"威海": False}}, "address"),
+        ({"markers": {}}, "address"),
+        ({"url_has_goods_id": False, "title_found": False}, "product"),
+        ({"pay_buttons": 2}, "pay_button"),
+        ({"pay_buttons": 0}, "pay_button"),
+    ],
+)
+def test_mismatch_never_pays(aside, changed, name):
+    pay_scenario(aside, read={"stage": "read", "readings": readings(**changed)})
+    api = FakeApi(pay_job(pay=True))
+    out = run(api, aside.bin)
+    assert out["status"] == "failed"
+    assert name in out["result"]["mismatches"]
+    assert out["result"]["clicked"] is False
+    assert "pay" not in aside.steps() and starts(api) == []
+
+
+def test_personal_150_checked_on_checkout_total(aside):
+    # 승인 총액 안이어도 결제 화면 총액이 150달러 이상이면 멈춘다(1위안=1달러로 계산)
+    one = {"stage": "read", "readings": readings(amounts=[150.0], total=150.0, qty_values=[1])}
+    pay_scenario(aside, read=one)
+    api = FakeApi(pay_job(pay=True, qty=1, unit_price_cny="150", approved_total_cny="200", usd_per_cny="1"))
+    out = run(api, aside.bin)
+    assert out["status"] == "failed" and out["result"]["mismatches"] == ["duty_free"]
+    assert "pay" not in aside.steps()
+    # 판매용은 이 제한이 없다
+    out = run(FakeApi(pay_job(pay=False, qty=1, unit_price_cny="150", approved_total_cny="200", usd_per_cny="1",
+                              purpose="business")), aside.bin)
+    assert out["status"] == "done"
+
+
+def test_pay_true_success(aside):
+    pay_scenario(aside)
+    api = FakeApi(pay_job(pay=True))
+    out = run(api, aside.bin)
+    assert out["status"] == "done"
+    assert out["result"] == {"stage": "paid", "order_no": "231127-000000000000001", "paid_total_cny": "25.00"}
+    assert aside.steps() == ["exec", "read", "pay"]
+    # 서버 허락을 결과 보내기보다 먼저 받는다
+    assert [p for p, _ in api.sent] == ["/api/agent/pdd/pay/21/start", "/api/agent/jobs/21/result"]
+    code = aside.calls()[2]["code"]
+    assert code.count(".click(") == 1
+    assert code.index("mismatches(P.expect, readings)") < code.index(".click(")
+    assert '"approved_total": 25.0' in code and '"qty": 2' in code
+
+
+def test_pay_true_start_refused_does_not_click(aside):
+    pay_scenario(aside)
+    api = FakeApi(pay_job(pay=True), start_reply={"ok": False})
+    out = run(api, aside.bin)
+    assert out["status"] == "failed" and out["result"] == {"stage": "start_refused", "clicked": False}
+    assert "pay" not in aside.steps()
+    body = io.BytesIO('{"detail": "이미 결제를 시도한 주문서예요"}'.encode())
+    err = urllib_error.HTTPError("u", 409, "x", {}, body)
+    out = run(FakeApi(pay_job(pay=True), start_reply=err), aside.bin)
+    assert out["status"] == "failed" and "이미 결제를 시도" in out["message"]
+    assert "pay" not in aside.steps()
+
+
+def test_pay_step_recheck_mismatch_is_failed_not_clicked(aside):
+    pay_scenario(aside, pay={"stage": "not_ready", "clicked": False, "mismatches": ["total"]})
+    out = run(FakeApi(pay_job(pay=True)), aside.bin)
+    assert out["status"] == "failed"
+    assert out["result"]["clicked"] is False and out["result"]["mismatches"] == ["total"]
+
+
+@pytest.mark.parametrize(
+    "pay_reply",
+    [
+        {"stage": "clicked", "clicked": True, "success": True, "order_no": "", "paid_total_cny": "25.00"},
+        {"stage": "clicked", "clicked": True, "success": False, "order_no": "X1", "paid_total_cny": "25.00"},
+        {"stage": "clicked", "clicked": True, "success": True, "order_no": "X1", "paid_total_cny": "25.01"},
+        {"stage": "clicked", "clicked": True, "error": "timeout"},
+        {"stage": "clicked", "clicked": True, "success": True, "guard_after": "security", "order_no": "X1",
+         "paid_total_cny": "25.00"},
+        {"repl_error": "page closed"},
+        {"exit": 3},
+        {"something": "else"},
+    ],
+)
+def test_pay_unknown_result_is_needs_check(aside, pay_reply):
+    pay_scenario(aside, pay=pay_reply)
+    out = run(FakeApi(pay_job(pay=True)), aside.bin)
+    assert out["status"] == "needs_check"
+    assert aside.steps().count("pay") == 1  # 다시 누르지 않는다
+
+
+@pytest.mark.parametrize("stage", ["login", "security"])
+def test_pay_stops_on_login_or_security(aside, stage):
+    aside.scenario(exec=[receipt(json.dumps({"stage": stage}))])
+    out = run(FakeApi(pay_job(pay=True)), aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == stage
+    assert aside.steps() == ["exec"]
+    pay_scenario(aside, read={"stage": stage})
+    out = run(FakeApi(pay_job(pay=True)), aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == stage
+    assert "pay" not in aside.steps()
+
+
+def test_pay_open_problems_fail_without_reading(aside):
+    for reply in (receipt(json.dumps({"stage": "option_missing"})), receipt("열었어요"), receipt("", outcome="error")):
+        aside.scenario(exec=[reply])
+        out = run(FakeApi(pay_job(pay=True)), aside.bin)
+        assert out["status"] == "failed"
+    assert "read" not in aside.steps() and "pay" not in aside.steps()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"url": "https://evil.example.com/goods.html?goods_id=1001"},
+        {"goods_id": "999"},
+        {"qty": 0},
+        {"approved_total_cny": "0"},
+        {"pay": "yes"},
+        {"usd_per_cny": "0"},
+        {"option": None},
+    ],
+)
+def test_bad_payload_does_nothing(aside, bad):
+    pay_scenario(aside)
+    out = run(FakeApi(pay_job(**bad)), aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == "bad_payload"
+    assert aside.steps() == []
+
+
+def test_js_mismatch_rules_use_same_names():
+    # 브라우저 안 mismatches()가 Python compare()와 같은 이름을 쓰는지(규칙을 바꿀 때 둘 다 바꾸게)
+    for name in pdd_jobs.MISMATCH_LABELS:
+        assert f'"{name}"' in pdd_jobs._COMMON_JS

@@ -118,3 +118,25 @@
 ## 먼저 확인할 것 (실제 확인 때 메인이 사용자와)
 - 핀둬둬 웹에서 옵션 고르기 → 결제 화면까지 가는 길, 결제 화면에서 읽을 수 있는 칸
 - 보안 확인이 얼마나 자주 뜨는지
+
+## 구현 메모 (pdd, 2026-11-27)
+- 파일: `backend/app/pdd/pick.py`(고르기·설정), `backend/app/pdd/checkout.py`(승인·결제 허락·결과), `scripts/pdd_jobs.py`(연결기), 화면 `/pick`, `/pick/settings`
+- 결제 한 번만
+  - 연결기는 Pay Now를 누르기 바로 전에 `POST /api/agent/pdd/pay/{job_id}/start`로 서버 허락을 받는다.
+  - 서버는 작업이 running·pay=true·주문서 approved·`pay_attempted_at` 비어 있음·승인 총액 같음·지금 설정도 Aside 결제 켜짐일 때만 허락한다.
+  - 허락하면 `pay_attempted_at`을 적고 주문서를 `paying`으로 바꾼다. 두 번째 허락은 없다.
+  - 공용 `jobs.enqueue`는 묶음 없는 같은 kind 작업을 계정당 하나로 합치므로, 주문서마다 작업을 만들려고 `checkout.enqueue_pay`가 Job을 직접 만든다(주문서 단위로 중복을 막음).
+- `pdd_pay` 단계
+  1. open(aside exec): 결제 화면까지 간다. 지시문에 결제 버튼 금지.
+  2. read(aside repl): 결제 화면을 읽고 `compare()`로 대조한다.
+  3. pay=false면 done/ready로 멈춘다.
+  4. pay=true면 서버 허락을 받는다.
+  5. pay(aside repl): 브라우저 안 `mismatches()`로 다시 대조한 뒤 맞을 때만 한 번 누른다.
+- 누르기 전 멈춤은 failed(`clicked: false`), 누른 뒤 결과가 확실하지 않으면 needs_check다.
+- 대조 항목: 상품(goods_id 또는 제목 앞부분), 옵션, 수량, 단가, 총액(승인 이하), 개인용 150달러 미만, 배송지 글자(`ADDRESS_MARKERS`, 기본 `威海`, 환경 변수 `PDD_ADDRESS_MARKERS`), Pay Now 버튼이 딱 1개
+- 승인 총액 = 단가×수량. 중국 내 배송비는 고를 때 모르므로 넣지 않는다. 결제 화면에 배송비가 붙어 총액이 커지면 멈춘다.
+- 옵션은 주문서 물건 줄의 `color` 칸에 통째로 적는다(예: `흰색 / L`).
+- 실제 확인 때 볼 것
+  - exec로 연 결제 화면이 repl의 `page`에 그대로 있는지
+  - 결제 화면의 총액·수량·버튼 글자 모양, 결제 뒤 주문번호 표시
+  - 배송지 확인 글자

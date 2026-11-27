@@ -287,8 +287,9 @@ def _own_pick(session: Session, user: models.User, pick_id: int) -> models.PickR
     return pick
 
 
-# 결제 쪽(checkout.py)이 주문서별 결제 상태를 더한다. 고르기만 있을 때는 빈 목록.
+# 결제 쪽(checkout.py)이 더하는 칸: 고르기마다 주문서·결제 상태(pick_extras), 화면 전체에 결제 합계(state_extras).
 pick_extras: list = []
+state_extras: list = []
 
 
 def pick_out(session: Session, pick: models.PickRequest) -> dict:
@@ -307,16 +308,19 @@ def pick_out(session: Session, pick: models.PickRequest) -> dict:
     return out
 
 
-def _state(session: Session, user: models.User, pick: models.PickRequest | None) -> dict:
+def state(session: Session, user: models.User, pick: models.PickRequest | None) -> dict:
     settings = get_settings(session, user)
     agent = agent_state()
-    return {
+    out = {
         "pick": pick_out(session, pick) if pick else None,
         "agent_online": agent["online"],
         "has_aside_profile": bool(user.aside_profile),
         "pick_block": pick_block(session, user),
         "settings": settings_out(settings),
     }
+    for extra in state_extras:
+        out.update(extra(session, user))
+    return out
 
 
 @router.post("/picks", status_code=201)
@@ -340,7 +344,7 @@ def create_pick(body: PickIn, user: models.User = Depends(current_user), session
     )
     pick.job_id = job.id
     session.commit()
-    return _state(session, user, _own_pick(session, user, pick.id))
+    return state(session, user, _own_pick(session, user, pick.id))
 
 
 @router.get("/picks/current")
@@ -352,16 +356,16 @@ def current_pick(user: models.User = Depends(current_user), session: Session = D
         .order_by(models.PickRequest.id.desc())
         .limit(1)
     )
-    state = _state(session, user, _own_pick(session, user, pick_id) if pick_id else None)
+    result = state(session, user, _own_pick(session, user, pick_id) if pick_id else None)
     session.commit()
-    return state
+    return result
 
 
 @router.get("/picks/{pick_id}")
 def read_pick(pick_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
-    state = _state(session, user, _own_pick(session, user, pick_id))
+    result = state(session, user, _own_pick(session, user, pick_id))
     session.commit()
-    return state
+    return result
 
 
 @router.patch("/picks/candidates/{candidate_id}")

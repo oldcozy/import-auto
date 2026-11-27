@@ -1,0 +1,392 @@
+"""승인(checkout) → 주문서 → pdd_pay 작업. 계약은 docs/tasks/pdd-pick-pay.md 3·3-1, 결제 안전장치는 docs/PLAN.md.
+
+화면
+- POST /api/picks/{id}/checkout {candidate_ids, options, qtys} → 사람의 승인. 후보마다 주문서(approved)와 pdd_pay 작업
+  - 옵션 빠짐·가격 모름·한도(한 건·오늘·이번 달) 넘음·개인용 이번 결제 150달러 이상이면 400이고 아무것도 만들지 않는다.
+  - 아직 에이셉에 신청하지 않은 개인용 주문과 합친 금액은 알리기만 한다(state의 spend.unsent_personal_cny).
+연결기
+- POST /api/agent/pdd/pay/{job_id}/start → Pay Now를 누르기 바로 전에 부른다. 서버가 허락해야만 누른다.
+  허락하면 pay_attempted_at을 적고 주문서를 paying으로 바꾼다. 같은 주문서는 두 번 허락하지 않는다.
+
+결제는 한 번만
+- 작업을 만들 때 pay_attempted_at·진행 중 작업을 보고 막는다(enqueue_pay).
+- 공용 jobs.enqueue는 같은 kind의 진행 중 작업이 있으면 그것을 돌려주므로(묶음 없을 때 계정당 하나),
+  주문서마다 작업을 만들려고 여기서 Job을 직접 만든다. 중복 막기는 주문서 단위로 한다.
+"""
+
+import json
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select
+from sqlalchemy.orm import Session
+
+from app import models
+from app.agent import jobs
+from app.agent.routes import require_agent
+from app.asap.rules import DUTY_FREE_USD
+from app.auth import current_user
+from app.config import get_settings as app_settings
+from app.db import get_session
+from app.pdd import pick as pick_mod
+from app.pdd.pick import CENT, MAX_QTY, PAY_KIND, get_settings
+
+router = APIRouter()
+
+# 아직 에이셉에 신청하지 않은 개인용 주문(알림용)
+UNSENT_STATUSES = ("approved", "paying", "paid", "needs_check")
+UNSENT_BUNDLE_STATUSES = ("draft", "excel_made")
+# 오늘·이번 달 결제 한도에 넣는 승인 주문서(멈춘 것은 돈이 나가지 않았으므로 뺀다)
+SPENT_STATUSES = ("approved", "paying", "paid", "needs_check")
+
+
+def _money(value: Decimal | None) -> str:
+    return str(Decimal(value or 0).quantize(CENT))
+
+
+def usd_per_cny() -> Decimal:
+    try:
+        return Decimal(str(app_settings().usd_per_cny))
+    except (InvalidOperation, ValueError):
+        return Decimal("0")
+
+
+def _month_start(now: datetime) -> datetime:
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def _day_start(now: datetime) -> datetime:
+    return now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def approved_since(session: Session, user: models.User, since: datetime) -> Decimal:
+    total = session.scalar(
+        select(func.coalesce(func.sum(models.Order.approved_total_cny), 0)).where(
+            models.Order.owner_id == user.id,
+            models.Order.approved_at.is_not(None),
+            models.Order.approved_at >= since,
+            models.Order.status.in_(SPENT_STATUSES),
+        )
+    )
+    return Decimal(str(total or 0))
+
+
+def order_goods_cny(order: models.Order) -> Decimal:
+    """물건값 + 중국 내 배송비."""
+    goods = sum((i.unit_price_cny * i.qty for i in order.items), Decimal("0"))
+    return goods + (order.local_shipping_cny or Decimal("0"))
+
+
+def unsent_personal_cny(session: Session, user: models.User) -> Decimal:
+    rows = session.scalars(
+        select(models.Order)
+        .outerjoin(models.Bundle, models.Order.bundle_id == models.Bundle.id)
+        .where(
+            models.Order.owner_id == user.id,
+            models.Order.purpose == "personal",
+            models.Order.status.in_(UNSENT_STATUSES),
+            or_(models.Order.bundle_id.is_(None), models.Bundle.status.in_(UNSENT_BUNDLE_STATUSES)),
+        )
+    ).all()
+    return sum((order_goods_cny(o) for o in rows), Decimal("0"))
+
+
+def spend_out(session: Session, user: models.User) -> dict:
+    now = jobs.now()
+    return {
+        "spend": {
+            "spent_today_cny": _money(approved_since(session, user, _day_start(now))),
+            "spent_month_cny": _money(approved_since(session, user, _month_start(now))),
+            "unsent_personal_cny": _money(unsent_personal_cny(session, user)),
+            "usd_per_cny": str(usd_per_cny()),
+            "duty_free_usd": str(DUTY_FREE_USD),
+        }
+    }
+
+
+# ---------------------------------------------------------------- 결제 작업
+
+
+def pay_jobs_for(session: Session, owner_id: int) -> dict[int, models.Job]:
+    """주문서 id → 가장 최근 pdd_pay 작업."""
+    out: dict[int, models.Job] = {}
+    for job in session.scalars(
+        select(models.Job).where(models.Job.owner_id == owner_id, models.Job.kind == PAY_KIND).order_by(models.Job.id)
+    ):
+        order_id = jobs.loads(job.payload).get("order_id")
+        if isinstance(order_id, int):
+            out[order_id] = job
+    return out
+
+
+def enqueue_pay(session: Session, user: models.User, order: models.Order, pay: bool, payload: dict) -> models.Job:
+    """주문서 하나의 결제 작업. 한 번 시도했거나 진행 중이면 만들지 않는다."""
+    if order.pay_attempted_at is not None:
+        raise HTTPException(409, "이 주문서는 이미 결제를 시도했어요. 다시 누르지 않아요.")
+    if order.status != "approved":
+        raise HTTPException(409, "승인된 주문서만 결제할 수 있어요.")
+    existing = pay_jobs_for(session, user.id).get(order.id)
+    if existing is not None and existing.status in jobs.ACTIVE:
+        raise HTTPException(409, "이 주문서의 결제 작업이 이미 진행 중이에요.")
+    job = models.Job(
+        owner_id=user.id,
+        kind=PAY_KIND,
+        payload=json.dumps({**payload, "order_id": order.id, "pay": bool(pay)}, ensure_ascii=False),
+        status="queued",
+    )
+    session.add(job)
+    session.flush()
+    return job
+
+
+def _pick_orders(session: Session, pick: models.PickRequest) -> dict:
+    ids = [c.order_id for c in pick.candidates if c.order_id]
+    if not ids:
+        return {"orders": []}
+    orders = {o.id: o for o in session.scalars(select(models.Order).where(models.Order.id.in_(ids)))}
+    pay_jobs = pay_jobs_for(session, pick.owner_id)
+    out = []
+    for c in pick.candidates:
+        o = orders.get(c.order_id) if c.order_id else None
+        if o is None:
+            continue
+        job = pay_jobs.get(o.id)
+        payload = jobs.loads(job.payload) if job else {}
+        result = jobs.loads(job.result) if job else {}
+        out.append(
+            {
+                "order_id": o.id,
+                "candidate_id": c.id,
+                "title": c.title,
+                "option": c.chosen_option,
+                "qty": c.chosen_qty,
+                "approved_total_cny": _money(o.approved_total_cny) if o.approved_total_cny is not None else None,
+                "status": o.status,
+                "pdd_order_no": o.pdd_order_no,
+                "paid_total_cny": _money(o.paid_total_cny) if o.paid_total_cny is not None else None,
+                "pay_job": {
+                    "id": job.id,
+                    "status": job.status,
+                    "stage": str(result.get("stage") or ""),
+                    "message": job.message,
+                    "pay": bool(payload.get("pay")),
+                }
+                if job
+                else None,
+            }
+        )
+    return {"orders": out}
+
+
+pick_mod.pick_extras.append(_pick_orders)
+pick_mod.state_extras.append(spend_out)
+
+
+# ---------------------------------------------------------------- 승인
+
+
+class CheckoutIn(BaseModel):
+    candidate_ids: list[int] = Field(min_length=1, max_length=30)
+    options: dict[str, str] = Field(default_factory=dict)
+    qtys: dict[str, int] = Field(default_factory=dict)
+
+
+def _names(cands: list[models.Candidate]) -> str:
+    shown = [c.title or c.goods_id for c in cands[:3]]
+    more = f" 외 {len(cands) - 3}개" if len(cands) > 3 else ""
+    return ", ".join(shown) + more
+
+
+@router.post("/picks/{pick_id}/checkout")
+def checkout(
+    pick_id: int, body: CheckoutIn, user: models.User = Depends(current_user), session: Session = Depends(get_session)
+) -> dict:
+    pick = pick_mod._own_pick(session, user, pick_id)
+    if len(set(body.candidate_ids)) != len(body.candidate_ids):
+        raise HTTPException(400, "같은 물건이 두 번 들어 있어요.")
+    by_id = {c.id: c for c in pick.candidates}
+    chosen = [by_id.get(cid) for cid in body.candidate_ids]
+    if any(c is None for c in chosen):
+        raise HTTPException(404, "이 고르기에 없는 물건이 있어요.")
+    if any(c.status != "new" for c in chosen):
+        raise HTTPException(409, "이미 주문서가 됐거나 뺀 물건이 있어요. 화면을 새로 읽어 주세요.")
+    if not user.aside_profile:
+        raise HTTPException(400, "이 계정의 Aside 브라우저 프로필이 정해지지 않았어요. 관리자에게 알려 주세요.")
+
+    lines = []
+    no_option, bad_qty, no_price = [], [], []
+    for c in chosen:
+        options = pick_mod.candidate_out(c)["options"]
+        option = (body.options.get(str(c.id)) or "").strip()
+        if options and option not in options:
+            no_option.append(c)
+        if not options:
+            option = option[:200]
+        qty = body.qtys.get(str(c.id), c.chosen_qty)
+        if not isinstance(qty, int) or not 1 <= qty <= MAX_QTY:
+            bad_qty.append(c)
+        if c.price_cny is None or c.price_cny <= 0:
+            no_price.append(c)
+        lines.append((c, option, qty))
+    if no_option:
+        raise HTTPException(400, f"옵션을 골라 주세요: {_names(no_option)}")
+    if bad_qty:
+        raise HTTPException(400, f"수량을 1~{MAX_QTY}로 적어 주세요: {_names(bad_qty)}")
+    if no_price:
+        raise HTTPException(400, f"가격을 모르는 물건은 결제할 수 없어요: {_names(no_price)}")
+
+    settings = get_settings(session, user)
+    totals = [(c, option, qty, (c.price_cny * qty).quantize(CENT)) for c, option, qty in lines]
+    total = sum((t for *_, t in totals), Decimal("0"))
+    over = [c for c, _, _, t in totals if t > settings.limit_per_order_cny]
+    if over:
+        raise HTTPException(400, f"한 건 한도(¥{_money(settings.limit_per_order_cny)})를 넘어요: {_names(over)}")
+    now = jobs.now()
+    if approved_since(session, user, _day_start(now)) + total > settings.limit_per_day_cny:
+        raise HTTPException(400, f"하루 결제 한도(¥{_money(settings.limit_per_day_cny)})를 넘어요.")
+    if approved_since(session, user, _month_start(now)) + total > settings.limit_per_month_cny:
+        raise HTTPException(400, f"한 달 결제 한도(¥{_money(settings.limit_per_month_cny)})를 넘어요.")
+    rate = usd_per_cny()
+    if pick.purpose == "personal":
+        if rate <= 0:
+            raise HTTPException(400, "환율 설정이 없어 150달러 한도를 확인할 수 없어요. 관리자에게 알려 주세요.")
+        usd = total * rate
+        if usd >= DUTY_FREE_USD:
+            raise HTTPException(
+                400,
+                f"개인용은 한 번 결제가 {DUTY_FREE_USD:.0f}달러 미만이어야 해요. "
+                f"이번 결제는 약 ${usd:.2f}예요(추정).",
+            )
+
+    # 여기부터 만든다. 위 검사를 모두 통과해야만 온다.
+    for c, option, qty, line_total in totals:
+        order = models.Order(
+            owner_id=user.id,
+            purpose=pick.purpose,
+            status="approved",
+            approved_total_cny=line_total,
+            approved_at=now,
+            note=f"고르기 #{pick.id}에서 승인",
+        )
+        order.items.append(
+            models.OrderItem(
+                title=c.title,
+                unit_price_cny=c.price_cny,
+                qty=qty,
+                url=c.url,
+                image_url=c.image_url,
+                color=option,
+            )
+        )
+        session.add(order)
+        session.flush()
+        c.status = "ordered"
+        c.chosen_option = option
+        c.chosen_qty = qty
+        c.order_id = order.id
+        enqueue_pay(
+            session,
+            user,
+            order,
+            settings.auto_pay,
+            {
+                "url": c.url,
+                "goods_id": c.goods_id,
+                "title": c.title,
+                "option": option,
+                "qty": qty,
+                "unit_price_cny": _money(c.price_cny),
+                "approved_total_cny": _money(line_total),
+                "purpose": pick.purpose,
+                "usd_per_cny": str(rate),
+                "duty_free_usd": str(DUTY_FREE_USD),
+            },
+        )
+    session.commit()
+    session.expire_all()
+    return pick_mod.state(session, user, pick_mod._own_pick(session, user, pick.id))
+
+
+# ---------------------------------------------------------------- 연결기: Pay Now 직전 허락
+
+
+@router.post("/agent/pdd/pay/{job_id}/start", dependencies=[Depends(require_agent)])
+def pay_start(job_id: int, session: Session = Depends(get_session)) -> dict:
+    job = session.get(models.Job, job_id)
+    if job is None or job.kind != PAY_KIND:
+        raise HTTPException(404, "결제 작업이 없어요")
+    if job.status != "running":
+        raise HTTPException(409, "진행 중인 작업이 아니에요")
+    payload = jobs.loads(job.payload)
+    if payload.get("pay") is not True:
+        raise HTTPException(409, "결제 직전까지만 하는 작업이에요")
+    order = session.get(models.Order, payload.get("order_id")) if isinstance(payload.get("order_id"), int) else None
+    if order is None or order.owner_id != job.owner_id:
+        raise HTTPException(409, "주문서가 없어요")
+    if order.pay_attempted_at is not None:
+        raise HTTPException(409, "이미 결제를 시도한 주문서예요")
+    if order.status != "approved":
+        raise HTTPException(409, "승인 상태가 아닌 주문서예요")
+    if order.approved_total_cny is None or _money(order.approved_total_cny) != payload.get("approved_total_cny"):
+        raise HTTPException(409, "승인 총액이 작업과 달라요")
+    settings = session.get(models.PddSettings, job.owner_id)
+    if settings is None or not settings.auto_pay:
+        raise HTTPException(409, "설정에서 Aside 결제가 꺼져 있어요")
+    order.pay_attempted_at = jobs.now()
+    order.status = "paying"
+    session.commit()
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- 결과
+
+
+def _decimal(value: object) -> Decimal | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        d = Decimal(str(value).replace("¥", "").replace("￥", "").replace(",", "").strip()).quantize(CENT)
+    except (InvalidOperation, ValueError):
+        return None
+    return d if d > 0 else None
+
+
+def handle_pay_result(session: Session, job: models.Job, status: str, result: dict) -> None:
+    order_id = jobs.loads(job.payload).get("order_id")
+    order = session.get(models.Order, order_id) if isinstance(order_id, int) else None
+    if order is None or order.owner_id != job.owner_id or order.status == "paid":
+        return
+    stage = result.get("stage")
+    reason = (job.message or "").strip()
+    if status == "done" and stage == "paid":
+        order_no = str(result.get("order_no") or "").strip()[:50]
+        paid = _decimal(result.get("paid_total_cny"))
+        if order_no and paid is not None and order.approved_total_cny is not None and paid <= order.approved_total_cny:
+            order.status = "paid"
+            order.pdd_order_no = order_no
+            order.paid_total_cny = paid
+            return
+        order.status = "needs_check"
+        order.note = f"{order.note}\n결제 결과가 승인과 맞는지 확인 필요".strip()
+        return
+    if status == "done" and stage == "ready":
+        return  # 대조 맞음, 결제 직전에서 멈춤. approved 그대로.
+    if status == "failed" and order.pay_attempted_at is None:
+        order.status = "failed"
+        if reason:
+            order.note = f"{order.note}\n결제 멈춤: {reason}".strip()
+        return
+    if status == "failed":
+        # 결제를 허락받은 뒤의 실패는 누르기 전 재대조에서 멈춘 경우뿐이다(연결기가 그렇게 보낸다).
+        order.status = "failed" if result.get("clicked") is False else "needs_check"
+        if reason:
+            order.note = f"{order.note}\n결제 멈춤: {reason}".strip()
+        return
+    order.status = "needs_check"
+    if reason:
+        order.note = f"{order.note}\n확인 필요: {reason}".strip()
+
+
+jobs.on_result(PAY_KIND, handle_pay_result)
