@@ -12,6 +12,8 @@
   --warn-line: #f0d68a;
   --error-bg: #fde8e6;
   --error-line: #f1b5ad;
+  --error-text: #b3261e;
+  --warn-text: #8a5a00;
   --radius: 12px;
   --tap: 48px; /* 손가락으로 누르기 쉬운 높이 */
 }
@@ -30,6 +32,8 @@
     --warn-line: #6b5a2c;
     --error-bg: #3d2421;
     --error-line: #7a3a33;
+    --error-text: #ff9b8f;
+    --warn-text: #f3c969;
   }
 }
 
@@ -97,7 +101,7 @@ code { font-size: 0.85em; overflow-wrap: anywhere; }
 .btn.small { min-height: 36px; padding: 0 12px; font-size: 0.9rem; }
 .btn.grow { flex: 1; }
 .btn:disabled { opacity: 0.55; cursor: default; }
-.actions { display: flex; gap: 8px; margin-top: 16px; }
+.actions { display: flex; gap: 8px; margin: 16px 0; }
 
 /* 입력 */
 .form { display: flex; flex-direction: column; }
@@ -118,3 +122,63 @@ textarea { min-height: 96px; }
 
 .login { min-height: 70vh; display: flex; align-items: center; }
 .login .card { width: 100%; }
+
+/* ---- 2026-11-27 추가: 화면 다듬기용 공용 모양 ---- */
+
+/* 화면 머리: 제목 + 오른쪽 작은 버튼/링크 */
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0 12px; }
+.page-head h1 { margin: 0; }
+.back { display: inline-block; margin: 4px 0 8px; color: var(--muted); text-decoration: none; font-size: 0.95rem; }
+.back::before { content: "‹ "; }
+
+/* 묶음 단위 구역. 구역 사이를 넉넉히 띄운다 */
+.section { margin-top: 24px; }
+.section > h2:first-child { margin-top: 0; }
+.section-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 4px 16px 16px; }
+
+/* 입력 한 칸 = 이름표 + 입력 + 안내. .form 밖에서도 같은 간격 */
+.field { display: flex; flex-direction: column; margin-top: 14px; }
+.field > label { margin: 0 0 6px; font-weight: 600; font-size: 0.95rem; }
+.field > .hint { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
+.field.required > label::after { content: " *"; color: var(--error-text); }
+.field.invalid input, .field.invalid select { border-color: var(--error-line); }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+
+/* 덜 쓰는 칸 접어 두기: <details className="more"><summary>더 적기</summary>...</details> */
+.more { margin-top: 14px; }
+.more > summary { cursor: pointer; color: var(--muted); min-height: 40px; display: flex; align-items: center; }
+
+/* 화면 아래에 붙는 버튼 줄(아래 탭 바로 위). 쓰는 화면은 맨 아래에 여백이 자동으로 생긴다 */
+.sticky-actions {
+  position: fixed; left: 0; right: 0; bottom: calc(56px + env(safe-area-inset-bottom)); z-index: 9;
+  background: var(--surface); border-top: 1px solid var(--line); padding: 8px 16px;
+}
+.sticky-actions > .inner { max-width: 640px; margin: 0 auto; display: flex; gap: 8px; }
+.page:has(.sticky-actions) { padding-bottom: calc(160px + env(safe-area-inset-bottom)); }
+
+/* 상태 배지 */
+.badge.ok { border-color: var(--ok); color: var(--ok); }
+.badge.warn { border-color: var(--warn-line); color: var(--warn-text); background: var(--warn-bg); }
+.badge.error { border-color: var(--error-line); color: var(--error-text); background: var(--error-bg); }
+
+/* 진행 단계: <ol className="steps"><li className="done">..</li><li className="current">..</li><li>..</li></ol> */
+.steps { display: flex; gap: 4px; list-style: none; padding: 0; margin: 8px 0 16px; font-size: 0.8rem; }
+.steps li { flex: 1; text-align: center; padding: 6px 2px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); color: var(--muted); }
+.steps li.done { color: var(--ok); border-color: var(--ok); }
+.steps li.current { color: var(--accent-text); background: var(--accent); border-color: var(--accent); font-weight: 700; }
+
+/* 고르기 목록 한 줄(체크박스 + 내용). 줄 전체를 누를 수 있게 label로 감싼다 */
+.check-row { display: flex; gap: 12px; align-items: flex-start; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); cursor: pointer; }
+.check-row input[type="checkbox"] { width: 22px; height: 22px; min-height: 0; margin-top: 2px; flex: none; }
+
+/* 카드 안 사진, 번호 글씨 */
+.thumb { width: 56px; height: 56px; border-radius: 8px; object-fit: cover; background: var(--line); flex: none; }
+.media { display: flex; gap: 12px; align-items: flex-start; }
+.media > .body { flex: 1; min-width: 0; }
+.mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 0.92em; overflow-wrap: anywhere; }
+.title-line { font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 걸러 보기 단추 줄 */
+.chips { display: flex; gap: 6px; overflow-x: auto; margin: 4px 0 12px; padding-bottom: 2px; }
+.chip { flex: none; min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font: inherit; font-size: 0.9rem; cursor: pointer; }
+.chip.active { border-color: var(--accent); color: var(--accent); font-weight: 700; }
