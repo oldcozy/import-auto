@@ -16,6 +16,7 @@
 
 import json
 import re
+from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -23,7 +24,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app import models
+from app import models, schedule
 from app.agent import jobs
 from app.agent.routes import agent_state, require_agent
 from app.auth import current_user
@@ -78,11 +79,71 @@ def latest_job(session: Session, user: models.User) -> models.Job | None:
     )
 
 
+# 운송장 자동 가져오기(docs/tasks/delivery-tracking.md): 사람이 누르지 않아도 하루 3번 채운다.
+AUTO_NAME = "pdd_auto_import"
+AUTO_TIMES = ["08:00", "12:30", "19:00"]
+
+
+def next_auto_at(now: datetime | None = None) -> str:
+    """다음 자동 가져오기 시각(서버 시각, ISO)."""
+    now = (now or jobs.now()).replace(second=0, microsecond=0)
+    for t in AUTO_TIMES:
+        h, m = map(int, t.split(":"))
+        slot = now.replace(hour=h, minute=m)
+        if slot > now:
+            return slot.isoformat()
+    h, m = map(int, AUTO_TIMES[0].split(":"))
+    return (now.replace(hour=h, minute=m) + timedelta(days=1)).isoformat()
+
+
+def last_synced_at(session: Session, user: models.User) -> str | None:
+    """마지막으로 가져오기를 끝낸 시각."""
+    finished = session.scalar(
+        select(models.Job.finished_at)
+        .where(models.Job.owner_id == user.id, models.Job.kind == KIND, models.Job.status == "done")
+        .order_by(models.Job.finished_at.desc())
+        .limit(1)
+    )
+    return finished.isoformat() if finished else None
+
+
+def _missing_tracking_owner_ids(session: Session) -> list[int]:
+    rows = session.scalars(
+        select(models.Order.owner_id)
+        .where(models.Order.status == "paid", models.Order.tracking_no == "")
+        .distinct()
+    ).all()
+    return sorted(set(rows))
+
+
+def auto_import(session: Session) -> list[int]:
+    """정해진 시각에 부른다. 결제됨인데 운송장 번호가 없는 주문이 있는 계정만 pdd_import를 줄 세운다.
+    프로필이 없는 계정은 건너뛰고, 이미 진행 중이면 새로 만들지 않는다. 줄 세운 계정 id를 돌려준다."""
+    queued = []
+    for owner_id in _missing_tracking_owner_ids(session):
+        user = session.get(models.User, owner_id)
+        if user is None or not user.active or not user.aside_profile:
+            continue
+        active = latest_job(session, user)
+        if active is not None and active.status in jobs.ACTIVE:
+            continue
+        jobs.enqueue(session, user, KIND, {"days": DEFAULT_DAYS, "known": known_orders(session, user), "auto": True})
+        queued.append(owner_id)
+    session.flush()
+    return queued
+
+
+schedule.register(AUTO_NAME, AUTO_TIMES, auto_import)
+
+
 def import_state(session: Session, user: models.User) -> dict:
     job = latest_job(session, user)
     agent = agent_state()
     return {
         "job": common.job_view(jobs.job_out(job), user) if job else None,
+        "last_synced_at": last_synced_at(session, user),
+        "next_auto_at": next_auto_at(),
+        "auto_times": AUTO_TIMES,
         "agent_online": agent["online"],
         "has_aside_profile": bool(user.aside_profile),
         "is_admin": bool(user.is_admin),
@@ -380,7 +441,26 @@ def handle_import_result(session: Session, job: models.Job, status: str, result:
         return
     created = result.get("created") if isinstance(result.get("created"), int) else 0
     tracking = result.get("tracking_new") if isinstance(result.get("tracking_new"), int) else 0
-    common.tell(session, job.owner_id, "가져오기가 끝났어요", f"새 주문 {created}건, 운송장 번호 {tracking}건", "/orders")
+    auto = bool(jobs.loads(job.payload).get("auto"))
+    if tracking:
+        common.tell(session, job.owner_id, f"운송장 {tracking}건이 들어왔어요", f"새 주문 {created}건도 함께 가져왔어요."
+                    if created else "구매 목록에서 볼 수 있어요.", "/orders")
+    elif not auto:  # 자동 가져오기에서 새것이 없으면 조용히 둔다
+        common.tell(session, job.owner_id, "가져오기가 끝났어요", f"새 주문 {created}건, 운송장 번호 0건", "/orders")
+    elif created:
+        common.tell(session, job.owner_id, "새 주문을 가져왔어요", f"새 주문 {created}건", "/orders")
+    if tracking and ready_to_bundle(session, job.owner_id):
+        common.tell(session, job.owner_id, "묶어서 보낼까요?", "결제한 주문에 운송장 번호가 다 들어왔어요.", "/bundles")
+
+
+def ready_to_bundle(session: Session, owner_id: int) -> bool:
+    """결제한 주문 중 아직 묶지 않은 것이 있고, 그 주문 모두에 운송장 번호가 있는가."""
+    rows = session.scalars(
+        select(models.Order).where(
+            models.Order.owner_id == owner_id, models.Order.status == "paid", models.Order.bundle_id.is_(None)
+        )
+    ).all()
+    return bool(rows) and all(o.tracking_no for o in rows)
 
 
 jobs.on_result(KIND, handle_import_result)

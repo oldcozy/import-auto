@@ -241,6 +241,10 @@ export type ImportSummary = {
 };
 
 export type ImportState = AgentNotice & {
+  /** 마지막으로 가져오기를 끝낸 시각(서버 시각 ISO), 다음 자동 가져오기 시각(하루 3번) */
+  last_synced_at: string | null;
+  next_auto_at: string;
+  auto_times: string[];
   job: (AgentJob & { result: ImportSummary }) | null;
   agent_online: boolean;
   has_aside_profile: boolean;
