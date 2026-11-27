@@ -119,3 +119,13 @@
   - 목록 주소에는 `type=ship`(배송대행)과 `state`(단계, 비우면 전체, 출고완료 307)가 붙는다.
 - 앱의 자동 올리기는 트래킹 번호마다 `?type=ship&state=&find=it_local_invoice&value=<번호>&sdate=<1년 전>&edate=<오늘>`을 바로 열어 이미 신청했는지 본다(`scripts/asap_jobs.py`의 `search_url`).
 - 아직 확인하지 못한 것: 결과가 없을 때 화면에 무엇이 나오는지. 그래서 번호도 '결과 없음' 표시도 안 보이면 멈춘다.
+
+## 배송 상태 읽기 (asap_status, 2026-11-27)
+- 할 일: `docs/tasks/delivery-tracking.md` asap 절. 서버 `backend/app/asap/status.py`, 연결기 `scripts/asap_jobs.py`의 `run_status`, 화면 `/shipments`(배송내역).
+- 하루 3번(09:00·13:00·18:00, `app/schedule.py`)과 배송내역의 [지금 확인하기]. 계정마다 작업 하나(applied~shipped 묶음 모두).
+- 묶음마다 신청서 번호가 있으면 `find=or_gr_code`, 없으면 첫 운송장 번호로 `find=it_local_invoice` 주소를 바로 연다. 읽기만 하고 아무 단추도 누르지 않는다.
+- 목록(`tbody#nt_order_list_member`) 글에서 읽는 것: 단계 글(가장 늦은 것), 입고 줄 수, 무게(`kg`), 배송비(`배송비 … KRW/원`), 한국 택배사 뒤 10~14자리 운송장, `GR…`, 목록 안 사진·`입고사진` 링크 주소(누르지 않음).
+- 서버는 값을 다시 거른다(사진은 http(s) 주소만, 한국 운송장은 숫자 10~14자리만, 글 길이 제한). 단계는 앞으로만 간다. received는 사람이 [받았어요]로만.
+- 단계 글 → 상태: 입고대기·미트레킹 → applied, 입고완료·무게측정 → arrived, 결제대기 → payment_wait, 결제확인·출고준비 → shipping_paid, 출고완료(또는 한국 운송장 생김) → shipped.
+- 첫 실제 확인 때 볼 것: 단계 글의 실제 낱말, 배송비·무게·한국 운송장이 목록 글에 나오는지, 입고 사진이 목록 안 주소로 잡히는지(팝업이면 지금은 못 가져오고 "에이셉에서 보기"로 안내).
+- 보관료 기한은 결제 요청 시각을 따로 남기지 않아 입고 시각 + 30일로 대략 센다.

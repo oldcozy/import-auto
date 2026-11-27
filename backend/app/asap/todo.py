@@ -7,7 +7,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import models
-from app.asap import service, upload
+from app.asap import service, status, upload
 from app.push_routes import register_todo
 
 EDITABLE = ("draft", "excel_made")
@@ -55,6 +55,9 @@ def asap_todo(session: Session, user: models.User) -> list[dict]:
                 "level": "action",
             }
         )
+
+    # 에이셉에 신청한 뒤(배송내역): 입고 사진 확인, 배송비 결제, 받았는지 확인
+    items.extend(status.shipment_todo(session, user))
 
     has_any = bool(bundles) or loose > 0
     if has_any and settings_missing(session.get(models.AsapSettings, user.id)):

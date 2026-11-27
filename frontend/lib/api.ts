@@ -361,7 +361,18 @@ export function hsCodeSearchUrl(keyword: string): string {
 
 // ---------------------------------------------------------------- 에이셉(asap 에이전트)
 
-export type BundleStatus = "draft" | "excel_made" | "applied" | "arrived" | "shipping_paid";
+export type BundleStatus =
+  | "draft"
+  | "excel_made"
+  | "applied"
+  | "arrived"
+  | "payment_wait"
+  | "shipping_paid"
+  | "shipped"
+  | "received";
+
+/** 배송신청(/bundles)에서 다루는 상태. 그 뒤는 배송내역(/shipments)에서 본다. */
+export const APPLY_STATUSES: BundleStatus[] = ["draft", "excel_made", "applied"];
 
 /** 신청 정보. 통관번호는 가린 값만 온다. */
 export type AsapSettings = {
@@ -494,8 +505,53 @@ export const BUNDLE_STATUS_LABEL: Record<BundleStatus, string> = {
   draft: "모으는 중",
   excel_made: "올릴 준비",
   applied: "에이셉 신청",
-  arrived: "입고",
+  arrived: "창고 도착",
+  payment_wait: "배송비 결제 대기",
   shipping_paid: "배송비 냄",
+  shipped: "한국으로 오는 중",
+  received: "받음",
+};
+
+/** 배송내역 한 묶음(에이셉에 신청한 뒤). 입고 사진·배송비·한국 운송장 */
+export type Shipment = {
+  id: number;
+  bundle_no: string;
+  purpose: Purpose;
+  status: BundleStatus;
+  asap_state: string;
+  asap_request_no: string;
+  order_count: number;
+  item_count: number;
+  arrived_count: number;
+  photos: string[];
+  weight_text: string;
+  shipping_fee_text: string;
+  /** 보관료가 붙기 전 기한(대략, YYYY-MM-DD). 배송비 결제 대기일 때만 */
+  storage_deadline: string | null;
+  kr_carrier: string;
+  kr_tracking: { number: string; url: string }[];
+  applied_at: string | null;
+  arrived_at: string | null;
+  shipped_at: string | null;
+  received_at: string | null;
+  asap_synced_at: string | null;
+};
+
+export type ShipmentList = {
+  active: Shipment[];
+  received: Shipment[];
+  status_job: { id: number; status: string; message: string; created_at: string | null; finished_at: string | null } | null;
+  check_times: string[];
+  agent_online: boolean;
+  has_aside_profile: boolean;
+};
+
+export const shipmentApi = {
+  list: () => request<ShipmentList>("/api/shipments"),
+  /** [지금 확인하기]: 에이셉 신청 내역을 읽는 작업(읽기만) */
+  refresh: () => request<ShipmentList>("/api/shipments/refresh", { method: "POST" }),
+  received: (id: number) => request<ShipmentList>(`/api/shipments/${id}/received`, { method: "POST" }),
+  undoReceived: (id: number) => request<ShipmentList>(`/api/shipments/${id}/received`, { method: "DELETE" }),
 };
 
 export const asapApi = {
