@@ -13,6 +13,8 @@ from app.asap.rules import (
     check_personal_customs_no,
     check_recipient,
     next_ship_method,
+    normalize_tracking_no,
+    tracking_problem,
 )
 from app.config import get_settings
 
@@ -55,7 +57,21 @@ def money(value: Decimal | None) -> str:
 
 
 def order_label(order: models.Order) -> str:
-    return order.pdd_order_no or f"#{order.id}"
+    """사람이 주문을 알아볼 이름: 핀둬둬 주문번호, 없으면 첫 물건 이름."""
+    if order.pdd_order_no.strip():
+        return order.pdd_order_no.strip()
+    first = order.items[0] if order.items else None
+    name = (first.name_en or first.title).strip() if first else ""
+    return name or f"#{order.id}"
+
+
+def order_tracking_problem(order: models.Order) -> str | None:
+    """트래킹 번호가 없거나 형식이 틀리면 'missing' / 'invalid'."""
+    if not normalize_tracking_no(order.tracking_no):
+        return "missing"
+    if tracking_problem(order.tracking_no):
+        return "invalid"
+    return None
 
 
 def order_goods_cny(order: models.Order) -> Decimal:
@@ -117,6 +133,7 @@ def to_rule_bundle(bundle: models.Bundle) -> tuple[Bundle, list[str]]:
                     option4=row.option4 or "",
                     local_shipping_cny=Decimal(order.local_shipping_cny or 0) if n == 0 else Decimal("0"),
                     memo=row.memo or "",
+                    order_label=order_label(order),
                 )
             )
     return Bundle(bundle_no=bundle.bundle_no, items=items, ship_method=bundle.ship_method), problems
@@ -183,7 +200,8 @@ def order_out(order: models.Order) -> dict:
         "status": order.status,
         "pdd_order_no": order.pdd_order_no,
         "carrier": order.carrier,
-        "tracking_no": order.tracking_no,
+        "tracking_no": normalize_tracking_no(order.tracking_no),
+        "tracking_problem": order_tracking_problem(order),
         "local_shipping_cny": money(order.local_shipping_cny),
         "total_cny": money(order_goods_cny(order)),
         "note": order.note,
@@ -202,6 +220,8 @@ def bundle_summary(bundle: models.Bundle) -> dict:
         "note": bundle.note,
         "order_count": len(bundle.orders),
         "item_count": sum(len(o.items) for o in bundle.orders),
+        # 트래킹 번호가 없거나 틀린 주문 수. 있으면 엑셀을 받을 수 없다.
+        "tracking_problem_count": sum(1 for o in bundle.orders if order_tracking_problem(o)),
         "total_cny": money(total),
         "approx_usd": f"{total * usd_per_cny():.0f}",
         "created_at": bundle.created_at.isoformat() if bundle.created_at else None,

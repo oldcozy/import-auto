@@ -207,6 +207,8 @@ export type BundleOrder = {
   pdd_order_no: string;
   carrier: string;
   tracking_no: string;
+  /** 트래킹 번호가 없으면 "missing", 형식이 틀리면 "invalid". 있으면 엑셀을 받을 수 없다. */
+  tracking_problem: "missing" | "invalid" | null;
   local_shipping_cny: string;
   total_cny: string;
   note: string;
@@ -222,6 +224,7 @@ export type BundleSummary = {
   note: string;
   order_count: number;
   item_count: number;
+  tracking_problem_count: number;
   total_cny: string;
   approx_usd: string;
   created_at: string | null;

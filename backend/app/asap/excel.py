@@ -23,6 +23,7 @@ from app.asap.rules import (
     check_bundles,
     check_personal_customs_no,
     check_recipient,
+    normalize_tracking_no,
 )
 
 TEMPLATE_PATH = Path(__file__).resolve().parent / "template" / "set_ship_order_new3.xls"
@@ -71,7 +72,7 @@ def build_personal_ship_order(
     - customs_no: 개인통관고유부호(계정 설정에서 받는다. 코드·로그에 남기지 않는다).
     - usd_per_cny: 150달러 면세 한도 알림에 쓰는 환율.
     - previous_ship_method: 바로 전 묶음의 운송방법. 첫 묶음은 이와 다른 항구가 된다.
-    문제가 있으면 ExcelError를 낸다. 알림(150달러, 같은 물건 여러 개, 운송장 없음)은 warnings로 준다.
+    문제가 있으면 ExcelError를 낸다. 트래킹 번호가 없거나 틀려도 막는다. 알림(150달러, 같은 물건 여러 개)은 warnings로 준다.
     """
     problems = []
     customs_problem = check_personal_customs_no(customs_no)
@@ -102,7 +103,7 @@ def build_personal_ship_order(
                 "R": _money(item.unit_price_cny),
                 "S": item.qty,
                 "T": item.url,
-                "U": item.tracking_no,
+                "U": normalize_tracking_no(item.tracking_no),
                 "V": item.order_no,
                 "W": item.image_url,
                 "X": item.color,
