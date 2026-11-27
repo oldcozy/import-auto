@@ -210,11 +210,11 @@ def test_tracking_diff_alert(ready):
     assert summary["tracking_diff"] == ["261127-000000000000001"] and summary["tracking_new"] == 0
     got = ready.get(f"/api/orders/{order_id}").json()
     assert got["tracking_no"] == "YT0000000001"
-    assert "트래킹 번호가 달라요: 핀둬둬 SF5140972469632" in got["note"]
+    assert "운송장 번호가 달라요: 핀둬둬 SF5140972469632" in got["note"]
     # 다시 가져와도 알림 글은 한 번만
     ready.post(f"/api/agent/jobs/{job['id']}/result", json={"status": "done", "result": {}}, headers=AGENT)
     send_orders(ready, start_and_claim(ready), [pdd_order()])
-    assert ready.get(f"/api/orders/{order_id}").json()["note"].count("트래킹 번호가 달라요") == 1
+    assert ready.get(f"/api/orders/{order_id}").json()["note"].count("운송장 번호가 달라요") == 1
 
 
 def test_pick_order_gets_tracking(ready):

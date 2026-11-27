@@ -29,6 +29,7 @@ from app.asap.rules import DUTY_FREE_USD
 from app.auth import current_user
 from app.config import get_settings as app_settings
 from app.db import get_session
+from app.pdd import common
 from app.pdd import pick as pick_mod
 from app.pdd.pick import CENT, MAX_QTY, PAY_KIND, get_settings
 
@@ -316,7 +317,39 @@ def _decimal(value: object) -> Decimal | None:
     return d if d > 0 else None
 
 
+def _pay_title(order: models.Order) -> str:
+    """알림에 쓸 짧은 상품 이름(개인정보 없음)."""
+    title = (order.items[0].title if order.items else "") or "주문"
+    return title[:30]
+
+
 def handle_pay_result(session: Session, job: models.Job, status: str, result: dict) -> None:
+    _apply_pay_result(session, job, status, result)
+    order_id = jobs.loads(job.payload).get("order_id")
+    order = session.get(models.Order, order_id) if isinstance(order_id, int) else None
+    if order is None or order.owner_id != job.owner_id:
+        return
+    name = _pay_title(order)
+    stage = result.get("stage")
+    if order.status == "paid" and status == "done" and stage == "paid":
+        common.tell(session, job.owner_id, "결제됐어요", f"{name} · ¥{_money(order.paid_total_cny)}", "/pick")
+    elif status == "done" and stage == "ready":
+        common.tell(
+            session, job.owner_id, "결제 화면이 맞아요",
+            f"{name}: 핀둬둬에서 직접 결제하거나 두면 취소돼요.", "/pick",
+        )
+    elif result.get("need_admin"):
+        common.tell(session, job.owner_id, "결제를 멈췄어요", common.NEED_ADMIN, "/pick")
+    elif order.status == "needs_check":
+        common.tell(
+            session, job.owner_id, "결제 확인이 필요해요",
+            f"{name}: 결제됐는지 몰라요. 관리자(아들)에게 알렸어요.", "/pick",
+        )
+    elif order.status == "failed":
+        common.tell(session, job.owner_id, "결제를 멈췄어요", f"{name}: {(job.message or '')[:100]}", "/pick")
+
+
+def _apply_pay_result(session: Session, job: models.Job, status: str, result: dict) -> None:
     order_id = jobs.loads(job.payload).get("order_id")
     order = session.get(models.Order, order_id) if isinstance(order_id, int) else None
     if order is None or order.owner_id != job.owner_id or order.status == "paid":

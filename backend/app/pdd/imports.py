@@ -28,7 +28,8 @@ from app.agent import jobs
 from app.agent.routes import agent_state, require_agent
 from app.auth import current_user
 from app.db import get_session
-from app.pdd.pick import goods_url
+from app.pdd import common
+from app.pdd.pick import goods_url, stopped
 
 router = APIRouter()
 
@@ -42,7 +43,7 @@ TRACKING_RE = re.compile(r"^[A-Za-z0-9-]{8,40}$")
 NAME_EN_RE = re.compile(r"^[ -~]{1,200}$")  # 영문·숫자·기호(ASCII 글자)만
 # 배송이 끝났다고 보는 상태 글. 이 주문은 Track order를 다시 읽지 않는다.
 DELIVERED_RE = re.compile(r"签收|已收货|delivered", re.IGNORECASE)
-TRACKING_DIFF = "트래킹 번호가 달라요"
+TRACKING_DIFF = "운송장 번호가 달라요"
 AI_FIELDS = ("name_en", "hs_no")
 
 
@@ -62,10 +63,9 @@ def dump_list(values) -> str:
 
 
 def import_block(user: models.User) -> str:
+    """[핀둬둬에서 가져오기]를 막는 이유(어머니 말). PC가 꺼져 있어도 막지 않는다(켜지면 돈다)."""
     if not user.aside_profile:
-        return "이 계정의 Aside 브라우저 프로필이 정해지지 않았어요. 관리자에게 알려 주세요."
-    if not agent_state()["online"]:
-        return "PC 연결기가 꺼져 있어요. 연결기를 켠 뒤 다시 해 주세요."
+        return common.PROFILE_MISSING
     return ""
 
 
@@ -82,10 +82,12 @@ def import_state(session: Session, user: models.User) -> dict:
     job = latest_job(session, user)
     agent = agent_state()
     return {
-        "job": jobs.job_out(job) if job else None,
+        "job": common.job_view(jobs.job_out(job), user) if job else None,
         "agent_online": agent["online"],
         "has_aside_profile": bool(user.aside_profile),
+        "is_admin": bool(user.is_admin),
         "block": import_block(user),
+        **common.agent_notice(user),
     }
 
 
@@ -115,9 +117,10 @@ def start_import(user: models.User = Depends(current_user), session: Session = D
     jobs.mark_stale(session)
     active = latest_job(session, user)
     if active is None or active.status not in jobs.ACTIVE:
-        block = import_block(user)
-        if block:
-            raise HTTPException(400, block)
+        if not user.aside_profile:
+            common.notify_admins_once(session, "자동 도우미 프로필이 없어요", f"{user.display_name or user.username} 계정")
+            session.commit()
+            raise HTTPException(400, common.PROFILE_MISSING_SENT)
         jobs.enqueue(session, user, KIND, {"days": DEFAULT_DAYS, "known": known_orders(session, user)})
     session.commit()
     return import_state(session, user)
@@ -368,6 +371,19 @@ def merge_orders(session: Session, owner_id: int, raw_orders: object, skipped_in
     summary["skipped"] = skipped
     session.flush()
     return summary
+
+
+def handle_import_result(session: Session, job: models.Job, status: str, result: dict) -> None:
+    """가져오기 끝·멈춤 알림. 합치기는 receive_import에서 이미 했다."""
+    if status != "done":
+        stopped(session, job, status, result, "가져오기", "/orders")
+        return
+    created = result.get("created") if isinstance(result.get("created"), int) else 0
+    tracking = result.get("tracking_new") if isinstance(result.get("tracking_new"), int) else 0
+    common.tell(session, job.owner_id, "가져오기가 끝났어요", f"새 주문 {created}건, 운송장 번호 {tracking}건", "/orders")
+
+
+jobs.on_result(KIND, handle_import_result)
 
 
 class ImportIn(BaseModel):

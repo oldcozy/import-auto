@@ -28,11 +28,14 @@ from app.agent import jobs
 from app.agent.routes import agent_state
 from app.auth import current_user
 from app.db import get_session
+from app.pdd import common
 
 router = APIRouter()  # routes.py의 /api 라우터 안에 들어간다
 
 PICK_KIND = "pdd_pick"
+CART_KIND = "pdd_cart_import"  # 장바구니 불러오기(읽기만). 결과는 고르기처럼 후보가 된다
 PAY_KIND = "pdd_pay"
+CART_PROMPT = "장바구니에서 불러옴"
 PDD_HOSTS = ("mobile.yangkeduo.com", "yangkeduo.com")
 MAX_CANDIDATES = 30
 MAX_OPTIONS = 60
@@ -216,18 +219,113 @@ def clean_candidates(raw: object, limit: int) -> tuple[list[dict], int]:
     return kept, dropped
 
 
+def stopped(session: Session, job: models.Job, status: str, result: dict, what: str, url: str) -> None:
+    """작업이 멈췄을 때 주인에게 알린다. 로그인·보안 확인이면 관리자에게 알렸다고 말한다(관리자 알림은 공용 jobs가 보냄)."""
+    if result.get("need_admin"):
+        common.tell(session, job.owner_id, f"{what}가 멈췄어요", common.NEED_ADMIN, url)
+    elif status == "needs_check":
+        common.tell(session, job.owner_id, f"{what} 확인이 필요해요", "관리자(아들)에게 알렸어요.", url)
+    else:
+        common.tell(session, job.owner_id, f"{what}가 멈췄어요", job.message or "다시 해 주세요.", url)
+
+
 def handle_pick_result(session: Session, job: models.Job, status: str, result: dict) -> None:
     pick = session.scalar(select(models.PickRequest).where(models.PickRequest.job_id == job.id))
-    if pick is None or pick.owner_id != job.owner_id or status != "done":
+    if pick is None or pick.owner_id != job.owner_id:
+        return
+    if status != "done":
+        stopped(session, job, status, result, "고르기", "/pick")
         return
     kept, dropped = clean_candidates(result.get("candidates"), min(pick.max_count, MAX_CANDIDATES))
     for values in kept:
         session.add(models.Candidate(pick_id=pick.id, owner_id=pick.owner_id, **values))
     # 화면에 보일 요약. 받은 후보 원본은 남기지 않는다(이미 표에 들어갔다).
     job.result = json.dumps({"stage": "picked", "kept": len(kept), "dropped": dropped}, ensure_ascii=False)
+    if kept:
+        common.tell(session, job.owner_id, "고르기가 끝났어요", f"후보 {len(kept)}개를 골랐어요. 뺄 것을 빼고 결제해요.", "/pick")
+    else:
+        common.tell(session, job.owner_id, "고르기가 끝났어요", "조건에 맞는 물건을 찾지 못했어요.", "/pick")
 
 
 jobs.on_result(PICK_KIND, handle_pick_result)
+
+
+# ---------------------------------------------------------------- 장바구니 불러오기(pdd_cart_import)
+
+
+def clean_cart(raw: object) -> tuple[list[dict], int]:
+    """장바구니 줄 검사. 옵션·수량은 장바구니 값으로 미리 채운다. 같은 goods_id+옵션은 하나만. (받은 줄, 버린 수)."""
+    if not isinstance(raw, list):
+        return [], 0
+    kept: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    dropped = 0
+    for item in raw[: MAX_CANDIDATES * 3]:
+        link = goods_url(item.get("url")) if isinstance(item, dict) else None
+        if link is None:
+            dropped += 1
+            continue
+        url, goods_id = link
+        option = _text(item.get("option"), 100)
+        qty = item.get("qty", 1)
+        if isinstance(qty, bool) or not isinstance(qty, int) or not 1 <= qty <= MAX_QTY:
+            qty = 1
+        key = (goods_id, option)
+        if key in seen or len(kept) >= MAX_CANDIDATES:
+            dropped += 1
+            continue
+        seen.add(key)
+        kept.append(
+            {
+                "url": url,
+                "goods_id": goods_id,
+                "title": _text(item.get("title"), 300),
+                "image_url": _image(item.get("image_url")),
+                "price_cny": _price(item.get("price_cny")),
+                "options_json": json.dumps([option] if option else [], ensure_ascii=False),
+                "shop_text": _text(item.get("shop_text"), 300),
+                "reason": "장바구니에 담아 둔 물건",
+                "chosen_option": option,
+                "chosen_qty": qty,
+            }
+        )
+    return kept, dropped
+
+
+def handle_cart_result(session: Session, job: models.Job, status: str, result: dict) -> None:
+    pick = session.scalar(select(models.PickRequest).where(models.PickRequest.job_id == job.id))
+    if pick is None or pick.owner_id != job.owner_id:
+        return
+    if status != "done":
+        stopped(session, job, status, result, "장바구니 불러오기", "/pick")
+        return
+    kept, dropped = clean_cart(result.get("items"))
+    # '진행 중 목록' = 아직 결제하지 않고 빼지도 않은 후보(new). 앞 고르기의 것도 이 목록으로 옮겨 화면에서 사라지지 않게 한다.
+    waiting = session.scalars(
+        select(models.Candidate).where(
+            models.Candidate.owner_id == pick.owner_id,
+            models.Candidate.status == "new",
+            models.Candidate.pick_id != pick.id,
+        )
+    ).all()
+    for c in waiting:
+        c.pick_id = pick.id
+    have = {(c.goods_id, c.chosen_option) for c in waiting}
+    added = skipped = 0
+    for values in kept:
+        if (values["goods_id"], values["chosen_option"]) in have:
+            skipped += 1
+            continue
+        session.add(models.Candidate(pick_id=pick.id, owner_id=pick.owner_id, **values))
+        added += 1
+    job.result = json.dumps(
+        {"stage": "cart_imported", "added": added, "already": skipped, "dropped": dropped}, ensure_ascii=False
+    )
+    body = f"{added}개를 목록에 넣었어요." + (f" 이미 있던 {skipped}개는 넣지 않았어요." if skipped else "")
+    common.tell(session, job.owner_id, "장바구니를 불러왔어요", body, "/pick")
+
+
+jobs.on_result(CART_KIND, handle_cart_result)
 
 
 # ---------------------------------------------------------------- 고르기 API
@@ -268,22 +366,37 @@ def candidate_out(c: models.Candidate) -> dict:
 
 
 def active_pick_job(session: Session, user: models.User) -> models.Job | None:
+    """진행 중인 고르기 또는 장바구니 불러오기(둘 다 후보 목록을 만든다)."""
     return session.scalar(
         select(models.Job)
-        .where(models.Job.owner_id == user.id, models.Job.kind == PICK_KIND, models.Job.status.in_(jobs.ACTIVE))
+        .where(
+            models.Job.owner_id == user.id,
+            models.Job.kind.in_((PICK_KIND, CART_KIND)),
+            models.Job.status.in_(jobs.ACTIVE),
+        )
         .limit(1)
     )
 
 
 def pick_block(session: Session, user: models.User) -> str:
-    """[Aside에게 고르게 하기]를 막는 이유. 없으면 빈 글자."""
+    """[고르기]·[장바구니 불러오기]를 막는 이유(어머니 말). 없으면 빈 글자.
+
+    PC(연결기)가 꺼져 있어도 막지 않는다. 작업은 줄에 남아 있다가 켜지면 돌고, 오래 꺼져 있으면 공용 쪽이 관리자에게 알린다.
+    """
     if not user.aside_profile:
-        return "이 계정의 Aside 브라우저 프로필이 정해지지 않았어요. 관리자에게 알려 주세요."
-    if not agent_state()["online"]:
-        return "PC 연결기가 꺼져 있어요. 연결기를 켠 뒤 다시 해 주세요."
+        return common.PROFILE_MISSING
     if active_pick_job(session, user):
         return "고르기가 이미 진행 중이에요."
     return ""
+
+
+def check_can_start(session: Session, user: models.User) -> None:
+    if active_pick_job(session, user):
+        raise HTTPException(409, "고르기가 이미 진행 중이에요.")
+    if not user.aside_profile:
+        common.notify_admins_once(session, "자동 도우미 프로필이 없어요", f"{user.display_name or user.username} 계정")
+        session.commit()
+        raise HTTPException(400, common.PROFILE_MISSING_SENT)
 
 
 def _own_pick(session: Session, user: models.User, pick_id: int) -> models.PickRequest:
@@ -325,9 +438,13 @@ def state(session: Session, user: models.User, pick: models.PickRequest | None) 
         "pick": pick_out(session, pick) if pick else None,
         "agent_online": agent["online"],
         "has_aside_profile": bool(user.aside_profile),
+        "is_admin": bool(user.is_admin),
         "pick_block": pick_block(session, user),
         "settings": settings_out(settings),
+        **common.agent_notice(user),
     }
+    if out["pick"]:
+        out["pick"]["job"] = common.job_view(out["pick"]["job"], user)
     for extra in state_extras:
         out.update(extra(session, user))
     return out
@@ -336,11 +453,7 @@ def state(session: Session, user: models.User, pick: models.PickRequest | None) 
 @router.post("/picks", status_code=201)
 def create_pick(body: PickIn, user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
     jobs.mark_stale(session)
-    if active_pick_job(session, user):
-        raise HTTPException(409, "고르기가 이미 진행 중이에요.")
-    block = pick_block(session, user)
-    if block:
-        raise HTTPException(400, block)
+    check_can_start(session, user)
     prompt = body.prompt.strip()
     if not prompt:
         raise HTTPException(400, "요청사항을 적어 주세요.")
@@ -355,6 +468,20 @@ def create_pick(body: PickIn, user: models.User = Depends(current_user), session
         PICK_KIND,
         {"pick_id": pick.id, "criteria": effective_criteria(settings), "prompt": prompt, "max_count": body.max_count},
     )
+    pick.job_id = job.id
+    session.commit()
+    return state(session, user, _own_pick(session, user, pick.id))
+
+
+@router.post("/picks/cart", status_code=201)
+def import_cart(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    """[장바구니 불러오기]: 자동 도우미가 핀둬둬 장바구니를 읽기만 해서 후보로 넣는다. 장바구니는 지우거나 바꾸지 않는다."""
+    jobs.mark_stale(session)
+    check_can_start(session, user)
+    pick = models.PickRequest(owner_id=user.id, prompt=CART_PROMPT, max_count=MAX_CANDIDATES, purpose="personal")
+    session.add(pick)
+    session.flush()
+    job = jobs.enqueue(session, user, CART_KIND, {"pick_id": pick.id})
     pick.job_id = job.id
     session.commit()
     return state(session, user, _own_pick(session, user, pick.id))

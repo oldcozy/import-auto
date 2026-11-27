@@ -1,0 +1,62 @@
+"""pdd 쪽 공용 도우미: 알림 보내기, 화면에 보일 막는 이유(어머니 말)와 관리자용 기술 설명.
+
+화면 말(docs/tasks/launch.md C-13~15): 연결기 → 'PC', Aside → '자동 도우미', 트래킹 번호 → '운송장 번호',
+영문상품명·품목번호 → '세관용 정보'. 어머니가 할 수 없는 일(프로필, 토큰, 연결기 켜기)은 어머니 화면에 설명하지 않고
+관리자(is_admin)에게만 admin_detail로 보인다.
+"""
+
+from sqlalchemy.orm import Session
+
+from app import models, notify
+from app.agent.routes import agent_state
+
+PROFILE_MISSING = "자동 도우미 준비가 아직 안 됐어요. 관리자(아들)가 준비해야 해요."
+PROFILE_MISSING_SENT = "자동 도우미 준비가 아직 안 됐어요. 관리자(아들)에게 알렸어요."
+PROFILE_DETAIL = "이 계정의 users.aside_profile이 비어 있어요. 관리자 화면이나 python -m app.users로 정해 주세요."
+OFFLINE = "PC가 꺼져 있어요. 관리자(아들)에게 알렸어요. PC가 켜지면 바로 시작해요."
+OFFLINE_DETAIL = "연결기(scripts/agent.py serve)가 1분 넘게 서버에 연락하지 않았어요. 작업은 줄에 남아 있다가 켜지면 돌아요."
+NEED_ADMIN = "핀둬둬 로그인이나 보안 확인이 필요해서 멈췄어요. 관리자(아들)에게 알렸어요."
+WAIT_HINT = "화면을 닫아도 돼요. 끝나면 알림이 와요."
+
+
+def tell(session: Session, owner_id: int, title: str, body: str = "", url: str = "/") -> None:
+    """작업 주인에게 알림을 보낸다. 개인정보(주소·전화·통관번호)는 넣지 않는다. 실패해도 흐름을 막지 않는다."""
+    try:
+        notify.notify(session, owner_id, title, body[:150], url)
+    except Exception:  # 알림은 덤이다
+        pass
+
+
+def notify_admins_once(session: Session, title: str, body: str) -> None:
+    try:
+        notify.notify_admins(session, title, body[:150], "/")
+    except Exception:
+        pass
+
+
+def agent_notice(user: models.User) -> dict:
+    """PC(연결기)·자동 도우미(프로필) 상태를 어머니 말로. 관리자에게는 기술 설명을 더한다."""
+    online = agent_state()["online"]
+    notice = ""
+    detail = ""
+    if not user.aside_profile:
+        notice, detail = PROFILE_MISSING, PROFILE_DETAIL
+    elif not online:
+        notice, detail = OFFLINE, OFFLINE_DETAIL
+    out = {"agent_notice": notice}
+    if user.is_admin:
+        out["admin_detail"] = detail
+    return out
+
+
+def job_view(job_out: dict | None, user: models.User) -> dict | None:
+    """작업 상태를 화면용으로: 로그인·보안 확인 멈춤이면 어머니 말로 바꾸고, 원래 글은 관리자에게만."""
+    if job_out is None:
+        return None
+    result = job_out.get("result") or {}
+    if job_out.get("status") in ("failed", "needs_check") and result.get("need_admin"):
+        view = {**job_out, "message": NEED_ADMIN}
+        if user.is_admin:
+            view["admin_detail"] = job_out.get("message", "")
+        return view
+    return job_out
