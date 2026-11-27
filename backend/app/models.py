@@ -174,10 +174,6 @@ class PddSettings(Base):
     pick_prompt: Mapped[str] = mapped_column(Text, default="")  # 최근 요청사항(다음에 다시 쓰기)
     # Aside가 Pay Now까지 누를지. 꺼져 있으면 결제 화면 대조까지만 하고 멈춘다.
     auto_pay: Mapped[bool] = mapped_column(default=False, server_default="0")
-    # 결제 한도(위안). 넘으면 결제하지 않는다.
-    limit_per_order_cny: Mapped[Decimal] = mapped_column(Money, default=Decimal("300"), server_default="300")
-    limit_per_day_cny: Mapped[Decimal] = mapped_column(Money, default=Decimal("1000"), server_default="1000")
-    limit_per_month_cny: Mapped[Decimal] = mapped_column(Money, default=Decimal("5000"), server_default="5000")
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
 
