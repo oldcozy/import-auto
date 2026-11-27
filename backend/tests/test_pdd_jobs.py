@@ -71,6 +71,8 @@ class FakeApi:
         if path == "/api/agent/jobs/claim":
             return {"job": self.jobs.pop(0) if self.jobs else None}
         self.sent.append((path, body))
+        if path.startswith("/api/agent/pdd/images/"):
+            return {"saved": len((body or {}).get("images", {})), "skipped": 0}
         if path.startswith("/api/agent/pdd/import/"):
             if isinstance(self.import_reply, Exception):
                 raise self.import_reply
@@ -500,3 +502,47 @@ def test_pick_prompt_asks_for_up_to_10_images_on_same_visit(aside):
     prompt = aside.calls()[0]["argv"][-1]
     assert "최대 10장" in prompt and "다시 열지 마세요" in prompt and '"images"' in prompt
     assert "자르지 말고" in prompt
+
+
+# ---------------------------------------------------------------- pdd_images(상품 페이지 큰 사진)
+
+
+def images_job(items=None):
+    items = items if items is not None else [
+        {"candidate_id": 1, "url": "https://mobile.yangkeduo.com/goods.html?goods_id=1"},
+        {"candidate_id": 2, "url": "https://mobile.yangkeduo.com/goods.html?goods_id=2"},
+        {"candidate_id": 3, "url": "https://evil.example.com/goods.html?goods_id=3"},
+    ]
+    return {"id": 51, "kind": "pdd_images", "bundle_id": None, "payload": {"pick_id": 9, "items": items},
+            "aside_profile": "p-mom"}
+
+
+def test_images_partial_failure_still_sends_rest(aside):
+    results = {"1": ["https://img.pddpic.com/a.jpg", "https://img.pddpic.com/b.jpg"]}
+    aside.scenario(images=[{"stage": "images", "results": results, "failed": [2]}])
+    api = FakeApi(images_job())
+    out = run(api, aside.bin)
+    assert out["status"] == "done" and out["result"]["read"] == 1 and out["result"]["failed"] == 1
+    assert "1개는 못 읽었어요" in out["message"]
+    path, body = [(p, b) for p, b in api.sent if "/images/" in p][0]
+    assert path == "/api/agent/pdd/images/51" and body == {"images": results}
+    code = aside.calls()[0]["code"]
+    assert "evil.example.com" not in code  # 핀둬둬 상품 링크만 연다
+    assert ".click(" not in code and "openTab(" in code and "page.evaluate(" in code
+
+
+def test_images_security_stops_sends_partial_and_needs_admin(aside):
+    results = {"1": ["https://img.pddpic.com/a.jpg"]}
+    aside.scenario(images=[{"stage": "security", "results": results, "failed": []}])
+    api = FakeApi(images_job())
+    out = run(api, aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == "security" and out["result"]["need_admin"] is True
+    assert any("/images/" in p for p, _ in api.sent)
+
+
+def test_images_repl_error_and_bad_payload(aside):
+    aside.scenario(images=[{"repl_error": "boom"}])
+    out = run(FakeApi(images_job()), aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == "images_error"
+    out = run(FakeApi(images_job(items=[])), aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == "bad_payload"
