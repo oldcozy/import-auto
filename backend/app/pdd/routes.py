@@ -221,3 +221,9 @@ def delete_order(order_id: int, user: models.User = Depends(current_user), sessi
     session.delete(order)
     session.commit()
     return Response(status_code=204)
+
+
+# 고르기·설정(pick.py)과 승인·결제(checkout.py)도 이 라우터로 함께 낸다.
+from app.pdd import pick as _pick  # noqa: E402
+
+router.include_router(_pick.router)
