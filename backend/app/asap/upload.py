@@ -18,7 +18,7 @@ from app.asap import service
 KIND = "asap_upload"
 
 # 연결기 결과 result["stage"]
-STAGE_READY = "ready"  # 신청 직전에서 멈춤(사람이 Aside 브라우저에서 [신청하기])
+STAGE_READY = "ready"  # 시험 올리기 성공([신청하기]는 안 누름). 사람이 앱에서 [에이셉에 신청하기]로 승인한다
 STAGE_SUBMITTED = "submitted"  # [신청하기]까지 눌렀고 신청 내역에서 확인함
 STAGE_ALREADY = "already_applied"  # 신청 내역에 이 묶음 트래킹 번호가 이미 있음
 
@@ -81,8 +81,8 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
             bundle.asap_request_no = request_no
         if bundle.status in ("draft", "excel_made"):
             bundle.status = "applied"
-    # 신청 직전에서 멈춤(ready), 이미 신청됨, 실패, 확인 필요는 묶음 상태를 바꾸지 않는다.
-    # 사람이 Aside 브라우저나 에이셉 신청 내역을 보고 [에이셉에 올렸어요]를 누른다.
+    # 시험 올리기(ready), 이미 신청됨, 실패, 확인 필요는 묶음 상태를 바꾸지 않는다.
+    # ready면 앱에서 [에이셉에 신청하기]로, 나머지는 신청 내역을 보고 [에이셉에 올렸어요]로 사람이 이어 간다.
 
 
 jobs.on_result(KIND, handle_result)

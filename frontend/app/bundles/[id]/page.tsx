@@ -41,9 +41,9 @@ const UPLOAD_VIEW: Record<UploadJob["view"], { label: string; tone: string; help
   waiting: { label: "기다리는 중", tone: "", help: "PC 연결기가 가져가기를 기다려요." },
   running: { label: "올리는 중", tone: "warn", help: "Aside가 에이셉 화면에서 일하고 있어요." },
   ready: {
-    label: "신청 직전에서 멈춤",
-    tone: "warn",
-    help: "Aside 브라우저에서 화면을 확인하고 [신청하기]를 눌러 주세요. 누른 뒤 [에이셉에 올렸어요]를 눌러요.",
+    label: "시험 올리기 잘 됨",
+    tone: "ok",
+    help: "끝까지 채워 보고 확인만 했어요. 에이셉에는 아직 신청하지 않았어요.",
   },
   submitted: { label: "신청됨", tone: "ok", help: "" },
   already_applied: {
@@ -196,10 +196,25 @@ export default function BundleDetailPage() {
     run(async () => {
       const what = bundle.auto_submit
         ? "Aside가 에이셉 엑셀등록 화면에 이 묶음 엑셀을 넣고 [신청하기]까지 눌러요."
-        : "Aside가 에이셉 엑셀등록 화면에 이 묶음 엑셀을 넣고 [신청하기] 직전에서 멈춰요.";
+        : "시험 올리기예요. Aside가 에이셉 엑셀등록 화면을 끝까지 채워 보고 확인만 해요(신청은 안 해요).";
       if (!window.confirm(`${what} 예치금 자동결제[배송비]는 끄고 올려요. 시작할까요?`)) return;
       return asapApi.upload(id);
     }, "올리기를 시작하지 못했어요.");
+
+  const submitUpload = () =>
+    run(async () => {
+      if (
+        !window.confirm(
+          "시험 올리기와 같은 엑셀로 에이셉에 신청할까요? Aside가 모든 확인을 다시 하고 [신청하기]를 눌러요. 예치금 자동결제[배송비]는 끄고 올려요.",
+        )
+      )
+        return;
+      return asapApi.submitUpload(id);
+    }, "신청을 시작하지 못했어요.");
+
+  const submitBlock =
+    bundle.submit_block ||
+    (!bundle.agent_online ? "PC의 연결기(Aside)가 꺼져 있어요. 연결기를 켠 뒤 눌러 주세요." : "");
 
   const cancelUpload = (jobId: number) =>
     run(async () => {
@@ -386,18 +401,36 @@ export default function BundleDetailPage() {
             </button>
           </div>
         )}
+        {editable && bundle.upload?.view === "ready" && bundle.submit_block !== null && (
+          <div className="notice warn" role="note">
+            <p>
+              <strong>시험 올리기가 잘 됐어요. 이대로 신청할까요?</strong>
+            </p>
+            <p>누르면 Aside가 같은 엑셀로 모든 확인을 다시 하고 에이셉 [신청하기]를 눌러요.</p>
+            {submitBlock && <p>{submitBlock}</p>}
+            <div className="actions">
+              <button type="button" className="btn grow" disabled={busy || !!submitBlock} onClick={submitUpload}>
+                에이셉에 신청하기
+              </button>
+            </div>
+          </div>
+        )}
         {editable && bundle.upload?.view !== "waiting" && bundle.upload?.view !== "running" && (
           <>
             <p className="muted">
               {bundle.auto_submit
                 ? "Aside가 엑셀을 넣고 [신청하기]까지 눌러요."
-                : "Aside가 엑셀을 넣고 [신청하기] 직전에서 멈춰요. 사람이 Aside 브라우저에서 확인하고 눌러요."}{" "}
+                : "먼저 시험 올리기를 해요. Aside가 끝까지 채워 보고 확인만 하고, 신청은 앱에서 한 번 더 승인한 뒤에 해요."}{" "}
               예치금 자동결제[배송비]는 끄고 올려요.
             </p>
             {uploadBlock && <p className="notice error">{uploadBlock}</p>}
             <div className="actions">
-              <button type="button" className="btn grow" disabled={busy || !!uploadBlock} onClick={startUpload}>
-                에이셉에 올리기
+              <button type="button" className="btn ghost grow" disabled={busy || !!uploadBlock} onClick={startUpload}>
+                {bundle.auto_submit
+                  ? "에이셉에 올리기(신청까지)"
+                  : bundle.upload?.view === "ready"
+                    ? "시험 올리기 다시 하기"
+                    : "시험 올리기(신청 안 함)"}
               </button>
             </div>
           </>

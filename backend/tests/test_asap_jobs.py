@@ -1,14 +1,18 @@
 """연결기 작업 scripts/asap_jobs.py 테스트. 실제 Aside·에이셉 대신 가짜 aside 실행 파일을 쓴다.
 
-가짜 aside는 stdin으로 받은 코드의 '// step: history|fill|submit' 표시를 보고, 시나리오 파일의 응답을 차례로 돌려준다.
+가짜 aside는 stdin으로 받은 코드의 '// step: history|form' 표시를 보고, 시나리오 파일의 응답을 차례로 돌려준다.
+출력은 실제 aside repl --json처럼 {"run": {"content": [{"type": "text", "text": ...}], "error": ...}}로 감싼다.
 """
 
+import base64
 import hashlib
 import importlib.util
 import io
 import json
+import re
 import sys
 import urllib.error
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -27,6 +31,7 @@ agent = _load("agent")
 asap_jobs = _load("asap_jobs")
 
 FILE_BYTES = b"approved-xls-bytes"
+FILE_NAME = "asap_261127-1.xls"
 TRACKING = ["SF0000000000001", "JT0000000000002"]
 
 FAKE_ASIDE = r"""
@@ -42,18 +47,18 @@ n = int(open(count_path).read()) if os.path.exists(count_path) else 0
 open(count_path, "w").write(str(n + 1))
 replies = scenario.get(step, [])
 reply = replies[min(n, len(replies) - 1)] if replies else {}
-if reply.get("exit"):
-    sys.exit(reply["exit"])
-print("some log line")
-print(json.dumps(reply))
+if "repl_error" in reply:
+    print(json.dumps({"run": {"content": [], "error": reply["repl_error"], "elapsedMs": 5}}))
+    sys.exit(1)
+text = "✔︎ Opened a new tab and set it active: tabs[0], page → https://asap-china.com\n" + json.dumps(reply)
+print(json.dumps({"run": {"content": [{"type": "text", "text": text}], "error": None, "elapsedMs": 677}}))
 """
 
-FILLED_OK = {
-    "stage": "filled",
-    "state": {"agree": True, "weihai": True, "japan": False, "korea": True, "deposit": False, "file_name": "asap_261127-1.xls"},
-}
-NOT_FOUND = {"stage": "searched", "found": [], "request_nos": []}
-ALL_FOUND = {"stage": "searched", "found": TRACKING, "request_nos": ["GR0000000001"]}
+STATE_OK = {"agree": True, "weihai": True, "japan": False, "korea": True, "deposit": False, "file_name": FILE_NAME}
+FILLED_OK = {"stage": "filled", "state": STATE_OK}
+CLICKED = {"stage": "clicked", "clicked": True, "state": STATE_OK, "request_nos": ["GR0000000001"]}
+NOT_FOUND = {"stage": "searched", "found": [], "none": TRACKING, "request_nos": []}
+ALL_FOUND = {"stage": "searched", "found": TRACKING, "none": [], "request_nos": ["GR0000000001"]}
 
 
 class FakeApi:
@@ -122,64 +127,119 @@ def fake(tmp_path, monkeypatch):
     return Fake()
 
 
-def test_stops_before_submit_by_default(fake):
-    body = fake.run({"history": [NOT_FOUND], "fill": [FILLED_OK]})
+def params_of(code: str) -> dict:
+    """만든 브라우저 코드 맨 앞의 const P = {...}; 를 읽는다."""
+    return json.loads(re.search(r"const P = (\{.*?\});?\n", code, re.S).group(1))
+
+
+# ---------------------------------------------------------------- 시험 올리기(1단계)
+
+
+def test_test_upload_fills_but_never_submits(fake):
+    body = fake.run({"history": [NOT_FOUND], "form": [FILLED_OK]})
     assert body["status"] == "done"
     assert body["result"]["stage"] == "ready"
-    assert "[신청하기]" in body["message"]
-    assert fake.steps() == ["history", "fill"]  # [신청하기]는 누르지 않는다
+    assert "시험 올리기" in body["message"]
+    assert fake.steps() == ["history", "form"]
     assert fake.api.downloads == ["/api/agent/asap/bundles/3/excel?job=9"]
     calls = fake.calls()
     assert all(c["argv"][:3] == ["repl", "--profile", "profile-1"] for c in calls)
-    # 트래킹 번호로 신청 내역을 찾고, 받은 파일을 넣는다
-    assert all(t in calls[0]["code"] for t in TRACKING)
-    assert "asap_261127-1.xls" in calls[1]["code"]
+    form = params_of(calls[1]["code"])
+    assert form["submit"] is False
+    # 엑셀은 base64로 코드에 넣고, 세션 폴더에 상대 경로로 쓴다
+    assert base64.b64decode(form["fileBase64"]) == FILE_BYTES
+    assert form["fileName"] == FILE_NAME
+    assert "/" not in form["fileName"] and "\\" not in form["fileName"]
+    assert "fs.writeFile(P.fileName" in calls[1]["code"]
+    assert "fs.unlink(P.fileName" in calls[1]["code"]
     assert "checkboxDP_gume1" in calls[1]["code"]
 
 
-def test_submits_when_allowed_and_verifies(fake):
-    body = fake.run(
-        {
-            "history": [NOT_FOUND, ALL_FOUND],
-            "fill": [FILLED_OK],
-            "submit": [{"stage": "clicked", "clicked": True, "request_nos": ["GR0000000001"]}],
-        },
-        job=make_job(submit=True),
-    )
+def test_form_script_gates_submit_on_flag():
+    code = asap_jobs.form_script(FILE_BYTES, FILE_NAME, submit=False)
+    # [신청하기] 누르기는 P.submit이 true일 때만 지나가는 자리 뒤에 있다
+    assert code.index("if (!P.submit) return") < code.index("btn.click()")
+    assert code.index("acceptDialogs = true") > code.index("if (!P.submit) return")
+    assert params_of(code)["submit"] is False
+    assert params_of(asap_jobs.form_script(FILE_BYTES, FILE_NAME, submit=True))["submit"] is True
+
+
+def test_history_script_never_clicks_or_types():
+    code = asap_jobs.history_script(TRACKING)
+    assert "click()" not in code and ".fill(" not in code and ".press(" not in code
+    assert "accept()" not in code
+
+
+def test_fill_state_wrong_stops(fake):
+    still_on = {"stage": "filled", "state": {**STATE_OK, "deposit": True}}
+    body = fake.run({"history": [NOT_FOUND], "form": [still_on]})
+    assert body["status"] == "failed"
+    assert "deposit" in body["message"]
+
+
+def test_file_not_set_stops(fake):
+    body = fake.run({"history": [NOT_FOUND], "form": [{"stage": "filled", "state": {**STATE_OK, "file_name": ""}}]})
+    assert body["status"] == "failed"
+
+
+# ---------------------------------------------------------------- 신청까지(승인 뒤 또는 2단계)
+
+
+def test_submit_and_verify(fake):
+    body = fake.run({"history": [NOT_FOUND, ALL_FOUND], "form": [CLICKED]}, job=make_job(submit=True))
     assert body["status"] == "done"
     assert body["result"]["stage"] == "submitted"
     assert body["result"]["request_no"] == "GR0000000001"
-    assert fake.steps() == ["history", "fill", "submit", "history"]
+    assert fake.steps() == ["history", "form", "history"]
+    assert params_of(fake.calls()[1]["code"])["submit"] is True
+    # 신청 뒤 찾기도 같은 주소 방식
+    assert "find=it_local_invoice" in fake.calls()[2]["code"]
 
 
 def test_submit_without_confirmation_is_needs_check(fake):
+    body = fake.run({"history": [NOT_FOUND, NOT_FOUND], "form": [CLICKED]}, job=make_job(submit=True))
+    assert body["status"] == "needs_check"
+
+
+def test_after_submit_unconfirmed_is_needs_check(fake):
     body = fake.run(
-        {"history": [NOT_FOUND, NOT_FOUND], "fill": [FILLED_OK], "submit": [{"stage": "clicked", "clicked": True}]},
+        {"history": [NOT_FOUND, {"stage": "no_result_unconfirmed", "tracking": TRACKING[0]}], "form": [CLICKED]},
         job=make_job(submit=True),
     )
     assert body["status"] == "needs_check"
 
 
-def test_submit_crash_is_needs_check(fake):
+def test_submit_repl_error_is_needs_check(fake):
     body = fake.run(
-        {"history": [NOT_FOUND], "fill": [FILLED_OK], "submit": [{"exit": 1}]},
-        job=make_job(submit=True),
+        {"history": [NOT_FOUND], "form": [{"repl_error": "TypeError: x\n    at <eval>"}]}, job=make_job(submit=True)
     )
     assert body["status"] == "needs_check"
-    assert fake.steps() == ["history", "fill", "submit"]  # 다시 누르지 않는다
+    assert fake.steps() == ["history", "form"]  # 다시 누르지 않는다
 
 
-def test_submit_precheck_fails_is_failed(fake):
+def test_submit_precheck_stop_is_failed(fake):
     body = fake.run(
-        {"history": [NOT_FOUND], "fill": [FILLED_OK], "submit": [{"stage": "not_ready", "reason": "deposit"}]},
-        job=make_job(submit=True),
+        {"history": [NOT_FOUND], "form": [{"stage": "not_ready", "reason": "submit_button"}]}, job=make_job(submit=True)
     )
     assert body["status"] == "failed"
     assert "신청하지 않았어요" in body["message"]
 
 
+def test_test_upload_repl_error_is_failed(fake):
+    # 시험 올리기는 [신청하기]를 누르지 않으므로 오류여도 멈춤(failed)
+    body = fake.run({"history": [NOT_FOUND], "form": [{"repl_error": "Error: boom"}]})
+    assert body["status"] == "failed"
+    assert body["result"]["error"] == "Error: boom"
+
+
+# ---------------------------------------------------------------- 멈춤
+
+
 def test_already_applied(fake):
-    body = fake.run({"history": [{"stage": "searched", "found": [TRACKING[1]], "request_nos": []}]}, job=make_job(submit=True))
+    body = fake.run(
+        {"history": [{"stage": "searched", "found": [TRACKING[1]], "none": [TRACKING[0]], "request_nos": []}]},
+        job=make_job(submit=True),
+    )
     assert body["status"] == "failed"
     assert body["result"]["stage"] == "already_applied"
     assert fake.steps() == ["history"]  # 엑셀등록 화면을 열지 않는다
@@ -187,61 +247,58 @@ def test_already_applied(fake):
 
 def test_deposit_not_off(fake):
     body = fake.run(
-        {"history": [NOT_FOUND], "fill": [{"stage": "deposit_not_off", "dialogs": ["자동결제를 해제할까요?"]}]},
+        {"history": [NOT_FOUND], "form": [{"stage": "deposit_not_off", "dialogs": ["자동결제를 해제할까요?"]}]},
         job=make_job(submit=True),
     )
     assert body["status"] == "failed"
     assert body["result"]["stage"] == "deposit_not_off"
     assert "예치금 자동결제" in body["message"]
-    assert "submit" not in fake.steps()
-
-
-def test_deposit_still_on_after_fill_stops(fake):
-    still_on = json.loads(json.dumps(FILLED_OK))
-    still_on["state"]["deposit"] = True
-    body = fake.run({"history": [NOT_FOUND], "fill": [still_on]}, job=make_job(submit=True))
-    assert body["status"] == "failed"
-    assert "deposit" in body["message"]
-    assert "submit" not in fake.steps()
-
-
-def test_file_not_set_stops(fake):
-    no_file = json.loads(json.dumps(FILLED_OK))
-    no_file["state"]["file_name"] = ""
-    body = fake.run({"history": [NOT_FOUND], "fill": [no_file]}, job=make_job(submit=True))
-    assert body["status"] == "failed"
-    assert "submit" not in fake.steps()
 
 
 def test_fields_mismatch(fake):
     body = fake.run(
-        {"history": [NOT_FOUND], "fill": [{"stage": "fields_mismatch", "mismatch": ["deposit:missing"]}]},
+        {"history": [NOT_FOUND], "form": [{"stage": "fields_mismatch", "mismatch": ["deposit:missing"]}]},
         job=make_job(submit=True),
     )
     assert body["status"] == "failed"
     assert body["result"] == {"stage": "fields_mismatch", "mismatch": ["deposit:missing"]}
-    assert "submit" not in fake.steps()
 
 
-@pytest.mark.parametrize("stage, step", [("login", "history"), ("security", "history"), ("login", "fill")])
+@pytest.mark.parametrize("stage, step", [("login", "history"), ("security", "history"), ("login", "form")])
 def test_login_or_security_stops(fake, stage, step):
-    scenario = {"history": [NOT_FOUND], "fill": [FILLED_OK]}
+    scenario = {"history": [NOT_FOUND], "form": [FILLED_OK]}
     scenario[step] = [{"stage": stage}]
     body = fake.run(scenario, job=make_job(submit=True))
     assert body["status"] == "failed"
     assert body["result"]["stage"] == stage
-    assert "submit" not in fake.steps()
 
 
-def test_search_field_missing_stops(fake):
-    body = fake.run({"history": [{"stage": "search_field_missing"}]})
+def test_search_form_mismatch_stops(fake):
+    body = fake.run({"history": [{"stage": "search_form_mismatch", "reason": "find"}]})
     assert body["status"] == "failed"
-    assert "검색 칸" in body["message"]
+    assert body["result"] == {"stage": "search_form_mismatch", "reason": "find"}
     assert fake.steps() == ["history"]
 
 
-def test_unreadable_history_stops(fake):
-    body = fake.run({"history": [{"exit": 1}]})
+def test_no_result_unconfirmed_stops(fake):
+    # 번호도 '검색 결과 없음' 표시도 안 보이면 needs_check가 아니라 멈춤(아직 아무것도 안 했으므로)
+    body = fake.run(
+        {"history": [{"stage": "no_result_unconfirmed", "tracking": TRACKING[0]}]}, job=make_job(submit=True)
+    )
+    assert body["status"] == "failed"
+    assert body["result"]["stage"] == "no_result_unconfirmed"
+    assert "검색 결과 없음" in body["message"]
+    assert fake.steps() == ["history"]
+
+
+def test_partial_history_stops(fake):
+    body = fake.run({"history": [{"stage": "searched", "found": [], "none": TRACKING[:1], "request_nos": []}]})
+    assert body["status"] == "failed"
+    assert fake.steps() == ["history"]
+
+
+def test_history_repl_error_stops(fake):
+    body = fake.run({"history": [{"repl_error": "TypeError: page.locator is not a function"}]})
     assert body["status"] == "failed"
     assert fake.steps() == ["history"]
 
@@ -265,15 +322,38 @@ def test_bad_payload(fake):
     assert fake.steps() == []
 
 
-def test_parse_nested_output():
-    run = agent.AsideRun(0, json.dumps({"ok": True, "output": 'x\n{"stage": "filled"}'}), "")
-    assert asap_jobs.parse(run) == {"stage": "filled"}
+# ---------------------------------------------------------------- 주소·출력 읽기
+
+
+def test_search_url():
+    url = asap_jobs.search_url("SF 0001/+", today=date(2026, 11, 27))
+    assert url == (
+        "https://asap-china.com/mypage/service_list.php?type=ship&state=&find=it_local_invoice"
+        "&value=SF+0001%2F%2B&sdate=2025-11-27&edate=2026-11-27"
+    )
+    assert asap_jobs.search_url("X", today=date(2028, 2, 29)).endswith("sdate=2027-02-28&edate=2028-02-29")
+
+
+def test_history_script_opens_search_urls_and_checks_form():
+    code = asap_jobs.history_script(TRACKING)
+    assert "find=it_local_invoice&value=SF0000000000001" in code
+    assert "find=it_local_invoice&value=JT0000000000002" in code
+    assert 'form[name="search"] select[name="find"]' in code
+    assert 'form[name="search"] input[name="value"]' in code
+
+
+def test_parse_wrapped_output():
+    text = "✔︎ Opened a new tab\n" + json.dumps({"stage": "filled", "state": {}})
+    run = agent.AsideRun(0, json.dumps({"run": {"content": [{"type": "text", "text": text}], "error": None}}), "")
+    assert asap_jobs.parse(run) == {"stage": "filled", "state": {}}
+    # 여러 조각이면 이어 붙여 마지막 JSON 줄
+    parts = [{"type": "text", "text": '{"stage": "old"}'}, {"type": "text", "text": 'log\n{"stage": "new"}'}]
+    run = agent.AsideRun(0, json.dumps({"run": {"content": parts, "error": None}}), "")
+    assert asap_jobs.parse(run)["stage"] == "new"
+
+
+def test_parse_error_and_garbage():
+    run = agent.AsideRun(1, json.dumps({"run": {"content": [], "error": "TypeError: x\n    at <eval>"}}), "")
+    assert asap_jobs.parse(run) == {"stage": "repl_error", "error": "TypeError: x"}
     assert asap_jobs.parse(agent.AsideRun(0, "not json", "")) == {}
-
-
-def test_scripts_never_open_payment_pages():
-    for code in (asap_jobs.history_script(TRACKING), asap_jobs.fill_script("C:/x/a.xls", "a.xls")):
-        assert "pay" not in code.lower().replace("payload", "")
-        assert "btn.click()" not in code  # 채우기·찾기에서는 [신청하기]를 누르지 않는다
-        assert "accept()" not in code  # 확인 창도 받아들이지 않는다
-    assert "btn.click()" in asap_jobs.submit_script("C:/x/a.xls", "a.xls")
+    assert asap_jobs.parse(agent.AsideRun(0, json.dumps({"run": {"content": [], "error": None}}), "")) == {}

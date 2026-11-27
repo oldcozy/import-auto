@@ -268,3 +268,78 @@ def test_settings_auto_submit_default_off(logged_in):
     assert logged_in.get("/api/asap/settings").json()["auto_submit"] is False
     assert logged_in.put("/api/asap/settings", json={"auto_submit": True}).json()["auto_submit"] is True
     assert logged_in.put("/api/asap/settings", json={"phone": "010"}).json()["auto_submit"] is True
+
+
+# ---------------------------------------------------------------- 시험 올리기 뒤 신청 승인
+
+
+def _tested(client, b):
+    """시험 올리기(submit=false)를 끝낸 상태로 만든다."""
+    client.post(f"/api/bundles/{b['id']}/upload")
+    job = claim(client)
+    assert job["payload"]["submit"] is False
+    send(client, job["id"], "done", {"stage": "ready"}, "시험 올리기가 잘 됐어요.")
+    return job
+
+
+def test_submit_requires_successful_test(ready):
+    client, b = ready
+    detail = client.get(f"/api/bundles/{b['id']}").json()
+    assert detail["submit_block"] is None
+    assert client.post(f"/api/bundles/{b['id']}/submit").status_code == 400
+    # 시험이 실패했으면 승인할 수 없다
+    client.post(f"/api/bundles/{b['id']}/upload")
+    send(client, claim(client)["id"], "failed", {"stage": "fields_mismatch"}, "칸이 달라요")
+    assert client.post(f"/api/bundles/{b['id']}/submit").status_code == 400
+    assert len(jobs_of(b["id"])) == 1
+
+
+def test_submit_after_test_reuses_same_excel(ready):
+    client, b = ready
+    tested = _tested(client, b)
+    detail = client.get(f"/api/bundles/{b['id']}").json()
+    assert detail["upload"]["view"] == "ready"
+    assert detail["submit_block"] == ""
+    assert detail["status"] == "excel_made"
+
+    r = client.post(f"/api/bundles/{b['id']}/submit")
+    assert r.status_code == 200, r.text
+    assert r.json()["upload"]["view"] == "waiting" and r.json()["upload"]["submit"] is True
+    first, second = jobs_of(b["id"])
+    p1, p2 = json.loads(first.payload), json.loads(second.payload)
+    assert p2["submit"] is True and p1["submit"] is False
+    assert p2["sha256"] == p1["sha256"] == tested["payload"]["sha256"]
+    assert p2["tracking_nos"] == p1["tracking_nos"]
+    for secret in [FAKE_CUSTOMS_NO, *RECIPIENT.values()]:
+        assert secret not in second.payload
+    # 두 번 눌러도 작업은 하나
+    assert client.post(f"/api/bundles/{b['id']}/submit").status_code == 400
+    assert len(jobs_of(b["id"])) == 2
+
+    # 연결기가 같은 엑셀을 받고 신청까지
+    job = claim(client)
+    assert job["payload"]["submit"] is True
+    assert client.get(f"/api/agent/asap/bundles/{b['id']}/excel?job={job['id']}", headers=AGENT).status_code == 200
+    send(client, job["id"], "done", {"stage": "submitted", "request_no": "GR0000000002"})
+    detail = client.get(f"/api/bundles/{b['id']}").json()
+    assert detail["status"] == "applied" and detail["asap_request_no"] == "GR0000000002"
+
+
+def test_submit_blocked_when_changed_after_test(ready):
+    client, b = ready
+    _tested(client, b)
+    client.put("/api/asap/settings", json={"phone": "010-9999-9999"})
+    detail = client.get(f"/api/bundles/{b['id']}").json()
+    assert "시험 올리기부터 다시" in detail["submit_block"]
+    assert client.post(f"/api/bundles/{b['id']}/submit").status_code == 400
+    # 다시 시험 올리기는 된다
+    assert detail["upload_block"] == ""
+    assert client.post(f"/api/bundles/{b['id']}/upload").status_code == 200
+
+
+def test_submit_blocked_when_orders_changed_after_test(ready):
+    client, b = ready
+    _tested(client, b)
+    order_id = client.get(f"/api/bundles/{b['id']}").json()["orders"][0]["id"]
+    assert client.delete(f"/api/bundles/{b['id']}/orders/{order_id}").status_code == 200
+    assert client.post(f"/api/bundles/{b['id']}/submit").status_code == 400

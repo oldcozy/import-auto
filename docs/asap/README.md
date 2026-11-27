@@ -110,3 +110,12 @@
 - 상품명은 짧은 영어였다(예: `golf bag`, `THE NEW-BASEBALL CAP`). 주문번호·옵션 칸은 비어 있었고, 수량은 1, 단가는 위안 소수 2자리였다.
 - 품목은 `[950639] 골프백 · golf bag · 高尔夫球包`, `[650500] 모자 · ...`처럼 `[품목번호] 한글 · 영문 · 중국어`로 나왔다.
 - 신청서마다 통관번호와 한국 택배사(CJ대한통운) 운송장이 붙는다.
+
+## 신청 내역 검색 (`/mypage/service_list.php`, 2026-11-27 메인이 읽기만 해서 확인)
+- 검색 폼은 `form[name="search"]`, GET이다.
+  - `sdate`·`edate`: 기간(화면 기본값은 최근 3개월). `gr_unipass_result`, `gr_fltno`, `gr_fltno2`는 비워 둔다.
+  - `find`(검색조건): `or_gr_code` 그룹번호, `or_code` 신청번호, `gr_name` 수취인, `gr_tc_invoice` 운송장번호, **`it_local_invoice` (제품)현지트래킹번호**, `it_local_order` (제품)주문번호, `it_name` (제품)상품명, `it_code` (제품)IT제품번호
+  - `value`: 검색어
+  - 목록 주소에는 `type=ship`(배송대행)과 `state`(단계, 비우면 전체, 출고완료 307)가 붙는다.
+- 앱의 자동 올리기는 트래킹 번호마다 `?type=ship&state=&find=it_local_invoice&value=<번호>&sdate=<1년 전>&edate=<오늘>`을 바로 열어 이미 신청했는지 본다(`scripts/asap_jobs.py`의 `search_url`).
+- 아직 확인하지 못한 것: 결과가 없을 때 화면에 무엇이 나오는지. 그래서 번호도 '결과 없음' 표시도 안 보이면 멈춘다.

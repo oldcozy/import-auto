@@ -275,11 +275,14 @@ def _upload_info(
 ) -> dict:
     latest = upload.latest_job(session, bundle)
     block = _upload_block(session, user, bundle, check, latest)
+    view = upload.job_state(latest)
     agent = agent_state()
     return {
         "asap_request_no": bundle.asap_request_no,
-        "upload": upload.job_state(latest),
+        "upload": view,
         "upload_block": block,
+        # 시험 올리기(ready) 뒤 [에이셉에 신청하기]를 누를 수 없는 이유. 시험이 없으면 None.
+        "submit_block": _submit_block(user, bundle, settings, latest) if view and view["view"] == "ready" else None,
         "agent_online": agent["online"],
         "has_aside_profile": bool(user.aside_profile),
         "auto_submit": bool(settings.auto_submit) if settings else False,
@@ -434,7 +437,10 @@ def _excel_error(problems: list[str]) -> JSONResponse:
 def approve_upload(
     bundle_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)
 ) -> Any:
-    """사람의 승인. 엑셀 막힘이 없는 개인용 묶음만 올리기 작업을 만든다."""
+    """사람의 승인. 엑셀 막힘이 없는 개인용 묶음만 올리기 작업을 만든다.
+
+    auto_submit이 꺼져 있으면(기본) 시험 올리기다: 끝까지 채우고 확인만 하고 [신청하기]는 누르지 않는다.
+    """
     session.expire_all()
     bundle = _get_bundle(session, user, bundle_id)
     settings = session.get(models.AsapSettings, user.id)
@@ -455,6 +461,47 @@ def approve_upload(
         bundle.status = "excel_made"
     upload_payload = upload.make_payload(bundle, result.content, settings.auto_submit)
     jobs.enqueue(session, user, upload.KIND, upload_payload, bundle_id=bundle.id)
+    session.commit()
+    return _detail(session, user, bundle_id)
+
+
+def _submit_block(
+    user: models.User, bundle: models.Bundle, settings: models.AsapSettings | None, latest: models.Job | None
+) -> str:
+    """시험 올리기 뒤 신청 승인을 막는 이유. 없으면 빈 글자."""
+    state = upload.job_state(latest)
+    if latest is None or state is None or state["view"] != "ready" or state["submit"]:
+        return "시험 올리기를 먼저 해 주세요."
+    if bundle.purpose != "personal":
+        return service.BUSINESS_NOT_READY
+    if bundle.status not in EDITABLE_STATUSES or bundle.asap_request_no:
+        return "이미 에이셉에 올린 묶음이에요."
+    if not user.aside_profile:
+        return "이 계정의 Aside 브라우저 프로필이 정해지지 않았어요. 관리자에게 알려 주세요."
+    try:
+        result, _ = service.build_excel(bundle, settings)
+    except ExcelError:
+        return "시험 올리기 뒤 묶음이 바뀌어 엑셀을 만들 수 없어요. 고친 뒤 시험 올리기부터 다시 해 주세요."
+    if upload.fingerprint(result.content) != jobs.loads(latest.payload).get("sha256"):
+        return "시험 올리기 뒤 묶음이나 신청 정보가 바뀌었어요. 시험 올리기부터 다시 해 주세요."
+    return ""
+
+
+@router.post("/bundles/{bundle_id}/submit")
+def approve_submit(
+    bundle_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)
+) -> Any:
+    """시험 올리기가 잘 된 뒤 사람이 누르는 신청 승인. 같은 엑셀(같은 지문)로 [신청하기]까지 하는 작업을 만든다."""
+    session.expire_all()
+    bundle = _get_bundle(session, user, bundle_id)
+    settings = session.get(models.AsapSettings, user.id)
+    latest = upload.latest_job(session, bundle)
+    block = _submit_block(user, bundle, settings, latest)
+    if block:
+        raise HTTPException(400, block)
+    assert latest is not None
+    payload = {**jobs.loads(latest.payload), "submit": True, "tested_job_id": latest.id}
+    jobs.enqueue(session, user, upload.KIND, payload, bundle_id=bundle.id)
     session.commit()
     return _detail(session, user, bundle_id)
 

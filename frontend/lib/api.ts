@@ -253,6 +253,8 @@ export type BundleDetail = BundleSummary & {
   upload: UploadJob | null;
   /** [에이셉에 올리기]를 누를 수 없는 이유. 비면 누를 수 있다 */
   upload_block: string;
+  /** 시험 올리기 뒤 [에이셉에 신청하기]를 누를 수 없는 이유. 비면 누를 수 있다. 시험이 없으면 null */
+  submit_block: string | null;
   agent_online: boolean;
   has_aside_profile: boolean;
   auto_submit: boolean;
@@ -306,6 +308,8 @@ export const asapApi = {
   /** 엑셀(.xls) 받기. 막히면 ApiError(문구는 줄바꿈으로 이어짐). */
   /** 사람의 승인: 연결기(Aside)가 에이셉 엑셀등록 화면에 올린다. */
   upload: (id: number) => request<BundleDetail>(`/api/bundles/${id}/upload`, { method: "POST" }),
+  /** 시험 올리기가 잘 된 뒤 사람의 신청 승인: 같은 엑셀로 [신청하기]까지 하는 작업을 만든다. */
+  submitUpload: (id: number) => request<BundleDetail>(`/api/bundles/${id}/submit`, { method: "POST" }),
   cancelUpload: (jobId: number) => request<unknown>(`/api/jobs/${jobId}/cancel`, { method: "POST" }),
   downloadExcel: (id: number, bundleNo: string) =>
     download(`/api/bundles/${id}/excel`, { method: "POST" }, `asap_${bundleNo}.xls`),
