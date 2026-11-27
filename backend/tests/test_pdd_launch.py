@@ -171,7 +171,7 @@ def test_import_notifications(ready, sent):
     ready.post("/api/pdd/import")
     job = claim(ready, "pdd_import")
     finish(ready, job, "done", {"stage": "imported", "created": 2, "tracking_new": 1})
-    assert sent[-1]["title"] == "가져오기가 끝났어요" and sent[-1]["body"] == "새 주문 2건, 운송장 번호 1건"
+    assert sent[-1]["title"] == "운송장 1건이 들어왔어요" and sent[-1]["body"] == "새 주문 2건도 함께 가져왔어요."
     ready.post("/api/pdd/import")
     finish(ready, claim(ready, "pdd_import"), "failed", {"stage": "security", "need_admin": True}, "보안 확인")
     assert [s for s in sent if s["user"] != "admins"][-1]["body"] == common.NEED_ADMIN

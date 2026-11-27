@@ -104,3 +104,15 @@
 - [확인했어요]: 그 주문의 `ai_filled`를 비우고 그 칸을 `edited_fields`에 넣는다.
 - 트래킹 다른 값: 바꾸지 않고 메모에 "트래킹 번호가 달라요: 핀둬둬 …"를 한 번만 남기고, 작업 결과 `tracking_diff`에 주문번호를 넣는다.
 - 고르기 결제로 만든 주문서는 `source=pick`이다.
+
+## 운송장 자동 가져오기 (pdd, 2026-11-27, docs/tasks/delivery-tracking.md)
+- `imports.py`를 불러올 때 `schedule.register("pdd_auto_import", ["08:00","12:30","19:00"], auto_import)`로 등록한다.
+- `auto_import(session)`
+  - 결제됨(paid)인데 운송장 번호가 없는 주문이 있는 계정만 `pdd_import`를 줄 세운다(payload `auto: true`).
+  - 프로필이 없거나 사용 중지된 계정은 건너뛴다. 가져오기가 진행 중이면 새로 만들지 않는다.
+- 알림
+  - 새 운송장이 있으면 "운송장 N건이 들어왔어요"를 보낸다.
+  - 그때 아직 묶지 않은 결제 주문에 운송장 번호가 다 있으면 "묶어서 보낼까요?"(/bundles)를 보낸다.
+  - 자동 가져오기에서 새것이 없으면 알리지 않는다. 사람이 누른 가져오기는 "가져오기가 끝났어요"를 보낸다.
+- `GET /api/pdd/import`에 `last_synced_at`(마지막으로 끝낸 시각), `next_auto_at`, `auto_times`가 있다.
+  - 구매 목록의 가져오기 칸에 작게 보인다.
