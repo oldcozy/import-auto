@@ -172,6 +172,8 @@ class PddSettings(Base):
 
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     pick_prompt: Mapped[str] = mapped_column(Text, default="")  # 최근 요청사항(다음에 다시 쓰기)
+    # 고르기 기본 기준(사람이 고친 글). 비어 있으면 코드의 기본 문구(pdd 담당 DEFAULT_PICK_CRITERIA)를 쓴다.
+    pick_criteria: Mapped[str] = mapped_column(Text, default="", server_default="")
     # Aside가 Pay Now까지 누를지. 꺼져 있으면 결제 화면 대조까지만 하고 멈춘다.
     auto_pay: Mapped[bool] = mapped_column(default=False, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
@@ -213,6 +215,8 @@ class Candidate(Base):
     rating_text: Mapped[str] = mapped_column(String(50), default="")
     seller: Mapped[str] = mapped_column(String(200), default="")
     reason: Mapped[str] = mapped_column(Text, default="")  # 왜 골랐는지(AI)
+    shop_text: Mapped[str] = mapped_column(String(300), default="", server_default="")  # 판매점 정보(주문량·평점 등 화면 글)
+    price_note: Mapped[str] = mapped_column(String(300), default="", server_default="")  # 비슷한 상품 가격 비교 한 줄
     # new(목록에 있음) → removed(뺌) / ordered(주문서가 됨)
     status: Mapped[str] = mapped_column(String(20), default="new")
     chosen_option: Mapped[str] = mapped_column(String(200), default="")
