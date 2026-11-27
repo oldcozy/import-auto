@@ -22,6 +22,8 @@ def goods(n: int, **extra) -> dict:
         "rating_text": "4.9",
         "seller": "시험 가게",
         "reason": "조건에 맞음",
+        "shop_text": "시험 가게 · 已拼100万+ · 4.8",
+        "price_note": "비슷한 상품 ¥10~¥15 중 ¥12.5",
         **extra,
     }
 
@@ -58,7 +60,8 @@ def run_job(client, status: str, result: dict, kinds=("pdd_pick",)) -> dict:
 
 def test_settings_default_and_auto_pay_needs_confirm(logged_in):
     s = logged_in.get("/api/pdd/settings").json()
-    assert s == {"auto_pay": False, "pick_prompt": ""}  # 결제 금액 한도는 없다
+    assert s["auto_pay"] is False and s["pick_prompt"] == ""
+    assert not any(k.startswith("limit_") for k in s)  # 결제 금액 한도는 없다
     body = {"auto_pay": True}
     assert logged_in.put("/api/pdd/settings", json=body).status_code == 400
     assert logged_in.get("/api/pdd/settings").json()["auto_pay"] is False
@@ -88,7 +91,8 @@ def test_pick_creates_job_and_remembers_prompt(ready):
     # 진행 중이면 409
     assert ready.post("/api/picks", json={"prompt": "또"}).status_code == 409
     job = ready.post("/api/agent/jobs/claim", json={"kinds": ["pdd_pick"]}, headers=AGENT).json()["job"]
-    assert job["payload"] == {"pick_id": state["pick"]["id"], "prompt": "흰 면 티셔츠, 50위안 이하", "max_count": 5}
+    assert job["payload"] == {"pick_id": state["pick"]["id"], "criteria": pick.DEFAULT_PICK_CRITERIA,
+                              "prompt": "흰 면 티셔츠, 50위안 이하", "max_count": 5}
     assert job["aside_profile"] == "p-mom"
 
 
@@ -118,6 +122,8 @@ def test_pick_result_filters_links_and_dedupes(ready):
     assert cands[2]["price_cny"] == "8.80"
     assert cands[2]["options"] == ["빨강 / M"]
     assert cands[2]["image_url"] == ""  # https 사진만
+    assert cands[0]["shop_text"] == "시험 가게 · 已拼100万+ · 4.8"
+    assert cands[0]["price_note"] == "비슷한 상품 ¥10~¥15 중 ¥12.5"
     assert all(c["status"] == "new" for c in cands)
     assert pick_state["job"]["result"] == {"stage": "picked", "kept": 3, "dropped": 8}
     assert pick_state["job"]["status"] == "done"
@@ -169,3 +175,19 @@ def test_goods_url_rules():
     assert pick.goods_url("https://mobile.yangkeduo.com.evil.com/goods.html?goods_id=1") is None
     assert pick.goods_url("https://mobile.yangkeduo.com/goods.html?goods_id=1&goods_id=2") is None
     assert pick.goods_url(None) is None
+
+
+def test_pick_criteria_edit_and_reset(ready):
+    s = ready.get("/api/pdd/settings").json()
+    assert s["pick_criteria"] == "" and "판매점" in s["default_pick_criteria"]
+    r = ready.put("/api/pdd/settings", json={"auto_pay": False, "pick_criteria": "  후기 많은 곳만  "})
+    assert r.json()["pick_criteria"] == "후기 많은 곳만"
+    # auto_pay만 바꾸면 기준은 그대로
+    assert ready.put("/api/pdd/settings", json={"auto_pay": False}).json()["pick_criteria"] == "후기 많은 곳만"
+    start(ready)
+    job = ready.post("/api/agent/jobs/claim", json={"kinds": ["pdd_pick"]}, headers=AGENT).json()["job"]
+    assert job["payload"]["criteria"] == "후기 많은 곳만"
+    # [기본으로 되돌리기] = 빈 글자
+    assert ready.put("/api/pdd/settings", json={"auto_pay": False, "pick_criteria": ""}).json()["pick_criteria"] == ""
+    too_long = "가" * (pick.MAX_CRITERIA + 1)
+    assert ready.put("/api/pdd/settings", json={"auto_pay": False, "pick_criteria": too_long}).status_code == 422

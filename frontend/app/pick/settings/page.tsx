@@ -4,14 +4,15 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { pddApi, type PddSettings } from "../../../lib/api";
 
-const MONEY = /^\d+(\.\d{1,2})?$/;
+// 고르기 설정: Aside 결제 스위치, 고르기 기본 기준. 결제 금액 한도는 없다(2026-11-27 사용자).
+// 남는 안전장치: 사람의 [결제하기] 승인, 개인용 한 번 결제 150달러 미만, 결제 화면 대조, 한 번만 결제.
 
 export default function PickSettingsPage() {
   const [saved, setSaved] = useState<PddSettings | null>(null);
   const [autoPay, setAutoPay] = useState(false);
   const [askingOn, setAskingOn] = useState(false);
   const [confirmedOn, setConfirmedOn] = useState(false);
-  const [limits, setLimits] = useState({ order: "", day: "", month: "" });
+  const [criteria, setCriteria] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState("");
@@ -21,7 +22,7 @@ export default function PickSettingsPage() {
     setAutoPay(s.auto_pay);
     setConfirmedOn(false);
     setAskingOn(false);
-    setLimits({ order: s.limit_per_order_cny, day: s.limit_per_day_cny, month: s.limit_per_month_cny });
+    setCriteria(s.pick_criteria || s.default_pick_criteria);
   }
 
   useEffect(() => {
@@ -40,26 +41,17 @@ export default function PickSettingsPage() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!saved) return;
     setError("");
     setDone("");
-    for (const [label, v] of [
-      ["한 건 한도", limits.order],
-      ["하루 한도", limits.day],
-      ["한 달 한도", limits.month],
-    ] as const) {
-      if (!MONEY.test(v.trim()) || Number(v) <= 0) {
-        setError(`${label}를 0보다 큰 숫자로 적어 주세요.`);
-        return;
-      }
-    }
     setBusy(true);
     try {
+      const text = criteria.trim();
       const s = await pddApi.savePddSettings({
         auto_pay: autoPay,
         confirm_auto_pay: autoPay && confirmedOn,
-        limit_per_order_cny: limits.order.trim(),
-        limit_per_day_cny: limits.day.trim(),
-        limit_per_month_cny: limits.month.trim(),
+        // 기본 기준과 같으면 빈 글자로 보내 '기본 사용'으로 둔다
+        pick_criteria: text === saved.default_pick_criteria.trim() ? "" : text,
       });
       load(s);
       setDone("저장했어요.");
@@ -70,15 +62,51 @@ export default function PickSettingsPage() {
     }
   }
 
+  const isDefault = saved ? criteria.trim() === saved.default_pick_criteria.trim() : true;
+
   return (
     <main>
       <Link href="/pick" className="back">
         고르기
       </Link>
-      <h1>결제 설정</h1>
+      <h1>고르기 설정</h1>
       {!saved && !error && <p className="muted">불러오는 중…</p>}
       {saved && (
         <form onSubmit={submit} noValidate>
+          <section className="section">
+            <h2>고르기 기본 기준</h2>
+            <div className="section-card">
+              <div className="field">
+                <label htmlFor="criteria">Aside가 고를 때마다 늘 지키는 기준</label>
+                <textarea
+                  id="criteria"
+                  rows={9}
+                  maxLength={4000}
+                  value={criteria}
+                  onChange={(e) => {
+                    setCriteria(e.target.value);
+                    setDone("");
+                  }}
+                />
+                <span className="hint">요청사항보다 먼저 지켜요. 판매점·후기·가격 비교 기준을 적어요.</span>
+              </div>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="btn small"
+                  disabled={isDefault}
+                  onClick={() => {
+                    setCriteria(saved.default_pick_criteria);
+                    setDone("");
+                  }}
+                >
+                  기본으로 되돌리기
+                </button>
+                {!isDefault && <span className="muted">기본과 달라요</span>}
+              </div>
+            </div>
+          </section>
+
           <section className="section">
             <h2>Aside 결제</h2>
             <label className="check-row">
@@ -113,42 +141,7 @@ export default function PickSettingsPage() {
               </div>
             )}
             {autoPay && !saved.auto_pay && <p className="muted">저장해야 켜져요.</p>}
-          </section>
-
-          <section className="section">
-            <h2>결제 한도(위안)</h2>
-            <div className="section-card">
-              <p className="muted">넘으면 [결제하기]를 막아요.</p>
-              <div className="field required">
-                <label htmlFor="limit_order">한 건</label>
-                <input
-                  id="limit_order"
-                  inputMode="decimal"
-                  value={limits.order}
-                  onChange={(e) => setLimits((l) => ({ ...l, order: e.target.value }))}
-                />
-              </div>
-              <div className="grid-2">
-                <div className="field required">
-                  <label htmlFor="limit_day">하루</label>
-                  <input
-                    id="limit_day"
-                    inputMode="decimal"
-                    value={limits.day}
-                    onChange={(e) => setLimits((l) => ({ ...l, day: e.target.value }))}
-                  />
-                </div>
-                <div className="field required">
-                  <label htmlFor="limit_month">한 달</label>
-                  <input
-                    id="limit_month"
-                    inputMode="decimal"
-                    value={limits.month}
-                    onChange={(e) => setLimits((l) => ({ ...l, month: e.target.value }))}
-                  />
-                </div>
-              </div>
-            </div>
+            <p className="muted">개인용은 한 번 결제가 150달러 미만일 때만 결제해요.</p>
           </section>
 
           {error && (

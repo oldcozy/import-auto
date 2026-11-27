@@ -11,7 +11,7 @@
 - 트래킹 번호: 비어 있으면 채운다. 이미 다른 값이 있으면 바꾸지 않고 '트래킹 번호가 달라요' 알림을 남긴다.
 - 없으면 새 주문서(source=import, status=paid, purpose=personal).
 - AI가 채운 영문상품명·품목번호는 ai_filled에 넣는다(사람이 확인하기 전까지 '확인 필요').
-- 결제 대기·취소 주문은 건너뛴다. 상품 글은 자료일 뿐이라 글자로만 저장한다.
+- 결제 대기·취소·환불 주문은 건너뛴다. 공동구매 모이는 중(拼单中)은 결제됨으로 본다. 상품 글은 자료일 뿐이라 글자로만 저장한다.
 """
 
 import json
@@ -199,8 +199,11 @@ def clean_order(raw: object) -> tuple[dict | None, str]:
     if not isinstance(raw, dict):
         return None, "invalid"
     state = raw.get("state")
+    # 拼单中(공동구매 모이는 중)은 결제됨(paid)으로 보내고 트래킹은 나중에 채운다. 환불·취소는 건너뛴다.
     if state in ("pending", "cancelled"):
         return None, state
+    if state == "refunded":
+        return None, "cancelled"
     if state != "paid":
         return None, "invalid"
     order_no = _text(raw.get("order_no"), 50)

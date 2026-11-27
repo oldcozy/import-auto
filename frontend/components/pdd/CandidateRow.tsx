@@ -34,6 +34,8 @@ export default function CandidateRow({ candidate: c, checked, choice, onCheck, o
               {c.sales_text && ` · ${c.sales_text}`}
               {c.rating_text && ` · 평점 ${c.rating_text}`}
             </span>
+            {c.shop_text && <span className="card-sub">판매점: {c.shop_text}</span>}
+            {c.price_note && <span className="card-sub">가격: {c.price_note}</span>}
             {c.reason && <span className="card-sub">{c.reason}</span>}
           </span>
         </span>

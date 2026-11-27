@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import CandidateRow from "../../components/pdd/CandidateRow";
 import CheckoutConfirm from "../../components/pdd/CheckoutConfirm";
 import PickOrders from "../../components/pdd/PickOrders";
-import { PURPOSE_LABEL, pddApi, type Candidate, type PickState, type Purpose } from "../../lib/api";
+import { pddApi, type Candidate, type PickState } from "../../lib/api";
 import { checkoutBlocks, checkoutNotices, estimate, type Choice } from "../../components/pdd/checkout";
 
 const POLL_MS = 5000;
@@ -15,7 +15,6 @@ export default function PickPage() {
   const [error, setError] = useState("");
   const [prompt, setPrompt] = useState<string | null>(null);
   const [maxCount, setMaxCount] = useState("10");
-  const [purpose, setPurpose] = useState<Purpose>("personal");
   const [starting, setStarting] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [choices, setChoices] = useState<Record<number, Choice>>({});
@@ -64,8 +63,9 @@ export default function PickPage() {
   const removed = useMemo(() => (pick?.candidates ?? []).filter((c) => c.status === "removed"), [pick]);
   const chosen = live.filter((c) => selected.has(c.id));
   const est = state ? estimate(chosen, choices, state) : null;
-  const blocks = state && pick ? checkoutBlocks(chosen, choices, state, pick.purpose) : [];
-  const notices = state && pick && est ? checkoutNotices(est, state, pick.purpose) : [];
+  // 고르기 결제는 항상 개인용이다(2026-11-27 사용자). 판매용은 구매 목록에서 주문서마다 바꾼다.
+  const blocks = state && pick ? checkoutBlocks(chosen, choices, state, "personal") : [];
+  const notices = state && pick && est ? checkoutNotices(est, state, "personal") : [];
 
   async function startPick(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -75,7 +75,7 @@ export default function PickPage() {
     setStarting(true);
     setError("");
     try {
-      setState(await pddApi.startPick({ prompt: prompt.trim(), max_count: count, purpose }));
+      setState(await pddApi.startPick({ prompt: prompt.trim(), max_count: count }));
       setSelected(new Set());
       setConfirming(false);
     } catch (e) {
@@ -129,7 +129,7 @@ export default function PickPage() {
       <div className="page-head">
         <h1>고르기</h1>
         <Link href="/pick/settings" className="btn small">
-          결제 설정
+          설정
         </Link>
       </div>
 
@@ -165,13 +165,6 @@ export default function PickPage() {
                   value={maxCount}
                   onChange={(e) => setMaxCount(e.target.value)}
                 />
-              </div>
-              <div className="field">
-                <label htmlFor="purpose">용도</label>
-                <select id="purpose" value={purpose} onChange={(e) => setPurpose(e.target.value as Purpose)}>
-                  <option value="personal">개인용</option>
-                  <option value="business">판매용</option>
-                </select>
               </div>
             </div>
             {pickBlock && (
@@ -209,7 +202,7 @@ export default function PickPage() {
         <section className="section">
           <div className="page-head">
             <h2>
-              고른 물건 <span className={`badge ${pick.purpose}`}>{PURPOSE_LABEL[pick.purpose]}</span>
+              고른 물건
             </h2>
           </div>
           <div className="actions">
@@ -276,11 +269,9 @@ export default function PickPage() {
           <div className="inner">
             <span>
               {chosen.length}개 · 약 ¥{est.cny.toFixed(2)}
-              {pick.purpose === "personal" && (
-                <span className="card-sub">
-                  이번 결제 약 ${est.usd.toFixed(2)} / {est.dutyFreeUsd}달러 미만
-                </span>
-              )}
+              <span className="card-sub">
+                이번 결제 약 ${est.usd.toFixed(2)} / {est.dutyFreeUsd}달러 미만
+              </span>
             </span>
             <button
               type="button"

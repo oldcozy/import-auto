@@ -299,3 +299,16 @@ def test_confirm_ai_other_account_404(ready, client):
 def test_manual_order_source(ready):
     o = ready.post("/api/orders", json={"items": [{"title": "a", "unit_price_cny": "1", "qty": 1}]}).json()
     assert o["source"] == "manual" and o["needs_review"] is False
+
+
+def test_group_buy_waiting_is_paid_refunded_skipped(ready):
+    """拼单中(모이는 중)은 연결기가 state=paid로 보낸다. 트래킹은 없어도 만든다. 환불은 취소처럼 건너뛴다."""
+    job = start_and_claim(ready)
+    summary = send_orders(ready, job, [
+        pdd_order("261127-000000000000011", tracking_no="", delivery_status="拼单中"),
+        pdd_order("261127-000000000000012", state="refunded"),
+    ])
+    assert summary["created"] == 1 and summary["tracking_new"] == 0
+    assert summary["skipped"] == {"pending": 0, "cancelled": 1}
+    got = orders(ready)["261127-000000000000011"]
+    assert got["status"] == "paid" and got["tracking_missing"] is True and got["delivery_status"] == "拼单中"

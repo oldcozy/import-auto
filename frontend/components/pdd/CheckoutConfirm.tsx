@@ -19,8 +19,8 @@ export default function CheckoutConfirm({ pick, state, chosen, choices, onBack, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const est = estimate(chosen, choices, state);
-  const blocks = checkoutBlocks(chosen, choices, state, pick.purpose);
-  const notices = checkoutNotices(est, state, pick.purpose);
+  const blocks = checkoutBlocks(chosen, choices, state, "personal");
+  const notices = checkoutNotices(est, state, "personal");
   const s = state.settings;
 
   async function approve() {
@@ -80,9 +80,7 @@ export default function CheckoutConfirm({ pick, state, chosen, choices, onBack, 
             </strong>
             {est.usdPerCny > 0 && <span className="muted"> (약 ${est.usd.toFixed(2)}, 추정)</span>}
           </p>
-          <p className="muted">
-            결제 한도: 한 건 ¥{s.limit_per_order_cny} · 하루 ¥{s.limit_per_day_cny} · 한 달 ¥{s.limit_per_month_cny}
-          </p>
+          <p className="muted">개인용은 한 번 결제가 {est.dutyFreeUsd}달러 미만이어야 해요.</p>
           <p className="muted">물건마다 핀둬둬 주문이 하나씩 생겨요. 결제 화면 금액이 위 금액보다 크면 멈춰요.</p>
         </div>
       </section>

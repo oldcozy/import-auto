@@ -93,3 +93,14 @@
 - 주문 목록 화면의 칸 모양, 더 보기(스크롤)
 - Track order 화면의 택배사·번호 위치
 - 服务费가 단가에 들어가는지 따로인지
+
+## 구현 메모 (pdd, 2026-11-27)
+- 파일: `backend/app/pdd/imports.py`(작업·받기·합치기), `backend/app/pdd/routes.py`(edited_fields·ai_filled, `POST /api/orders/{id}/confirm-ai`, `?review=needed`), `scripts/pdd_jobs.py` `run_import`, 화면 `components/pdd/ImportPanel.tsx`
+- payload: `{days: 30, known: [{order_no, track}]}`. track=false(트래킹 있고 배송 끝 '签收')면 Track order를 다시 읽지 않는다.
+- 연결기가 보내는 주문 모양: `{order_no, state: paid|pending|cancelled|refunded, items: [{title, option, qty, unit_price_cny, url, image_url, name_en, hs_no, hs_name}], paid_total_cny, service_fee_cny, carrier, tracking_no, delivery_status}`
+  - 拼单中은 paid로 보낸다. refunded는 취소처럼 건너뛴다.
+  - 형식이 틀린 주문은 그 주문만 건너뛰고 `invalid`로 센다. 틀린 링크·사진·트래킹·영문명은 그 칸만 비운다.
+- 사람이 고친 칸: PUT 때 바뀐 칸을 `edited_fields`에 넣는다. 물건 줄은 같은 차례의 옛 줄과 비교하고, 새로 더한 줄은 적은 칸 모두를 넣는다.
+- [확인했어요]: 그 주문의 `ai_filled`를 비우고 그 칸을 `edited_fields`에 넣는다.
+- 트래킹 다른 값: 바꾸지 않고 메모에 "트래킹 번호가 달라요: 핀둬둬 …"를 한 번만 남기고, 작업 결과 `tracking_diff`에 주문번호를 넣는다.
+- 고르기 결제로 만든 주문서는 `source=pick`이다.

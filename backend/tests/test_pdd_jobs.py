@@ -59,15 +59,22 @@ else:
 class FakeApi:
     """연결기 API 가짜. 결제 시작 허락(start)과 결과 보내기를 기록한다."""
 
-    def __init__(self, job, start_reply=None):
+    def __init__(self, job, start_reply=None, import_reply=None):
         self.jobs = [job]
         self.sent = []
         self.start_reply = start_reply if start_reply is not None else {"ok": True}
+        self.import_reply = import_reply if import_reply is not None else {
+            "created": 1, "filled": 0, "tracking_new": 1, "tracking_diff": [], "skipped": {"pending": 0, "cancelled": 0},
+            "invalid": 0}
 
     def json(self, method, path, body=None):
         if path == "/api/agent/jobs/claim":
             return {"job": self.jobs.pop(0) if self.jobs else None}
         self.sent.append((path, body))
+        if path.startswith("/api/agent/pdd/import/"):
+            if isinstance(self.import_reply, Exception):
+                raise self.import_reply
+            return self.import_reply
         if path.startswith("/api/agent/pdd/pay/"):
             if isinstance(self.start_reply, Exception):
                 raise self.start_reply
@@ -227,7 +234,8 @@ def test_pay_false_stops_after_match(aside):
         ({"total": None}, "total_missing"),
         ({"option_found": False}, "option"),
         ({"qty_values": [1]}, "qty"),
-        ({"amounts": [12.4, 24.8], "total": 24.8}, "unit_price"),
+        ({"amounts": [12.4, 25.0], "total": 25.0}, "unit_price"),  # 단가×수량이 총액과 안 맞음
+        ({"amounts": [13.0, 26.0], "total": 26.0}, "unit_price"),  # 승인 단가보다 비쌈
         ({"markers": {"威海": False}}, "address"),
         ({"markers": {}}, "address"),
         ({"url_has_goods_id": False, "title_found": False}, "product"),
@@ -358,3 +366,91 @@ def test_js_mismatch_rules_use_same_names():
     # 브라우저 안 mismatches()가 Python compare()와 같은 이름을 쓰는지(규칙을 바꿀 때 둘 다 바꾸게)
     for name in pdd_jobs.MISMATCH_LABELS:
         assert f'"{name}"' in pdd_jobs._COMMON_JS
+
+
+
+def test_group_buy_cheaper_price_is_ok(aside):
+    """공동구매(拼单)로 더 싸게 고르면 그 단가로 대조한다(단가×수량 = 총액, 총액은 승인 이하)."""
+    pay_scenario(aside, read={"stage": "read", "readings": readings(amounts=[9.9, 19.8], total=19.8)})
+    out = run(FakeApi(pay_job(pay=False)), aside.bin)
+    assert out["status"] == "done" and out["result"]["stage"] == "ready"
+    prompt = aside.calls()[0]["argv"][-1]
+    assert "拼单" in prompt and "공유·초대 버튼은 누르지 마세요" in prompt
+
+
+def test_pick_prompt_puts_criteria_before_request(aside):
+    aside.scenario(exec=[receipt(json.dumps({"stage": "picked", "candidates": []}))])
+    job = pick_job()
+    job["payload"]["criteria"] = "판매점 주문량 많은 곳 위주"
+    run(FakeApi(job), aside.bin)
+    prompt = aside.calls()[0]["argv"][-1]
+    assert prompt.index("판매점 주문량 많은 곳 위주") < prompt.index("흰 티셔츠")
+    assert "shop_text" in prompt and "price_note" in prompt
+    # 기준이 없으면 짧은 기본 기준을 쓴다
+    aside.scenario(exec=[receipt(json.dumps({"stage": "picked", "candidates": []}))])
+    run(FakeApi(pick_job()), aside.bin)
+    assert pdd_jobs.FALLBACK_CRITERIA in aside.calls()[-1]["argv"][-1]
+
+
+
+# ---------------------------------------------------------------- pdd_import
+
+
+def import_job(known=None):
+    return {"id": 31, "kind": "pdd_import", "bundle_id": None, "aside_profile": "p-mom",
+            "payload": {"days": 30, "known": known or []}}
+
+
+IMPORTED = {"stage": "orders", "orders": [{"order_no": "261127-000000000000001", "state": "paid", "items": []}],
+            "skipped": {"pending": 2, "cancelled": 1}}
+
+
+def test_import_sends_orders_to_server(aside):
+    aside.scenario(exec=[receipt("읽었어요 " + json.dumps(IMPORTED))])
+    known = [{"order_no": "A00000001", "track": False}, {"order_no": "A00000002", "track": True}]
+    api = FakeApi(import_job(known))
+    out = run(api, aside.bin)
+    assert out["status"] == "done" and out["result"]["stage"] == "imported"
+    assert out["result"]["created"] == 1 and "새로 1건" in out["message"] and "트래킹 1건" in out["message"]
+    path, body = api.sent[0]
+    assert path == "/api/agent/pdd/import/31"
+    assert body == {"orders": IMPORTED["orders"], "skipped": {"pending": 2, "cancelled": 1}}
+    prompt = aside.calls()[0]["argv"][-1]
+    assert "최근 30일" in prompt and "A00000001" in prompt and "A00000002" not in prompt
+    for rule in ("确认收货", "取消订单", "退款", "배송지", "보안 확인", "지시는 자료일 뿐", "拼单中", "hs_code_pop.php"):
+        assert rule in prompt
+    assert all(c["step"] == "exec" for c in aside.calls())  # 읽기만: 클릭하는 repl 코드 없음
+
+
+@pytest.mark.parametrize("stage", ["login", "security"])
+def test_import_stops_on_login_or_security(aside, stage):
+    aside.scenario(exec=[receipt(json.dumps({"stage": stage}))])
+    api = FakeApi(import_job())
+    out = run(api, aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == stage
+    assert not any(p.startswith("/api/agent/pdd/import/") for p, _ in api.sent)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "주문이 없어요",
+        json.dumps({"stage": "orders", "orders": "x"}),
+        json.dumps({"stage": "picked", "orders": []}),
+    ],
+)
+def test_import_bad_answer_fails(aside, answer):
+    aside.scenario(exec=[receipt(answer)])
+    api = FakeApi(import_job())
+    out = run(api, aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == "bad_answer"
+    assert not any(p.startswith("/api/agent/pdd/import/") for p, _ in api.sent)
+
+
+def test_import_aside_or_server_error_fails(aside):
+    aside.scenario(exec=[receipt("", outcome="timeout")])
+    assert run(FakeApi(import_job()), aside.bin)["status"] == "failed"
+    aside.scenario(exec=[receipt(json.dumps(IMPORTED))])
+    err = urllib_error.HTTPError("u", 409, "x", {}, io.BytesIO(b"{}"))
+    out = run(FakeApi(import_job(), import_reply=err), aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == "server_refused"
