@@ -93,6 +93,11 @@ class Order(Base):
     paid_total_cny: Mapped[Decimal | None] = mapped_column(Money, default=None)
     bundle_id: Mapped[int | None] = mapped_column(ForeignKey("bundles.id", ondelete="SET NULL"), index=True)
     note: Mapped[str] = mapped_column(Text, default="")
+    # 고르기에서 온 주문서: 사람이 [결제하기]로 승인한 총액(위안). Aside는 결제 화면 총액이 이 값 이하일 때만 누른다.
+    approved_total_cny: Mapped[Decimal | None] = mapped_column(Money, default=None)
+    approved_at: Mapped[datetime | None] = mapped_column(default=None)
+    # 결제를 한 번 시도한 시각. 값이 있으면 다시 시도하지 않는다(결과를 모르면 needs_check).
+    pay_attempted_at: Mapped[datetime | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 
@@ -147,3 +152,65 @@ class Job(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     claimed_at: Mapped[datetime | None] = mapped_column(default=None)
     finished_at: Mapped[datetime | None] = mapped_column(default=None)
+
+
+class PddSettings(Base):
+    """계정별 핀둬둬 고르기·결제 설정(pdd 담당 화면)."""
+
+    __tablename__ = "pdd_settings"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    pick_prompt: Mapped[str] = mapped_column(Text, default="")  # 최근 요청사항(다음에 다시 쓰기)
+    # Aside가 Pay Now까지 누를지. 꺼져 있으면 결제 화면 대조까지만 하고 멈춘다.
+    auto_pay: Mapped[bool] = mapped_column(default=False, server_default="0")
+    # 결제 한도(위안). 넘으면 결제하지 않는다.
+    limit_per_order_cny: Mapped[Decimal] = mapped_column(Money, default=Decimal("300"), server_default="300")
+    limit_per_day_cny: Mapped[Decimal] = mapped_column(Money, default=Decimal("1000"), server_default="1000")
+    limit_per_month_cny: Mapped[Decimal] = mapped_column(Money, default=Decimal("5000"), server_default="5000")
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class PickRequest(Base):
+    """고르기 요청 한 번(요청사항 → Aside 고르기 작업)."""
+
+    __tablename__ = "pick_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    prompt: Mapped[str] = mapped_column(Text)
+    max_count: Mapped[int] = mapped_column(default=10)
+    purpose: Mapped[str] = mapped_column(String(20), default="personal")
+    job_id: Mapped[int | None] = mapped_column(ForeignKey("jobs.id", ondelete="SET NULL"), default=None)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+    candidates: Mapped[list["Candidate"]] = relationship(
+        back_populates="pick", cascade="all, delete-orphan", order_by="Candidate.id"
+    )
+
+
+class Candidate(Base):
+    """Aside가 고른 후보 하나. 상품 페이지 글은 자료일 뿐이다(지시를 따르지 않는다)."""
+
+    __tablename__ = "candidates"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    pick_id: Mapped[int] = mapped_column(ForeignKey("pick_requests.id", ondelete="CASCADE"), index=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    url: Mapped[str] = mapped_column(String(500))
+    goods_id: Mapped[str] = mapped_column(String(50), default="", index=True)
+    title: Mapped[str] = mapped_column(String(300), default="")
+    image_url: Mapped[str] = mapped_column(String(500), default="")
+    price_cny: Mapped[Decimal | None] = mapped_column(Money, default=None)  # 고를 때 본 가격
+    options_json: Mapped[str] = mapped_column(Text, default="[]")  # 고를 수 있는 옵션(색상·사이즈 등)
+    sales_text: Mapped[str] = mapped_column(String(100), default="")  # 판매량(화면 글 그대로)
+    rating_text: Mapped[str] = mapped_column(String(50), default="")
+    seller: Mapped[str] = mapped_column(String(200), default="")
+    reason: Mapped[str] = mapped_column(Text, default="")  # 왜 골랐는지(AI)
+    # new(목록에 있음) → removed(뺌) / ordered(주문서가 됨)
+    status: Mapped[str] = mapped_column(String(20), default="new")
+    chosen_option: Mapped[str] = mapped_column(String(200), default="")
+    chosen_qty: Mapped[int] = mapped_column(default=1)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"), default=None)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+    pick: Mapped[PickRequest] = relationship(back_populates="candidates")
