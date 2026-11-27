@@ -195,6 +195,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--server", default=os.environ.get("AGENT_SERVER", "http://localhost:8000"))
     parser.add_argument("--once", action="store_true", help="작업 하나만 하고 끝낸다")
     args = parser.parse_args(argv)
+    for stream in (sys.stdout, sys.stderr):  # Windows 콘솔에서 한글이 깨지지 않게
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
 
     token = read_token()
     if not token:
