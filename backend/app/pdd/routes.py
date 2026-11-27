@@ -337,3 +337,6 @@ router.include_router(_todo.router)
 from app.pdd import images as _images  # noqa: E402
 
 router.include_router(_images.router)
+from app.pdd import repick as _repick  # noqa: E402
+
+router.include_router(_repick.router)

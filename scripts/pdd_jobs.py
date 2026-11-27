@@ -129,7 +129,7 @@ Aside 브라우저의 현재 프로필(사람이 이미 로그인함)로 {home} 
 
 [사람의 요청사항]
 {prompt}
-
+{exclude}
 [할 일]
 - 요청사항에 맞는 상품을 검색하고 상품 페이지를 읽어 최대 {max_count}개를 고르세요.
 - 상품마다 다음을 적으세요: 상품 링크(goods.html?goods_id=... 모양), goods_id, 제목(자르지 말고 원문 그대로), 대표 사진 주소(https),
@@ -160,11 +160,17 @@ FALLBACK_CRITERIA = (
 )
 
 
-def pick_prompt(prompt: str, max_count: int, criteria: str = "") -> str:
+def pick_prompt(prompt: str, max_count: int, criteria: str = "", exclude: list | None = None) -> str:
+    ids = [str(g) for g in (exclude or []) if isinstance(g, (str, int)) and str(g).isdigit()][:500]
+    exclude_text = (
+        "\n[다시 고르지 말 것] 아래 goods_id의 상품은 이미 봤습니다. 이 상품들은 다시 고르지 마세요.\n" + ", ".join(ids) + "\n"
+        if ids else ""
+    )
     return PICK_PROMPT.format(
         home=PDD_HOME,
         criteria=(criteria or "").strip()[:4000] or FALLBACK_CRITERIA,
         prompt=prompt.strip()[:2000],
+        exclude=exclude_text,
         max_count=max_count,
     )
 
@@ -178,7 +184,8 @@ def run_pick(job: dict, ctx) -> Outcome:
     if not isinstance(max_count, int) or not 1 <= max_count <= MAX_CANDIDATES:
         max_count = 10
     criteria = payload.get("criteria") if isinstance(payload.get("criteria"), str) else ""
-    run = ctx.aside_exec(pick_prompt(prompt, max_count, criteria), timeout=PICK_TIMEOUT)
+    exclude = payload.get("exclude_goods_ids") if isinstance(payload.get("exclude_goods_ids"), list) else []
+    run = ctx.aside_exec(pick_prompt(prompt, max_count, criteria, exclude), timeout=PICK_TIMEOUT)
     ok, answer, error = exec_answer(run)
     if not ok:
         return Outcome("failed", f"고르기를 끝내지 못했어요. {error}", {"stage": "aside_error"})

@@ -198,6 +198,13 @@ export const pddApi = {
     request<Candidate>(`/api/picks/candidates/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   /** [장바구니 불러오기]: 자동 도우미가 핀둬둬 장바구니를 읽기만 해서 후보로 넣는다 */
   importCart: () => request<PickState>("/api/picks/cart", { method: "POST" }),
+  /** [다시 고르기]: 체크한 후보는 남기고 나머지는 빼고, 이미 본 상품을 빼고 새로 고른다 */
+  repick: (body: { prompt: string; max_count: number; keep_candidate_ids: number[] }) =>
+    request<PickState>("/api/picks/repick", { method: "POST", body: JSON.stringify(body) }),
+  deleteCandidate: (id: number) => request<void>(`/api/candidates/${id}`, { method: "DELETE" }),
+  deleteCandidates: (ids: number[]) =>
+    request<{ deleted: number }>("/api/candidates/delete", { method: "POST", body: JSON.stringify({ ids }) }),
+  clearPicks: () => request<{ deleted: number }>("/api/picks/clear", { method: "POST" }),
   /** [사진 더 가져오기]: 사진 1장 이하 후보의 상품 페이지에서 큰 사진을 최대 10장 읽는다 */
   moreImages: (pickId: number) => request<PickState>(`/api/picks/${pickId}/images`, { method: "POST" }),
   checkout: (pickId: number, body: CheckoutInput) =>
@@ -276,6 +283,9 @@ export type Candidate = {
   /** 가격 비교 한 줄(예: 비슷한 상품 ¥35~¥48 중 ¥39) */
   price_note: string;
   status: "new" | "removed" | "ordered";
+  /** 어디서 왔나: 고르기 / 장바구니. source_text는 카드에 작게 보일 글(예: "고르기: 흰 티셔츠") */
+  source: "pick" | "cart";
+  source_text: string;
   chosen_option: string;
   chosen_qty: number;
   order_id: number | null;

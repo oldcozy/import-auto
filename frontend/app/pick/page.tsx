@@ -20,6 +20,7 @@ export default function PickPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [choices, setChoices] = useState<Record<number, Choice>>({});
   const [confirming, setConfirming] = useState(false);
+  const [clearing, setClearing] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -77,8 +78,15 @@ export default function PickPage() {
     setStarting(true);
     setError("");
     try {
-      setState(await pddApi.startPick({ prompt: prompt.trim(), max_count: count }));
-      setSelected(new Set());
+      if (live.length) {
+        // 다시 고르기: 체크한 것은 남기고(체크된 채로 위에), 나머지는 빼고 새로 고른다
+        const keep = live.filter((c) => selected.has(c.id)).map((c) => c.id);
+        setState(await pddApi.repick({ prompt: prompt.trim(), max_count: count, keep_candidate_ids: keep }));
+        setSelected(new Set(keep));
+      } else {
+        setState(await pddApi.startPick({ prompt: prompt.trim(), max_count: count }));
+        setSelected(new Set());
+      }
       setConfirming(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : "시작하지 못했어요.");
@@ -108,6 +116,30 @@ export default function PickPage() {
       setState(await pddApi.moreImages(pick.id));
     } catch (e) {
       setError(e instanceof Error ? e.message : "시작하지 못했어요.");
+    }
+  }
+
+  async function deleteMany(ids: number[]) {
+    setError("");
+    try {
+      if (ids.length === 1) await pddApi.deleteCandidate(ids[0]);
+      else await pddApi.deleteCandidates(ids);
+      setSelected((old) => new Set([...old].filter((id) => !ids.includes(id))));
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "지우지 못했어요.");
+    }
+  }
+
+  async function clearAll() {
+    setError("");
+    try {
+      await pddApi.clearPicks();
+      setSelected(new Set());
+      setClearing(false);
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "지우지 못했어요.");
     }
   }
 
@@ -205,7 +237,11 @@ export default function PickPage() {
                 className={live.length ? "btn grow" : "btn primary grow"}
                 disabled={starting || picking || Boolean(pickBlock)}
               >
-                {starting ? "보내는 중…" : "자동 도우미에게 고르게 하기"}
+                {starting
+                  ? "보내는 중…"
+                  : live.length
+                    ? `다시 고르기(체크한 ${chosen.length}개는 남겨요)`
+                    : "자동 도우미에게 고르게 하기"}
               </button>
             </div>
           </div>
@@ -266,6 +302,31 @@ export default function PickPage() {
               선택 해제
             </button>
           </div>
+          <div className="actions">
+            {chosen.length > 0 && (
+              <button type="button" className="btn small danger grow" onClick={() => void deleteMany(chosen.map((c) => c.id))}>
+                선택 삭제({chosen.length}개)
+              </button>
+            )}
+            {!clearing ? (
+              <button type="button" className="btn small ghost grow" onClick={() => setClearing(true)}>
+                모두 비우기
+              </button>
+            ) : null}
+          </div>
+          {clearing && (
+            <div className="notice warn" role="alert">
+              <p>목록의 {live.length + removed.length}개를 모두 지울까요? 결제한 주문은 지워지지 않아요.</p>
+              <div className="actions">
+                <button type="button" className="btn danger grow" onClick={() => void clearAll()}>
+                  네, 모두 지울게요
+                </button>
+                <button type="button" className="btn grow" onClick={() => setClearing(false)}>
+                  그만두기
+                </button>
+              </div>
+            </div>
+          )}
           {loadingImages ? (
             <p className="muted">상품 사진을 더 가져오는 중이에요. 화면을 닫아도 돼요.</p>
           ) : (
@@ -286,7 +347,7 @@ export default function PickPage() {
                 choice={choices[c.id] ?? { option: "", qty: "1" }}
                 onCheck={(on) => toggle(c.id, on)}
                 onChoice={(choice) => setChoices((old) => ({ ...old, [c.id]: choice }))}
-                onRemove={() => void setStatus(c, "removed")}
+                onDelete={() => void deleteMany([c.id])}
                 loadingImages={(state?.images_pending ?? []).includes(c.id)}
               />
             ))}

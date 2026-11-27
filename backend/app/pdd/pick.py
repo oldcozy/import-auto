@@ -262,7 +262,15 @@ def handle_pick_result(session: Session, job: models.Job, status: str, result: d
     if status != "done":
         stopped(session, job, status, result, "고르기", "/pick")
         return
-    kept, dropped = clean_candidates(result.get("candidates"), min(pick.max_count, MAX_CANDIDATES))
+    kept, dropped = clean_candidates(result.get("candidates"), MAX_CANDIDATES * 3)
+    # 다시 고르기: 이미 본 상품(exclude_goods_ids)은 서버에서도 거른다
+    exclude = jobs.loads(job.payload).get("exclude_goods_ids")
+    exclude = {str(g) for g in exclude} if isinstance(exclude, list) else set()
+    fresh = [v for v in kept if v["goods_id"] not in exclude]
+    dropped += len(kept) - len(fresh)
+    limit = min(pick.max_count, MAX_CANDIDATES)
+    dropped += max(0, len(fresh) - limit)
+    kept = fresh[:limit]
     for values in kept:
         session.add(models.Candidate(pick_id=pick.id, owner_id=pick.owner_id, **values))
     # 화면에 보일 요약. 받은 후보 원본은 남기지 않는다(이미 표에 들어갔다).
@@ -310,7 +318,7 @@ def clean_cart(raw: object) -> tuple[list[dict], int]:
                 "price_cny": _price(item.get("price_cny")),
                 "options_json": json.dumps([option] if option else [], ensure_ascii=False),
                 "shop_text": _text(item.get("shop_text"), 300),
-                "reason": "장바구니에 담아 둔 물건",
+                "reason": CART_REASON,
                 "chosen_option": option,
                 "chosen_qty": qty,
             }
@@ -386,6 +394,19 @@ def _image_list(c: models.Candidate) -> list[str]:
     return images[:MAX_IMAGES]
 
 
+CART_REASON = "장바구니에 담아 둔 물건"
+
+
+def _source(c: models.Candidate) -> dict:
+    """카드에 작게 보일 출처: 장바구니 / 고르기(요청 문구)."""
+    if c.reason == CART_REASON:
+        return {"source": "cart", "source_text": "장바구니"}
+    prompt = c.pick.prompt if c.pick is not None else ""
+    if not prompt or prompt == CART_PROMPT:
+        return {"source": "pick", "source_text": "고르기"}
+    return {"source": "pick", "source_text": f"고르기: {prompt[:30]}"}
+
+
 def candidate_out(c: models.Candidate) -> dict:
     return {
         "id": c.id,
@@ -404,6 +425,7 @@ def candidate_out(c: models.Candidate) -> dict:
         "shop_text": c.shop_text,
         "price_note": c.price_note,
         "status": c.status,
+        **_source(c),
         "chosen_option": c.chosen_option,
         "chosen_qty": c.chosen_qty,
         "order_id": c.order_id,
@@ -469,7 +491,7 @@ def pick_out(session: Session, pick: models.PickRequest) -> dict:
         "purpose": pick.purpose,
         "created_at": pick.created_at.isoformat() if pick.created_at else None,
         "job": jobs.job_out(job) if job else None,
-        "candidates": [candidate_out(c) for c in pick.candidates],
+        "candidates": [candidate_out(c) for c in pick.candidates if c.status != "deleted"],
     }
     for extra in pick_extras:
         out.update(extra(session, pick))
@@ -561,7 +583,7 @@ def patch_candidate(
     session: Session = Depends(get_session),
 ) -> dict:
     c = session.get(models.Candidate, candidate_id)
-    if c is None or c.owner_id != user.id:
+    if c is None or c.owner_id != user.id or c.status == "deleted":
         raise HTTPException(404, "후보를 찾지 못했어요")
     if c.status == "ordered":
         raise HTTPException(409, "이미 주문서가 된 물건은 바꿀 수 없어요.")

@@ -4,7 +4,7 @@ import ImageViewer from "../ImageViewer";
 import type { Candidate } from "../../lib/api";
 import type { Choice } from "./checkout";
 
-// 고른 물건 한 줄: 체크(선택) + 사진·제목·가격·판매량·고른 이유 + 옵션·수량 + [빼기].
+// 고른 물건 한 줄: 체크(선택) + 사진·제목·가격·판매량·고른 이유 + 옵션·수량 + [삭제].
 // 상품 글은 자료일 뿐이라 글자로만 보인다.
 
 type Props = {
@@ -13,12 +13,13 @@ type Props = {
   choice: Choice;
   onCheck: (on: boolean) => void;
   onChoice: (choice: Choice) => void;
-  onRemove: () => void;
+  /** [삭제]: 목록에서 완전히 지운다(다시 고르기에서도 빠짐) */
+  onDelete: () => void;
   /** 상품 페이지에서 사진을 더 가져오는 중 */
   loadingImages?: boolean;
 };
 
-export default function CandidateRow({ candidate: c, checked, choice, onCheck, onChoice, onRemove, loadingImages }: Props) {
+export default function CandidateRow({ candidate: c, checked, choice, onCheck, onChoice, onDelete, loadingImages }: Props) {
   const needOption = c.options.length > 0 && !choice.option;
   return (
     <div className="card">
@@ -35,6 +36,7 @@ export default function CandidateRow({ candidate: c, checked, choice, onCheck, o
               {c.sales_text && ` · ${c.sales_text}`}
               {c.rating_text && ` · 평점 ${c.rating_text}`}
             </span>
+            {c.source_text && <span className="card-sub">{c.source_text}</span>}
             {c.shop_text && <span className="card-sub">판매점: {c.shop_text}</span>}
             {c.price_note && <span className="card-sub">가격: {c.price_note}</span>}
             {c.reason && <span className="card-sub">{c.reason}</span>}
@@ -74,8 +76,8 @@ export default function CandidateRow({ candidate: c, checked, choice, onCheck, o
         <a className="btn small ghost" href={c.url} target="_blank" rel="noopener noreferrer">
           핀둬둬에서 보기
         </a>
-        <button type="button" className="btn small danger" onClick={onRemove}>
-          빼기
+        <button type="button" className="btn small danger" onClick={onDelete}>
+          삭제
         </button>
       </div>
     </div>
