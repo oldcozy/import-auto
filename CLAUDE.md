@@ -35,6 +35,11 @@
 - `frontend/`: Next.js, 휴대폰 먼저. `/api`는 백엔드로 넘기고, 로그인 확인은 `proxy.ts`가 백엔드에 묻는다. 모양은 `docs/ui-guide.md`.
 - `docs/tasks/`: 기능별 할 일과 약속(API·화면)
 
+## 운영(써봄 서버 노트북)
+- 올리는 순서와 사용자가 할 일(도메인, Cloudflare Tunnel·Access, Aside 로그인, 작업 스케줄러)은 `docs/DEPLOY.md`에 있다.
+- Docker로 프런트 3100, 백엔드 8100에서 돈다. 연결기는 호스트에서 돌린다(`scripts/install_tasks.ps1`).
+- 알림은 웹 푸시(`app/notify.py`)로 보낸다. 관리자 알림은 연결기 꺼짐, 로그인 풀림, 확인 필요다.
+
 ## 실행 (회사 PC, Docker 없이 SQLite)
 - 처음 한 번
   - `python -m venv .venv`

@@ -22,6 +22,8 @@
 | `ol.steps > li.done/.current` | 진행 단계(모으는 중 → 엑셀 받음 → 올림 …) |
 | `label.check-row` | 체크박스로 여러 개 고르는 줄(줄 전체가 눌림) |
 | `.media > .thumb + .body`, `.title-line`, `.mono` | 사진 있는 카드, 한 줄 제목(넘치면 …), 운송장 번호 같은 번호 글씨 |
+| `<ImageViewer images={[...]} />`(components/ImageViewer.tsx) | 사진 여러 장: 작은 사진 줄 → 누르면 전체 화면, 옆으로 밀어 넘기기(고르기 후보, 입고 사진) |
+| `.title-wrap` | 긴 상품명을 자르지 않고 다 보일 때(`.title-line`은 한 줄로 자름) |
 | `.chips > .chip(.active)` | 걸러 보기 단추 줄(전체/트래킹 없음 …) |
 
 - 맨 위 막대와 아래 탭은 `components/AppBar.tsx`(메인)에서 관리한다. 지금 탭은 처음, 고르기(`/pick`), 구매 목록(`/orders`), 묶음·신청(`/bundles`)이다.
