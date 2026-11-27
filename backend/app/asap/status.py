@@ -1,0 +1,327 @@
+"""에이셉 배송 상태 읽기(asap_status)와 배송내역. 할 일: docs/tasks/delivery-tracking.md 'asap' 절.
+
+- 연결기(scripts/asap_jobs.py run_status)가 에이셉 신청 내역을 **읽기만** 해서 묶음마다 단계 글·입고·사진·무게·배송비·
+  한국 택배사·운송장을 보낸다. 서버는 받은 값을 걸러서 묶음에 적고, 단계가 앞으로 나아가면 알림을 보낸다.
+- 단계는 앞으로만 간다(received는 사람이 [받았어요]로만). 배송비 결제는 사람이 에이셉에서 한다.
+- payload·result·알림에는 개인정보·통관번호를 넣지 않는다(묶음번호·신청서 번호·운송장 번호·사진 주소만).
+"""
+
+import json
+import re
+from datetime import datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app import models, notify, schedule
+from app.agent import jobs
+
+KIND = "asap_status"
+TIMES = ["09:00", "13:00", "18:00"]
+
+# 에이셉에 신청한 뒤 따라가는 묶음 상태(앞으로만 간다)
+TRACKED = ("applied", "arrived", "payment_wait", "shipping_paid", "shipped")
+ORDER = ["applied", "arrived", "payment_wait", "shipping_paid", "shipped", "received"]
+STORAGE_FREE_DAYS = 30  # 결제 요청 뒤 이 기간이 지나면 보관료가 붙는다
+RECEIVE_CHECK_DAYS = 7  # 출고 뒤 이만큼 지나면 '받았나요?'를 묻는다
+
+# 에이셉 단계 글 → 묶음 상태. 위에서부터 먼저 맞는 것(늦은 단계부터).
+# 실제 글은 첫 실제 확인 때 메인이 맞춘다(docs/asap/README.md '지난 신청서에서 확인한 것': 출고완료 등).
+STATE_RULES: list[tuple[str, str]] = [
+    (r"출고\s*완료|배송\s*중|배송\s*완료", "shipped"),
+    (r"출고\s*준비|결제\s*확인|결제\s*완료", "shipping_paid"),
+    (r"결제\s*대기|결제\s*요청", "payment_wait"),
+    (r"미\s*트레킹|입고\s*대기|신청\s*완료|접수", "applied"),
+    (r"입고\s*완료|무게\s*측정|검수|부분\s*입고", "arrived"),
+]
+
+_URL = re.compile(r"^https?://[^\s\"'<>]{1,500}$")
+_KR_TRACKING = re.compile(r"^\d{10,14}$")
+_REQUEST_NO = re.compile(r"^GR\d{6,}$")
+
+
+def status_for(state_text: str) -> str | None:
+    text = (state_text or "").strip()
+    if not text:
+        return None
+    for pattern, status in STATE_RULES:
+        if re.search(pattern, text):
+            return status
+    return None
+
+
+def rank(status: str) -> int:
+    return ORDER.index(status) if status in ORDER else -1
+
+
+def tracked_bundles(session: Session, owner_id: int) -> list[models.Bundle]:
+    return list(
+        session.scalars(
+            select(models.Bundle)
+            .where(models.Bundle.owner_id == owner_id, models.Bundle.status.in_(TRACKED))
+            .order_by(models.Bundle.id)
+        ).all()
+    )
+
+
+def make_payload(bundles: list[models.Bundle]) -> dict:
+    """찾을 묶음: 신청서 번호(GR…)가 있으면 그것으로, 없으면 운송장 번호로 찾는다."""
+    from app.asap import upload
+
+    return {
+        "bundles": [
+            {
+                "bundle_id": b.id,
+                "bundle_no": b.bundle_no,
+                "request_no": (b.asap_request_no or "").split(",")[0].strip(),
+                "tracking_nos": upload.tracking_numbers(b),
+                "item_count": sum(len(o.items) for o in b.orders),
+            }
+            for b in bundles
+        ]
+    }
+
+
+def enqueue_for(session: Session, user: models.User) -> models.Job | None:
+    """그 사람의 따라갈 묶음이 있으면 상태 읽기 작업을 하나 줄 세운다(진행 중이면 그것)."""
+    bundles = tracked_bundles(session, user.id)
+    if not bundles:
+        return None
+    return jobs.enqueue(session, user, KIND, make_payload(bundles))
+
+
+def run_scheduled(session: Session) -> None:
+    """하루 3번: Aside 프로필이 있고 따라갈 묶음이 있는 계정마다 작업을 줄 세운다."""
+    users = session.scalars(select(models.User).where(models.User.active.is_(True))).all()
+    for user in users:
+        if user.aside_profile:
+            enqueue_for(session, user)
+
+
+schedule.register(KIND, TIMES, run_scheduled)
+
+
+def latest_job(session: Session, owner_id: int) -> models.Job | None:
+    return session.scalar(
+        select(models.Job)
+        .where(models.Job.owner_id == owner_id, models.Job.kind == KIND)
+        .order_by(models.Job.id.desc())
+        .limit(1)
+    )
+
+
+# ---------------------------------------------------------------- 결과 반영
+
+
+def _text(value, limit: int) -> str:
+    return str(value or "").strip()[:limit]
+
+
+def clean_read(raw: dict) -> dict:
+    """연결기가 읽은 값 하나를 거른다. 정해진 칸만, 정해진 모양만 남긴다."""
+    photos = [p for p in (raw.get("photos") or []) if isinstance(p, str) and _URL.match(p)][:30]
+    numbers = [
+        n for n in (re.sub(r"\D", "", str(x)) for x in (raw.get("kr_tracking_nos") or [])) if _KR_TRACKING.match(n)
+    ]
+    request_nos = [str(x) for x in (raw.get("request_nos") or []) if _REQUEST_NO.match(str(x))]
+    arrived = raw.get("arrived_count")
+    return {
+        "found": raw.get("found") is True,
+        "state_text": _text(raw.get("state_text"), 50),
+        "arrived_count": arrived if isinstance(arrived, int) and 0 <= arrived <= 500 else None,
+        "photos": list(dict.fromkeys(photos)),
+        "weight_text": _text(raw.get("weight_text"), 50),
+        "fee_text": _text(raw.get("fee_text"), 100),
+        "kr_carrier": _text(raw.get("kr_carrier"), 50),
+        "kr_tracking_nos": list(dict.fromkeys(numbers))[:5],
+        "request_nos": list(dict.fromkeys(request_nos))[:5],
+    }
+
+
+def apply_read(session: Session, bundle: models.Bundle, read: dict, now: datetime) -> str | None:
+    """읽은 값을 묶음에 적는다. 단계가 앞으로 나아가면 새 상태를 돌려준다."""
+    bundle.asap_synced_at = now
+    if not read["found"]:
+        return None
+    if read["state_text"]:
+        bundle.asap_state = read["state_text"]
+    if read["arrived_count"] is not None:
+        bundle.arrived_count = read["arrived_count"]
+    if read["photos"]:
+        bundle.photos_json = json.dumps(read["photos"], ensure_ascii=False)
+    if read["weight_text"]:
+        bundle.weight_text = read["weight_text"]
+    if read["fee_text"]:
+        bundle.shipping_fee_text = read["fee_text"]
+    if read["kr_carrier"]:
+        bundle.kr_carrier = read["kr_carrier"]
+    if read["kr_tracking_nos"]:
+        bundle.kr_tracking_no = ",".join(read["kr_tracking_nos"])
+    if read["request_nos"] and not bundle.asap_request_no:
+        bundle.asap_request_no = ",".join(read["request_nos"])
+
+    new = status_for(read["state_text"])
+    if new is None and read["kr_tracking_nos"]:
+        new = "shipped"  # 한국 운송장이 생겼으면 출고된 것
+    if new is None or bundle.status == "received" or rank(new) <= rank(bundle.status):
+        return None
+    bundle.status = new
+    if rank(new) >= rank("arrived") and bundle.arrived_at is None:
+        bundle.arrived_at = now
+    if new == "shipped" and bundle.shipped_at is None:
+        bundle.shipped_at = now
+    return new
+
+
+def storage_deadline(bundle: models.Bundle, now: datetime | None = None) -> datetime:
+    """보관료가 붙기 전 기한(대략). 결제 요청 시각을 따로 남기지 않아 입고 시각(없으면 지금) 기준으로 센다."""
+    start = bundle.arrived_at or now or datetime.now()
+    return start + timedelta(days=STORAGE_FREE_DAYS)
+
+
+def _md(day: datetime) -> str:
+    return f"{day.month}월 {day.day}일"
+
+
+def change_notice(bundle: models.Bundle, new: str, now: datetime) -> tuple[str, str]:
+    name = f"묶음 {bundle.bundle_no}"
+    if new == "arrived":
+        return "창고에 도착했어요", f"{name}: 입고 사진을 확인해 주세요."
+    if new == "payment_wait":
+        fee = bundle.shipping_fee_text or "배송비"
+        return (
+            "배송비를 결제해 주세요",
+            f"{name}: {fee}를 에이셉에서 결제해 주세요. {_md(storage_deadline(bundle, now))}쯤 지나면 보관료가 붙어요.",
+        )
+    if new == "shipped":
+        number = bundle.kr_tracking_no.split(",")[0] if bundle.kr_tracking_no else ""
+        where = " ".join(x for x in (bundle.kr_carrier, number) if x)
+        return "한국으로 출발했어요", f"{name}" + (f" ({where})" if where else "")
+    return "", ""
+
+
+def handle_result(session: Session, job: models.Job, status: str, result: dict) -> None:
+    if status != "done":
+        return  # 멈춤·확인 필요는 묶음을 바꾸지 않는다(로그인 풀림은 메인 jobs가 관리자에게 알림)
+    payload = jobs.loads(job.payload)
+    allowed = {b.get("bundle_id") for b in payload.get("bundles") or []}
+    now = jobs.now()
+    for raw in result.get("bundles") or []:
+        if not isinstance(raw, dict) or raw.get("bundle_id") not in allowed:
+            continue
+        bundle = session.get(models.Bundle, raw["bundle_id"])
+        if bundle is None or bundle.owner_id != job.owner_id or bundle.status not in TRACKED:
+            continue
+        new = apply_read(session, bundle, clean_read(raw), now)
+        if new:
+            title, body = change_notice(bundle, new, now)
+            if title:
+                notify.notify(session, job.owner_id, title, body, "/shipments")
+
+
+jobs.on_result(KIND, handle_result)
+
+
+# ---------------------------------------------------------------- 화면
+
+
+def photos_of(bundle: models.Bundle) -> list[str]:
+    try:
+        value = json.loads(bundle.photos_json or "[]")
+    except ValueError:
+        return []
+    return [p for p in value if isinstance(p, str) and _URL.match(p)] if isinstance(value, list) else []
+
+
+def kr_tracking_url(carrier: str, number: str) -> str:
+    """한국 택배사 조회 페이지. 모르는 택배사는 빈 글자."""
+    if not number:
+        return ""
+    if "CJ" in carrier.upper() or "대한통운" in carrier:
+        return f"https://trace.cjlogistics.com/next/tracking.html?wblNo={number}"
+    if "우체국" in carrier:
+        return f"https://service.epost.go.kr/trace.RetrieveDomRigiTraceList.comm?sid1={number}"
+    if "롯데" in carrier:
+        return f"https://www.lotteglogis.com/home/reservation/tracking/linkView?InvNo={number}"
+    if "한진" in carrier:
+        return f"https://www.hanjin.com/kor/CMS/DeliveryMgr/WaybillResult.do?mCode=MN038&wblnum={number}"
+    if "로젠" in carrier:
+        return f"https://www.ilogen.com/web/personal/trace/{number}"
+    return ""
+
+
+def shipment_out(bundle: models.Bundle, now: datetime | None = None) -> dict:
+    now = now or datetime.now()
+    numbers = [n for n in (bundle.kr_tracking_no or "").split(",") if n]
+    deadline = storage_deadline(bundle, now) if bundle.status == "payment_wait" else None
+    return {
+        "id": bundle.id,
+        "bundle_no": bundle.bundle_no,
+        "purpose": bundle.purpose,
+        "status": bundle.status,
+        "asap_state": bundle.asap_state,
+        "asap_request_no": bundle.asap_request_no,
+        "order_count": len(bundle.orders),
+        "item_count": sum(len(o.items) for o in bundle.orders),
+        "arrived_count": bundle.arrived_count,
+        "photos": photos_of(bundle),
+        "weight_text": bundle.weight_text,
+        "shipping_fee_text": bundle.shipping_fee_text,
+        "storage_deadline": deadline.date().isoformat() if deadline else None,
+        "kr_carrier": bundle.kr_carrier,
+        "kr_tracking": [{"number": n, "url": kr_tracking_url(bundle.kr_carrier, n)} for n in numbers],
+        "applied_at": _iso(bundle.applied_at),
+        "arrived_at": _iso(bundle.arrived_at),
+        "shipped_at": _iso(bundle.shipped_at),
+        "received_at": _iso(bundle.received_at),
+        "asap_synced_at": _iso(bundle.asap_synced_at),
+    }
+
+
+def _iso(value: datetime | None) -> str | None:
+    return value.isoformat() if value else None
+
+
+def job_view(job: models.Job | None) -> dict | None:
+    if job is None:
+        return None
+    data = jobs.job_out(job)
+    return {
+        "id": job.id,
+        "status": job.status,
+        "message": job.message,
+        "created_at": data["created_at"],
+        "finished_at": data["finished_at"],
+    }
+
+
+# ---------------------------------------------------------------- 처음 화면 할 일
+
+
+def shipment_todo(session: Session, user: models.User, now: datetime | None = None) -> list[dict]:
+    now = now or datetime.now()
+    items = []
+    for b in tracked_bundles(session, user.id):
+        name = f"묶음 {b.bundle_no}"
+        if b.status == "arrived":
+            items.append(
+                {"title": "창고에 도착했어요. 입고 사진을 확인해 주세요", "detail": name, "url": "/shipments", "level": "action"}
+            )
+        elif b.status == "payment_wait":
+            fee = b.shipping_fee_text or "배송비"
+            deadline = _md(storage_deadline(b, now))
+            items.append(
+                {
+                    "title": "배송비 결제가 필요해요",
+                    "detail": f"{name} · {fee} · {deadline}쯤까지(에이셉에서 결제)",
+                    "url": "/shipments",
+                    "level": "action",
+                }
+            )
+        elif b.status == "shipped":
+            if b.shipped_at and now - b.shipped_at >= timedelta(days=RECEIVE_CHECK_DAYS):
+                items.append({"title": "물건을 받았나요?", "detail": f"{name} · 받았으면 [받았어요]", "url": "/shipments", "level": "action"})
+            else:
+                items.append({"title": "한국으로 오는 중이에요", "detail": name, "url": "/shipments", "level": "wait"})
+    return items
+

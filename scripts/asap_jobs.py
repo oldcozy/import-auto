@@ -1,6 +1,7 @@
 """에이셉 연결기 작업(asap 담당). scripts/agent.py가 불러 쓴다. Python 3.12 표준 라이브러리만 쓴다.
 
 asap_upload: 서버가 만든 묶음 엑셀을 에이셉 엑셀등록 화면에 올린다(docs/tasks/asap-upload.md).
+asap_status: 에이셉 신청 내역을 읽기만 해서 묶음 배송 상태를 가져온다(아래 run_status, docs/tasks/delivery-tracking.md).
 
 순서
 1. 서버에서 승인한 엑셀을 받는다. 지문(sha256)이 승인 때와 다르면 멈춘다.
@@ -264,14 +265,14 @@ def _years_ago(day: date, years: int) -> date:
         return day.replace(year=day.year - years, day=28)
 
 
-def search_url(tracking_no: str, today: date | None = None) -> str:
-    """신청 내역에서 그 트래킹 번호를 찾는 주소(배송대행, 모든 단계, 최근 1년)."""
+def search_url(tracking_no: str, today: date | None = None, find: str = SEARCH_FIND) -> str:
+    """신청 내역에서 그 번호를 찾는 주소(배송대행, 모든 단계, 최근 1년). find: it_local_invoice(운송장) / or_gr_code(신청서)."""
     today = today or date.today()
     query = urllib.parse.urlencode(
         {
             "type": "ship",
             "state": "",
-            "find": SEARCH_FIND,
+            "find": find,
             "value": tracking_no,
             "sdate": _years_ago(today, SEARCH_DAYS_BACK_YEARS).isoformat(),
             "edate": today.isoformat(),
@@ -489,4 +490,184 @@ def _after_submit(ctx, tracking: list[str], form: dict) -> Outcome:
     return Outcome("done", message, {"stage": "submitted", "request_no": request_no, "found": found})
 
 
-HANDLERS = {"asap_upload": run_upload}
+# ---------------------------------------------------------------- 배송 상태 읽기(asap_status, 읽기만)
+# docs/tasks/delivery-tracking.md 'asap' 절. 신청 내역을 신청서 번호(find=or_gr_code)나 운송장 번호(it_local_invoice)로
+# 찾아 읽기만 한다. 어떤 단추도 누르지 않는다(배송비 결제·예치금 충전·반송/교환·수정/삭제 금지).
+# 읽는 모양은 지난 신청서에서 본 것(docs/asap/README.md)을 기준으로 짰다. 실제 화면은 첫 실제 확인 때 메인이 맞춘다.
+
+FIND_REQUEST_NO = "or_gr_code"
+# 에이셉 단계 글. 늦은 단계일수록 뒤에 둔다(여러 줄이면 가장 늦은 것을 쓴다).
+STAGE_WORDS = [
+    "입고대기",
+    "미트레킹 입고대기",  # 더 자세한 글이 뒤에 있어야 이긴다
+    "부분입고",
+    "입고완료",
+    "무게측정",
+    "결제대기",
+    "결제확인중",
+    "결제완료",
+    "출고준비",
+    "출고완료",
+    "배송완료",
+]
+KR_CARRIERS = ["CJ대한통운", "우체국", "롯데택배", "한진택배", "로젠택배"]
+
+_STATUS_JS = r"""
+// step: status
+// 읽기만 한다. click·fill·press를 쓰지 않는다.
+const out = await (async () => {
+  const results = [];
+  for (const q of P.targets) {
+    await go(q.url);
+    await settle(15000);
+    const g = await guard();
+    if (g) return { stage: g };
+    const find = page.locator('form[name="search"] select[name="find"]');
+    const value = page.locator('form[name="search"] input[name="value"]');
+    if ((await find.count()) !== 1 || (await value.count()) !== 1)
+      return { stage: "search_form_mismatch", reason: "fields_missing" };
+    if ((await find.inputValue()) !== q.find) return { stage: "search_form_mismatch", reason: "find" };
+    if ((await value.inputValue()) !== q.value) return { stage: "search_form_mismatch", reason: "value" };
+
+    const body = page.locator(P.listBodySelector);
+    if ((await body.count()) !== 1) return { stage: "list_missing" };
+    const rows = body.locator(":scope > tr");
+    const n = await rows.count();
+    const text = n ? await body.innerText() : "";
+    // 찾은 줄에 그 신청서 번호나 운송장 번호가 보여야 이 묶음으로 본다
+    const mine = n > 0 && q.keys.some((k) => k && text.includes(k));
+    if (!mine) { results.push({ bundle_id: q.bundle_id, found: false }); continue; }
+
+    let stateText = "";
+    for (const w of P.stageWords) {
+      const re = new RegExp(w.split("").join("\\s*"));
+      if (re.test(text)) stateText = w;  // 뒤(늦은 단계)에 있는 것이 이긴다
+    }
+    let arrived = 0;
+    for (let i = 0; i < n; i++) {
+      const t = await rows.nth(i).innerText();
+      if (/입고\s*완료|무게\s*측정|결제|출고/.test(t) && !/입고\s*대기/.test(t)) arrived++;
+    }
+    const weight = (text.match(/(\d+(?:\.\d+)?)\s*kg/i) || [])[0] || "";
+    const feeNear = text.match(/배송비[^\d\n]{0,20}([\d,]{3,})\s*(KRW|원)?/);
+    const feeAny = text.match(/([\d,]{3,})\s*KRW/);
+    const fee = feeNear ? feeNear[1] + (feeNear[2] || "원") : feeAny ? feeAny[0] : "";
+    let carrier = "";
+    const krNos = [];
+    for (const c of P.carriers) {
+      const re = new RegExp(c + "[^\\d\\n]{0,20}(\\d{10,14})", "g");
+      let m;
+      while ((m = re.exec(text))) { carrier = c; if (!krNos.includes(m[1])) krNos.push(m[1]); }
+    }
+    const requestNos = [...new Set(text.match(/\bGR\d{6,}\b/g) || [])];
+    // 입고 사진: 줄 안의 사진과 '입고사진' 링크 주소만 모은다(누르지 않는다)
+    const photos = [];
+    const base = page.url();
+    const add = (u) => {
+      try {
+        const abs = new URL(u, base).href;
+        if (/^https?:/.test(abs) && !/icon|btn|blank|logo/i.test(abs) && !photos.includes(abs)) photos.push(abs);
+      } catch (e) {}
+    };
+    const imgs = body.locator("img");
+    for (let i = 0; i < (await imgs.count()); i++) add((await imgs.nth(i).getAttribute("src")) || "");
+    const links = body.locator('a:has-text("입고사진"), button:has-text("입고사진"), [onclick*="photo" i], [onclick*="img" i]');
+    for (let i = 0; i < (await links.count()); i++) {
+      const el = links.nth(i);
+      const href = (await el.getAttribute("href")) || "";
+      if (href && !href.startsWith("javascript")) add(href);
+      const onclick = (await el.getAttribute("onclick")) || "";
+      for (const m of onclick.match(/['"]([^'"]+\.(?:jpe?g|png|gif|webp)[^'"]*)['"]/gi) || []) add(m.slice(1, -1));
+    }
+    results.push({
+      bundle_id: q.bundle_id, found: true, state_text: stateText, arrived_count: arrived, photos: photos.slice(0, 30),
+      weight_text: weight, fee_text: fee, kr_carrier: carrier, kr_tracking_nos: krNos, request_nos: requestNos,
+    });
+  }
+  return { stage: "read", bundles: results };
+})();
+console.log(JSON.stringify(out));
+"""
+
+
+def status_targets(bundles: list[dict], today: date | None = None) -> list[dict]:
+    """묶음마다 찾을 주소: 신청서 번호가 있으면 그것(or_gr_code), 없으면 첫 운송장 번호(it_local_invoice)."""
+    targets = []
+    for b in bundles:
+        request_no = str(b.get("request_no") or "").strip()
+        tracking = [str(t) for t in b.get("tracking_nos") or [] if str(t).strip()]
+        if request_no:
+            find, value = FIND_REQUEST_NO, request_no
+        elif tracking:
+            find, value = SEARCH_FIND, tracking[0]
+        else:
+            continue
+        targets.append(
+            {
+                "bundle_id": b.get("bundle_id"),
+                "find": find,
+                "value": value,
+                "url": search_url(value, today, find=find),
+                "keys": [k for k in [request_no, *tracking] if k],
+            }
+        )
+    return targets
+
+
+def status_script(targets: list[dict]) -> str:
+    return _script(
+        _STATUS_JS,
+        {
+            "targets": targets,
+            "listBodySelector": LIST_BODY_SELECTOR,
+            "stageWords": STAGE_WORDS,
+            "carriers": KR_CARRIERS,
+        },
+    )
+
+
+_READ_KEYS = (
+    "bundle_id",
+    "found",
+    "state_text",
+    "arrived_count",
+    "photos",
+    "weight_text",
+    "fee_text",
+    "kr_carrier",
+    "kr_tracking_nos",
+    "request_nos",
+)
+
+
+def run_status(job: dict, ctx) -> Outcome:
+    """에이셉 신청 내역에서 묶음 상태를 읽는다(읽기만). 다시 해도 되는 일이라 오류는 failed."""
+    bundles = (job.get("payload") or {}).get("bundles") or []
+    targets = status_targets(bundles)
+    if not targets:
+        return _fail("bad_payload", "찾을 묶음(신청서 번호·운송장 번호)이 없어요.")
+    read = parse(ctx.aside_repl(status_script(targets), timeout_s=60 + 30 * len(targets)))
+    stage = read.get("stage", "")
+    if stop := _stop_for_guard(stage):
+        return stop
+    if stage == "search_form_mismatch":
+        return _fail(stage, "신청 내역 검색 화면이 알던 것과 달라 멈췄어요.", reason=read.get("reason", ""))
+    if stage == "list_missing":
+        return _fail(stage, "신청 내역 목록을 찾지 못해 멈췄어요. 화면이 바뀌었는지 확인해야 해요.")
+    if stage != "read":
+        return _fail("status", "신청 내역을 읽지 못했어요.", error=read.get("error", ""))
+    wanted = {t["bundle_id"] for t in targets}
+    results = [
+        {k: r[k] for k in _READ_KEYS if k in r}
+        for r in read.get("bundles") or []
+        if isinstance(r, dict) and r.get("bundle_id") in wanted
+    ]
+    found = sum(1 for r in results if r.get("found"))
+    missing = len(wanted) - found
+    message = f"묶음 {found}개 상태를 읽었어요."
+    if missing:
+        message += f" 신청 내역에서 못 찾은 묶음 {missing}개."
+    return Outcome("done", message, {"stage": "read", "bundles": results})
+
+
+HANDLERS = {"asap_upload": run_upload, "asap_status": run_status}

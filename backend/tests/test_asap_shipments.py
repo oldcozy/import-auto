@@ -1,0 +1,306 @@
+"""배송 상태 읽기(서버)와 배송내역 API·할 일 테스트. 실제 Aside·에이셉에는 접속하지 않는다.
+
+알림 키가 없으므로 notify는 notify._sent_for_tests에 남는다.
+"""
+
+import json
+from datetime import datetime, timedelta
+
+import pytest
+
+from app import models, notify, schedule
+from app.asap import status
+from app.db import SessionLocal
+from tests.conftest import login, make_user
+from tests.test_asap_bundles import FAKE_CUSTOMS_NO, RECIPIENT, add, make_order, new_bundle, setup_settings
+from tests.test_asap_upload import AGENT, set_profile
+
+GR = "GR0000000001"
+
+
+@pytest.fixture(autouse=True)
+def clear_sent():
+    notify._sent_for_tests.clear()
+    yield
+
+
+def applied_bundle(client, pdd_order_no="SAMPLE-0001") -> dict:
+    """에이셉에 신청한(applied) 묶음 하나."""
+    b = new_bundle(client)
+    add(client, b["id"], make_order(pdd_order_no=pdd_order_no, tracking_no="SF0000000000001"))
+    assert client.post(f"/api/bundles/{b['id']}/excel").status_code == 200
+    r = client.put(f"/api/bundles/{b['id']}", json={"status": "applied"})
+    assert r.json()["status"] == "applied"
+    return b
+
+
+@pytest.fixture
+def shipping(logged_in):
+    set_profile()
+    setup_settings(logged_in)
+    return logged_in, applied_bundle(logged_in)
+
+
+def claim_status(client) -> dict:
+    r = client.post("/api/agent/jobs/claim", json={"kinds": ["asap_status"]}, headers=AGENT)
+    job = r.json()["job"]
+    assert job is not None and job["kind"] == "asap_status"
+    return job
+
+
+def send(client, job_id: int, result: dict, status_: str = "done", message: str = ""):
+    r = client.post(
+        f"/api/agent/jobs/{job_id}/result",
+        json={"status": status_, "result": result, "message": message},
+        headers=AGENT,
+    )
+    assert r.status_code == 200, r.text
+
+
+def read(bundle_id: int, **kw) -> dict:
+    base = {"bundle_id": bundle_id, "found": True, "state_text": "입고대기"}
+    base.update(kw)
+    return {"stage": "read", "bundles": [base]}
+
+
+def bundle_row(bundle_id: int) -> models.Bundle:
+    with SessionLocal() as s:
+        return s.get(models.Bundle, bundle_id)
+
+
+def sent_titles() -> list[str]:
+    return [n["title"] for n in notify._sent_for_tests]
+
+
+# ---------------------------------------------------------------- 작업 만들기
+
+
+def test_applied_at_recorded_and_cleared(shipping):
+    client, b = shipping
+    assert bundle_row(b["id"]).applied_at is not None
+    client.put(f"/api/bundles/{b['id']}", json={"status": "excel_made"})
+    assert bundle_row(b["id"]).applied_at is None
+
+
+def test_schedule_registered_three_times_a_day():
+    assert "asap_status" in schedule._tasks
+    assert schedule._tasks["asap_status"][0] == ["09:00", "13:00", "18:00"]
+
+
+def test_scheduled_run_enqueues_once_per_user_with_profile(shipping):
+    client, b = shipping
+    make_user("me")  # 프로필·묶음 없음 → 건너뜀
+    with SessionLocal() as s:
+        status.run_scheduled(s)
+        status.run_scheduled(s)  # 진행 중이면 새로 만들지 않는다
+        s.commit()
+        jobs = s.query(models.Job).filter_by(kind="asap_status").all()
+    assert len(jobs) == 1
+    payload = json.loads(jobs[0].payload)
+    assert payload["bundles"][0]["bundle_id"] == b["id"]
+    assert payload["bundles"][0]["tracking_nos"] == ["SF0000000000001"]
+    for secret in [FAKE_CUSTOMS_NO, *RECIPIENT.values()]:
+        assert secret not in jobs[0].payload
+
+
+def test_refresh_now(shipping):
+    client, b = shipping
+    r = client.post("/api/shipments/refresh")
+    assert r.status_code == 200
+    assert r.json()["status_job"]["status"] == "queued"
+    assert client.post("/api/shipments/refresh").status_code == 200  # 같은 작업
+    with SessionLocal() as s:
+        assert s.query(models.Job).filter_by(kind="asap_status").count() == 1
+
+
+def test_refresh_needs_profile_and_bundles(logged_in):
+    assert logged_in.post("/api/shipments/refresh").status_code == 400  # 프로필 없음
+    set_profile()
+    r = logged_in.post("/api/shipments/refresh")
+    assert r.status_code == 400 and "신청한 묶음" in r.json()["detail"]
+
+
+# ---------------------------------------------------------------- 결과 반영·알림
+
+
+def test_arrival_then_payment_then_shipped(shipping):
+    client, b = shipping
+    client.post("/api/shipments/refresh")
+    send(
+        client,
+        claim_status(client)["id"],
+        read(b["id"], state_text="입고완료", arrived_count=1, photos=["https://asap-china.com/data/p1.jpg"], weight_text="3.2kg"),
+    )
+    row = bundle_row(b["id"])
+    assert row.status == "arrived" and row.arrived_at is not None and row.asap_state == "입고완료"
+    assert json.loads(row.photos_json) == ["https://asap-china.com/data/p1.jpg"]
+    assert sent_titles() == ["창고에 도착했어요"]
+    assert notify._sent_for_tests[0]["url"] == "/shipments"
+
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="결제대기", fee_text="27,450KRW"))
+    assert bundle_row(b["id"]).status == "payment_wait"
+    note = notify._sent_for_tests[-1]
+    assert note["title"] == "배송비를 결제해 주세요"
+    assert "27,450KRW" in note["body"] and "보관료" in note["body"] and "에이셉에서" in note["body"]
+
+    client.post("/api/shipments/refresh")
+    send(
+        client,
+        claim_status(client)["id"],
+        read(b["id"], state_text="출고완료", kr_carrier="CJ대한통운", kr_tracking_nos=["000000000001", "000000000002"]),
+    )
+    row = bundle_row(b["id"])
+    assert row.status == "shipped" and row.shipped_at is not None
+    assert row.kr_tracking_no == "000000000001,000000000002"
+    assert notify._sent_for_tests[-1]["title"] == "한국으로 출발했어요"
+    assert "CJ대한통운 000000000001" in notify._sent_for_tests[-1]["body"]
+
+
+def test_no_notice_without_change_and_never_backwards(shipping):
+    client, b = shipping
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="출고완료"))
+    count = len(notify._sent_for_tests)
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="입고완료"))  # 뒤로 가지 않는다
+    assert bundle_row(b["id"]).status == "shipped"
+    assert len(notify._sent_for_tests) == count
+
+
+def test_kr_tracking_alone_means_shipped(shipping):
+    client, b = shipping
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="", kr_tracking_nos=["000000000003"]))
+    assert bundle_row(b["id"]).status == "shipped"
+
+
+def test_read_values_are_filtered(shipping):
+    client, b = shipping
+    client.post("/api/shipments/refresh")
+    send(
+        client,
+        claim_status(client)["id"],
+        read(
+            b["id"],
+            photos=["javascript:alert(1)", "https://asap-china.com/data/ok.jpg", 5],
+            kr_tracking_nos=["010-1234", "abc"],  # 전화번호 같은 짧은 숫자·글자는 버린다
+            state_text="입고대기" + "x" * 100,
+            secret_name="홍길동",
+        ),
+    )
+    row = bundle_row(b["id"])
+    assert json.loads(row.photos_json) == ["https://asap-china.com/data/ok.jpg"]
+    assert row.kr_tracking_no == "" and row.status == "applied"
+    assert len(row.asap_state) == 50
+
+
+def test_not_found_and_foreign_bundles_ignored(shipping):
+    client, b = shipping
+    other = new_bundle(client)  # draft, 작업에 없음
+    client.post("/api/shipments/refresh")
+    job = claim_status(client)
+    send(
+        client,
+        job["id"],
+        {"stage": "read", "bundles": [{"bundle_id": b["id"], "found": False}, {"bundle_id": other["id"], "found": True, "state_text": "출고완료"}]},
+    )
+    assert bundle_row(b["id"]).status == "applied" and bundle_row(b["id"]).asap_synced_at is not None
+    assert bundle_row(other["id"]).status == "draft"
+
+
+def test_failed_job_changes_nothing(shipping):
+    client, b = shipping
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], {"stage": "login", "need_admin": True}, status_="failed", message="로그인")
+    assert bundle_row(b["id"]).status == "applied"
+
+
+# ---------------------------------------------------------------- 배송내역 화면 API
+
+
+def _ship(client, b):
+    client.post("/api/shipments/refresh")
+    send(
+        client,
+        claim_status(client)["id"],
+        read(b["id"], state_text="출고완료", kr_carrier="CJ대한통운", kr_tracking_nos=["000000000001"]),
+    )
+
+
+def test_shipments_list_and_received(shipping):
+    client, b = shipping
+    data = client.get("/api/shipments").json()
+    assert [x["id"] for x in data["active"]] == [b["id"]] and data["received"] == []
+    assert data["check_times"] == ["09:00", "13:00", "18:00"]
+    # 출고 전에는 [받았어요] 못 누름
+    assert client.post(f"/api/shipments/{b['id']}/received").status_code == 400
+
+    _ship(client, b)
+    item = client.get("/api/shipments").json()["active"][0]
+    assert item["kr_tracking"][0]["number"] == "000000000001"
+    assert item["kr_tracking"][0]["url"].startswith("https://trace.cjlogistics.com/")
+
+    data = client.post(f"/api/shipments/{b['id']}/received").json()
+    assert data["active"] == [] and data["received"][0]["id"] == b["id"]
+    assert data["received"][0]["received_at"]
+    # 상태 읽기가 와도 받은 것은 그대로
+    data = client.delete(f"/api/shipments/{b['id']}/received").json()
+    assert data["active"][0]["status"] == "shipped" and data["active"][0]["received_at"] is None
+
+
+def test_shipments_other_user(client, user):
+    make_user("me")
+    login(client, "mom")
+    setup_settings(client)
+    b = applied_bundle(client)
+    login(client, "me")
+    assert client.get("/api/shipments").json()["active"] == []
+    assert client.post(f"/api/shipments/{b['id']}/received").status_code == 404
+
+
+def test_draft_bundle_is_not_a_shipment(logged_in):
+    b = new_bundle(logged_in)
+    assert logged_in.post(f"/api/shipments/{b['id']}/received").status_code == 400
+
+
+# ---------------------------------------------------------------- 처음 화면 할 일
+
+
+def todo(client) -> list[dict]:
+    return client.get("/api/asap/todo").json()["items"]
+
+
+def test_todo_photos_fee_and_receive(shipping):
+    client, b = shipping
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="입고완료"))
+    [photo] = [i for i in todo(client) if "사진" in i["title"]]
+    assert photo["level"] == "action" and photo["url"] == "/shipments"
+
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="결제대기", fee_text="27,450KRW"))
+    [fee] = [i for i in todo(client) if "배송비" in i["title"]]
+    assert fee["level"] == "action" and "27,450KRW" in fee["detail"]
+
+    _ship(client, b)
+    [coming] = [i for i in todo(client) if "오는 중" in i["title"]]
+    assert coming["level"] == "wait"
+    with SessionLocal() as s:
+        s.get(models.Bundle, b["id"]).shipped_at = datetime.now() - timedelta(days=8)
+        s.commit()
+    [ask] = [i for i in todo(client) if "받았나요" in i["title"]]
+    assert ask["level"] == "action"
+    client.post(f"/api/shipments/{b['id']}/received")
+    assert not any(i["url"] == "/shipments" for i in todo(client))
+
+
+def test_status_rules():
+    assert status.status_for("미트레킹 입고대기") == "applied"
+    assert status.status_for("입고완료") == "arrived"
+    assert status.status_for("무게측정") == "arrived"
+    assert status.status_for("결제대기") == "payment_wait"
+    assert status.status_for("결제확인중") == "shipping_paid"
+    assert status.status_for("출고준비") == "shipping_paid"
+    assert status.status_for("출고완료") == "shipped"
+    assert status.status_for("모르는 글") is None

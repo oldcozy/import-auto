@@ -24,7 +24,7 @@ from app import models
 from app.agent import jobs
 from app.agent.routes import agent_state, require_agent
 from app import notify
-from app.asap import service, todo, upload
+from app.asap import service, status, todo, upload
 from app.asap.excel import ExcelError
 from app.asap.rules import SHIP_INCHEON, SHIP_PYEONGTAEK, Purpose, check_personal_customs_no
 from app.auth import current_user
@@ -360,6 +360,7 @@ def update_bundle(
                 raise HTTPException(400, "엑셀을 먼저 받아 주세요.")
             raise HTTPException(400, "지금은 그 상태로 바꿀 수 없어요.")
         bundle.status = body.status
+        bundle.applied_at = datetime.now().replace(microsecond=0) if body.status == "applied" else None
 
     session.commit()
     return _detail(session, user, bundle_id)
@@ -562,3 +563,84 @@ def agent_excel(bundle_id: int, job: int, session: Session = Depends(get_session
     if upload.fingerprint(result.content) != jobs.loads(row.payload).get("sha256"):
         raise HTTPException(409, "승인한 뒤 묶음이나 신청 정보가 바뀌었어요. 앱에서 다시 올려 주세요.")
     return Response(content=result.content, media_type="application/vnd.ms-excel")
+
+
+# ---------------------------------------------------------------- 배송내역(에이셉에 신청한 뒤)
+
+
+@router.get("/shipments")
+def list_shipments(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    """배송내역: 에이셉에 신청한 묶음(진행 중)과 받은 것(최근 것부터)."""
+    jobs.mark_stale(session)
+    session.commit()
+    rows = session.scalars(
+        select(models.Bundle)
+        .where(models.Bundle.owner_id == user.id, models.Bundle.status.in_((*status.TRACKED, "received")))
+        .options(selectinload(models.Bundle.orders).selectinload(models.Order.items))
+        .order_by(models.Bundle.id.desc())
+    ).all()
+    now = datetime.now()
+    active = [status.shipment_out(b, now) for b in rows if b.status != "received"]
+    received = sorted(
+        (status.shipment_out(b, now) for b in rows if b.status == "received"),
+        key=lambda x: x["received_at"] or "",
+        reverse=True,
+    )
+    agent = agent_state()
+    return {
+        "active": active,
+        "received": received,
+        "status_job": status.job_view(status.latest_job(session, user.id)),
+        "check_times": status.TIMES,
+        "agent_online": agent["online"],
+        "has_aside_profile": bool(user.aside_profile),
+    }
+
+
+@router.post("/shipments/refresh")
+def refresh_shipments(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    """[지금 확인하기]: 에이셉 신청 내역을 읽는 작업을 줄 세운다(읽기만)."""
+    if not user.aside_profile:
+        _tell_admins_once(session, f"profile:{user.id}", "자동 도우미 프로필이 없어요", f"계정 {user.username}: set-profile이 필요해요")
+        session.commit()
+        raise HTTPException(400, NO_PROFILE_MESSAGE)
+    job = status.enqueue_for(session, user)
+    if job is None:
+        raise HTTPException(400, "에이셉에 신청한 묶음이 없어요.")
+    session.commit()
+    return list_shipments(user, session)
+
+
+def _get_shipment(session: Session, user: models.User, bundle_id: int) -> models.Bundle:
+    bundle = _get_bundle(session, user, bundle_id)
+    if bundle.status not in (*status.TRACKED, "received"):
+        raise HTTPException(400, "에이셉에 신청한 묶음이 아니에요.")
+    return bundle
+
+
+@router.post("/shipments/{bundle_id}/received")
+def mark_received(
+    bundle_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)
+) -> dict:
+    """[받았어요]: 출고된 묶음을 '받은 것'으로 넘긴다."""
+    bundle = _get_shipment(session, user, bundle_id)
+    if bundle.status != "shipped":
+        raise HTTPException(400, "한국으로 출발한 뒤에 [받았어요]를 누를 수 있어요.")
+    bundle.status = "received"
+    bundle.received_at = datetime.now().replace(microsecond=0)
+    session.commit()
+    return list_shipments(user, session)
+
+
+@router.delete("/shipments/{bundle_id}/received")
+def undo_received(
+    bundle_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)
+) -> dict:
+    """되돌리기: 받은 것을 다시 '오는 중'으로."""
+    bundle = _get_shipment(session, user, bundle_id)
+    if bundle.status != "received":
+        raise HTTPException(400, "받은 것으로 표시한 묶음이 아니에요.")
+    bundle.status = "shipped"
+    bundle.received_at = None
+    session.commit()
+    return list_shipments(user, session)

@@ -81,6 +81,7 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
             bundle.asap_request_no = request_no
         if bundle.status in ("draft", "excel_made"):
             bundle.status = "applied"
+            bundle.applied_at = jobs.now()
     # 시험 올리기(ready), 이미 신청됨, 실패, 확인 필요는 묶음 상태를 바꾸지 않는다.
     # ready면 앱에서 [에이셉에 신청하기]로, 나머지는 신청 내역을 보고 [에이셉에 올렸어요]로 사람이 이어 간다.
     title, body = result_notice(bundle, job, status, result)

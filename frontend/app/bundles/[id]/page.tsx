@@ -270,6 +270,12 @@ export default function BundleDetailPage() {
           </li>
         ))}
       </ol>
+      {!editable && (
+        <Link href="/shipments" className="card link-card">
+          <strong>배송내역에서 보기</strong>
+          <span className="card-sub">창고 도착·입고 사진·배송비·한국 운송장을 따라가요.</span>
+        </Link>
+      )}
       <p>
         주문 {bundle.order_count}건 · <strong>¥{bundle.total_cny}</strong>{" "}
         <span className="muted">(약 {bundle.approx_usd}달러)</span>
