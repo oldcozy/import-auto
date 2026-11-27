@@ -212,3 +212,11 @@ textarea { min-height: 96px; }
 .install-help { position: fixed; inset: 0; z-index: 90; background: rgba(0, 0, 0, 0.5); display: flex; align-items: flex-end; padding: 16px; }
 .install-help .card { width: 100%; max-width: 640px; margin: 0 auto calc(8px + env(safe-area-inset-bottom)); }
 .install-help ol { padding-left: 20px; margin: 10px 0 0; line-height: 1.8; }
+
+/* 체크 카드 안 내용 칸: 줄어들 수 있게(min-width 0) 해서 사진 줄은 카드 안에서 옆으로 밀리고 제목은 줄을 바꾼다
+   (2026-11-27: 사진 10장 후보에서 사진과 제목이 카드 밖으로 길게 넘침) */
+.check-row { min-width: 0; }
+.check-row > .body, .media > .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.body .body { gap: 2px; }
+.thumbs { max-width: 100%; min-width: 0; scrollbar-width: thin; }
+.card { min-width: 0; overflow-wrap: anywhere; }
