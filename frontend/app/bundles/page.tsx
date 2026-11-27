@@ -39,12 +39,12 @@ export default function BundlesPage() {
   return (
     <main>
       <div className="page-head">
-        <h1>묶음·신청</h1>
+        <h1>한 번에 보낼 묶음</h1>
         <Link href="/asap/settings" className="btn ghost small">
           신청 정보
         </Link>
       </div>
-      <p className="muted">한 묶음이 에이셉 신청서 한 장이에요. 주문을 묶어서 엑셀을 받아요.</p>
+      <p className="muted">한 묶음이 에이셉 신청서 한 장이에요. 같이 보낼 주문을 묶어서 에이셉에 올려요.</p>
 
       <div className="actions">
         <button type="button" className="btn primary grow" disabled={busy} onClick={() => create("personal")}>
@@ -74,7 +74,7 @@ export default function BundlesPage() {
               </span>
               {b.tracking_problem_count > 0 && (
                 <div className="row">
-                  <span className="badge error">트래킹 없는 주문 {b.tracking_problem_count}건</span>
+                  <span className="badge error">운송장 번호 없는 주문 {b.tracking_problem_count}건</span>
                 </div>
               )}
             </Link>

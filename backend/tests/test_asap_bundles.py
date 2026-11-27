@@ -341,9 +341,9 @@ def test_missing_tracking_can_be_added_but_blocks_excel(logged_in):
     errors = detail["check"]["errors"]
     no = b["bundle_no"]
     # 한 주문의 물건 두 줄이어도 한 번만
-    assert sum(e.startswith(f"묶음 {no} 주문 SAMPLE-0002: 트래킹 번호가 없어요") for e in errors) == 1
+    assert sum(e.startswith(f"묶음 {no} 주문 SAMPLE-0002: 운송장 번호가 없어요") for e in errors) == 1
     # 주문번호가 없으면 첫 물건 이름으로
-    assert any(e.startswith(f"묶음 {no} 주문 Cotton T-shirt 1: 트래킹 번호 형식") for e in errors)
+    assert any(e.startswith(f"묶음 {no} 주문 Cotton T-shirt 1: 운송장 번호 형식") for e in errors)
     assert detail["check"]["can_download"] is False
     assert logged_in.get("/api/bundles").json()[0]["tracking_problem_count"] == 2
 
