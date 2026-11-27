@@ -7,6 +7,7 @@ import { api } from "../lib/api";
 // 맨 위 막대와 아래 탭. 탭을 늘리려면 메인에 요청한다.
 const TABS = [
   { href: "/", label: "처음" },
+  { href: "/pick", label: "고르기" },
   { href: "/orders", label: "구매 목록" },
   { href: "/bundles", label: "묶음·신청" },
 ];
