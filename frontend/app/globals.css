@@ -206,3 +206,9 @@ textarea { min-height: 96px; }
 
 /* 긴 제목을 자르지 않고 줄을 바꿔 다 보인다(.title-line은 한 줄 자르기) */
 .title-wrap { font-weight: 700; overflow-wrap: anywhere; word-break: keep-all; }
+
+/* 맨 위 막대 오른쪽 단추들, 아이폰 홈 화면 추가 안내 */
+.appbar-actions { display: flex; align-items: center; gap: 6px; }
+.install-help { position: fixed; inset: 0; z-index: 90; background: rgba(0, 0, 0, 0.5); display: flex; align-items: flex-end; padding: 16px; }
+.install-help .card { width: 100%; max-width: 640px; margin: 0 auto calc(8px + env(safe-area-inset-bottom)); }
+.install-help ol { padding-left: 20px; margin: 10px 0 0; line-height: 1.8; }

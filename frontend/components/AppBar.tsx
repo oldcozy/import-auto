@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { api } from "../lib/api";
+import InstallButton from "./InstallButton";
 
 // 맨 위 막대와 아래 탭. 탭을 늘리려면 메인에 요청한다.
 const TABS = [
@@ -29,9 +30,12 @@ export default function AppBar() {
         <Link href="/" className="appbar-title">
           루다
         </Link>
-        <button type="button" className="btn ghost small" onClick={logout}>
-          로그아웃
-        </button>
+        <div className="appbar-actions">
+          <InstallButton />
+          <button type="button" className="btn ghost small" onClick={logout}>
+            로그아웃
+          </button>
+        </div>
       </header>
       <nav className="tabbar" aria-label="메뉴">
         {TABS.map((tab) => (
