@@ -77,4 +77,77 @@ export const api = {
 
 // ---------------------------------------------------------------- 핀둬둬(pdd 에이전트)
 
+export type Purpose = "personal" | "business";
+
+/** 주문서의 물건 한 줄(에이셉 엑셀 한 줄). 돈은 "12.50" 같은 문자열이다. */
+export type OrderItemInput = {
+  title: string;
+  name_en: string;
+  hs_no: number | null;
+  hs_name: string;
+  unit_price_cny: string;
+  qty: number;
+  url: string;
+  image_url: string;
+  color: string;
+  size: string;
+  option3: string;
+  option4: string;
+  memo: string;
+};
+
+export type OrderItem = OrderItemInput & { id: number; line_total_cny: string };
+
+export type OrderInput = {
+  purpose: Purpose;
+  pdd_order_no: string;
+  carrier: string;
+  tracking_no: string;
+  local_shipping_cny: string;
+  service_fee_cny: string;
+  paid_total_cny: string | null;
+  note: string;
+  items: OrderItemInput[];
+};
+
+export type Order = Omit<OrderInput, "items"> & {
+  id: number;
+  status: string;
+  bundle_id: number | null;
+  bundle_no: string | null;
+  items: OrderItem[];
+  items_total_cny: string;
+  total_cny: string;
+  /** 에이셉 엑셀에 필요한데 빈 칸(예: "영문상품명", "품목번호") */
+  excel_missing: string[];
+  created_at: string | null;
+  updated_at: string | null;
+};
+
+export type OrderFilter = { purpose?: Purpose; status?: string; unbundled?: boolean };
+
+export const pddApi = {
+  orders: (filter: OrderFilter = {}) => {
+    const params = new URLSearchParams();
+    if (filter.purpose) params.set("purpose", filter.purpose);
+    if (filter.status) params.set("status", filter.status);
+    if (filter.unbundled) params.set("unbundled", "true");
+    const query = params.toString();
+    return request<Order[]>(`/api/orders${query ? `?${query}` : ""}`);
+  },
+  order: (id: number) => request<Order>(`/api/orders/${id}`),
+  createOrder: (body: OrderInput) =>
+    request<Order>("/api/orders", { method: "POST", body: JSON.stringify(body) }),
+  updateOrder: (id: number, body: OrderInput) =>
+    request<Order>(`/api/orders/${id}`, { method: "PUT", body: JSON.stringify(body) }),
+  deleteOrder: (id: number) => request<void>(`/api/orders/${id}`, { method: "DELETE" }),
+};
+
+export const PURPOSE_LABEL: Record<Purpose, string> = { personal: "개인용", business: "판매용" };
+
+/** 에이셉 품목번호 조회 창 주소. 사람이 직접 찾는다. */
+export function hsCodeSearchUrl(keyword: string): string {
+  return `https://asap-china.com/service/hs_code_pop.php?value=${encodeURIComponent(keyword)}`;
+}
+
 // ---------------------------------------------------------------- 에이셉(asap 에이전트)
