@@ -1,8 +1,8 @@
 """고르기(pdd_pick)와 핀둬둬 설정. 계약은 docs/tasks/pdd-pick-pay.md.
 
 화면
-- GET  /api/pdd/settings, PUT /api/pdd/settings   → Aside 결제 스위치(기본 꺼짐)와 결제 한도 3개
-- POST /api/picks {prompt, max_count, purpose}     → 요청 저장 + pdd_pick 작업. 진행 중이면 409
+- GET  /api/pdd/settings, PUT /api/pdd/settings   → Aside 결제 스위치(기본 꺼짐). 결제 금액 한도는 없다(2026-11-27 사용자)
+- POST /api/picks {prompt, max_count}              → 요청 저장 + pdd_pick 작업. 진행 중이면 409. 용도는 항상 개인용
 - GET  /api/picks/current                           → 최근 고르기, 후보, 작업 상태, 막는 이유, 설정
 - GET  /api/picks/{id}
 - PATCH /api/picks/candidates/{id} {status, chosen_option, chosen_qty} → 빼기·되살리기, 옵션·수량 기억
@@ -15,7 +15,7 @@
 
 import json
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Literal
+from typing import Literal
 from urllib.parse import parse_qs, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -40,8 +40,6 @@ MAX_QTY = 99
 CENT = Decimal("0.01")
 MAX_PRICE = Decimal("1000000")
 
-Purpose = Literal["personal", "business"]
-LimitMoney = Annotated[Decimal, Field(gt=0, le=1000000, max_digits=12, decimal_places=2)]
 
 
 # ---------------------------------------------------------------- 설정
@@ -60,13 +58,25 @@ def _money(value: Decimal | None) -> str | None:
     return None if value is None else str(Decimal(value).quantize(CENT))
 
 
+# 고르기 기본 기준(docs/tasks/pdd-pick-pay.md 0절). 요청사항과 별개로 늘 지키며, 지시문에 요청사항보다 먼저 넣는다.
+DEFAULT_PICK_CRITERIA = """1. 판매점: 주문량(已拼/销量)이 많은 판매점 위주로 고른다. 판매점 평점이나 후기가 나쁜 곳은 뺀다(가짜·불량·늦은 발송·설명과 다름 후기가 많은 곳).
+2. 상품 후기: 판매량이 많고 후기가 괜찮은 상품 위주로 고른다. 후기가 거의 없는 상품은 되도록 뺀다.
+3. 가격: 같은 상품이나 거의 같은 상품을 몇 군데 비교한다. 비교한 것보다 너무 비싼 곳은 뺀다. 너무 싼데 후기가 나쁜 것도 뺀다.
+4. 후보마다 판매점 정보(shop_text: 판매점 이름·주문량·평점 등 화면 글)와 가격 비교 한 줄(price_note: 예 "비슷한 상품 ¥35~¥48 중 ¥39")을 남긴다."""
+MAX_CRITERIA = 4000
+
+
+def effective_criteria(settings: models.PddSettings) -> str:
+    return (settings.pick_criteria or "").strip() or DEFAULT_PICK_CRITERIA
+
+
 def settings_out(settings: models.PddSettings) -> dict:
     return {
         "auto_pay": bool(settings.auto_pay),
-        "limit_per_order_cny": _money(settings.limit_per_order_cny),
-        "limit_per_day_cny": _money(settings.limit_per_day_cny),
-        "limit_per_month_cny": _money(settings.limit_per_month_cny),
         "pick_prompt": settings.pick_prompt,
+        # 사람이 고친 기준(비면 기본 기준을 쓴다)과 기본 기준
+        "pick_criteria": settings.pick_criteria or "",
+        "default_pick_criteria": DEFAULT_PICK_CRITERIA,
     }
 
 
@@ -74,9 +84,8 @@ class SettingsIn(BaseModel):
     auto_pay: bool = False
     # 꺼져 있던 Aside 결제를 켤 때는 화면에서 한 번 더 확인하고 true로 보낸다.
     confirm_auto_pay: bool = False
-    limit_per_order_cny: LimitMoney
-    limit_per_day_cny: LimitMoney
-    limit_per_month_cny: LimitMoney
+    # 고르기 기본 기준. 빈 글자면 기본으로 되돌린다. 보내지 않으면(None) 그대로 둔다.
+    pick_criteria: str | None = Field(None, max_length=MAX_CRITERIA)
 
 
 @router.get("/pdd/settings")
@@ -93,12 +102,10 @@ def write_settings(
     settings = get_settings(session, user)
     if body.auto_pay and not settings.auto_pay and not body.confirm_auto_pay:
         raise HTTPException(400, "Aside가 Pay Now까지 누르게 하려면 한 번 더 확인해 주세요.")
-    if body.limit_per_order_cny > body.limit_per_day_cny or body.limit_per_day_cny > body.limit_per_month_cny:
-        raise HTTPException(400, "한도는 한 건 ≤ 하루 ≤ 한 달 순서로 적어 주세요.")
     settings.auto_pay = body.auto_pay
-    settings.limit_per_order_cny = body.limit_per_order_cny
-    settings.limit_per_day_cny = body.limit_per_day_cny
-    settings.limit_per_month_cny = body.limit_per_month_cny
+    if body.pick_criteria is not None:
+        text = body.pick_criteria.strip()
+        settings.pick_criteria = "" if text == DEFAULT_PICK_CRITERIA else text
     session.commit()
     return settings_out(settings)
 
@@ -202,6 +209,8 @@ def clean_candidates(raw: object, limit: int) -> tuple[list[dict], int]:
                 "rating_text": _text(item.get("rating_text"), 50),
                 "seller": _text(item.get("seller"), 200),
                 "reason": _text(item.get("reason"), 1000),
+                "shop_text": _text(item.get("shop_text"), 300),
+                "price_note": _text(item.get("price_note"), 300),
             }
         )
     return kept, dropped
@@ -227,8 +236,7 @@ jobs.on_result(PICK_KIND, handle_pick_result)
 class PickIn(BaseModel):
     prompt: str = Field(min_length=1, max_length=2000)
     max_count: int = Field(10, ge=1, le=MAX_CANDIDATES)
-    purpose: Purpose = "personal"
-
+    # 용도는 받지 않는다(2026-11-27 사용자: 고르기는 개인용). 판매용은 구매 목록에서 주문서마다 바꾼다.
 
 class CandidatePatch(BaseModel):
     status: Literal["new", "removed"] | None = None
@@ -250,6 +258,8 @@ def candidate_out(c: models.Candidate) -> dict:
         "rating_text": c.rating_text,
         "seller": c.seller,
         "reason": c.reason,
+        "shop_text": c.shop_text,
+        "price_note": c.price_note,
         "status": c.status,
         "chosen_option": c.chosen_option,
         "chosen_qty": c.chosen_qty,
@@ -336,11 +346,14 @@ def create_pick(body: PickIn, user: models.User = Depends(current_user), session
         raise HTTPException(400, "요청사항을 적어 주세요.")
     settings = get_settings(session, user)
     settings.pick_prompt = prompt
-    pick = models.PickRequest(owner_id=user.id, prompt=prompt, max_count=body.max_count, purpose=body.purpose)
+    pick = models.PickRequest(owner_id=user.id, prompt=prompt, max_count=body.max_count, purpose="personal")
     session.add(pick)
     session.flush()
     job = jobs.enqueue(
-        session, user, PICK_KIND, {"pick_id": pick.id, "prompt": prompt, "max_count": body.max_count}
+        session,
+        user,
+        PICK_KIND,
+        {"pick_id": pick.id, "criteria": effective_criteria(settings), "prompt": prompt, "max_count": body.max_count},
     )
     pick.job_id = job.id
     session.commit()

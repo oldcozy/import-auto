@@ -166,6 +166,14 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onDelete }: 
   const trackingInvalid = !trackingOk(order.tracking_no);
   const orderMoreOpen = Boolean(start.order.carrier || start.order.pdd_order_no || start.order.note);
 
+  // AI가 채운 칸 중 아직 그대로인 칸(바꾸면 저장할 때 서버가 '확인됨'으로 뺀다)
+  const aiLeft = (index: number, item: ItemDraft): string[] => {
+    const original = start.items[index];
+    const filled = initial?.items[index]?.ai_filled ?? [];
+    if (!original) return [];
+    return filled.filter((f) => f in item && item[f as keyof ItemDraft] === original[f as keyof ItemDraft]);
+  };
+
   const setField = (key: keyof OrderDraft, value: string) => setOrder((o) => ({ ...o, [key]: value }));
   const setItem = (index: number, key: keyof ItemDraft, value: string) =>
     setItems((list) => list.map((item, i) => (i === index ? { ...item, [key]: value } : item)));
@@ -285,6 +293,7 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onDelete }: 
           index={index}
           item={item}
           count={items.length}
+          ai={aiLeft(index, item)}
           onChange={(key, value) => setItem(index, key, value)}
           onRemove={() => setItems((list) => list.filter((_, i) => i !== index))}
         />
@@ -331,12 +340,15 @@ function ItemSection({
   index,
   item,
   count,
+  ai,
   onChange,
   onRemove,
 }: {
   index: number;
   item: ItemDraft;
   count: number;
+  /** AI가 채워 확인이 필요한 칸 */
+  ai: string[];
   onChange: (key: keyof ItemDraft, value: string) => void;
   onRemove: () => void;
 }) {
@@ -360,7 +372,9 @@ function ItemSection({
         </div>
 
         <div className="field required">
-          <label htmlFor={id("name_en")}>영문상품명</label>
+          <label htmlFor={id("name_en")}>
+            영문상품명 {ai.includes("name_en") && <span className="badge warn">확인 필요</span>}
+          </label>
           <input
             id={id("name_en")}
             placeholder="golf bag"
@@ -372,7 +386,9 @@ function ItemSection({
         </div>
 
         <div className="field required">
-          <label htmlFor={id("hs_no")}>품목번호</label>
+          <label htmlFor={id("hs_no")}>
+            품목번호 {ai.includes("hs_no") && <span className="badge warn">확인 필요</span>}
+          </label>
           <input
             id={id("hs_no")}
             className="mono"

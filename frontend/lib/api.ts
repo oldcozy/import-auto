@@ -114,7 +114,12 @@ export type OrderItemInput = {
   memo: string;
 };
 
-export type OrderItem = OrderItemInput & { id: number; line_total_cny: string };
+export type OrderItem = OrderItemInput & {
+  id: number;
+  line_total_cny: string;
+  /** AI가 채워 사람 확인이 필요한 칸(예: ["name_en", "hs_no"]) */
+  ai_filled: string[];
+};
 
 export type OrderInput = {
   purpose: Purpose;
@@ -142,11 +147,24 @@ export type Order = Omit<OrderInput, "items"> & {
   excel_missing: string[];
   /** 비어 있지 않으면 고치기·지우기를 막는다(결제 진행 중·결과 확인 필요). 서버가 준 이유 문구 */
   locked_reason: string;
+  /** manual(사람이 적음) / pick(앱 고르기·결제) / import(핀둬둬에서 가져옴) */
+  source: "manual" | "pick" | "import";
+  /** 핀둬둬 Track order 배송 상태 글 */
+  delivery_status: string;
+  synced_at: string | null;
+  /** AI가 채운 칸이 있어 확인이 필요하다 */
+  needs_review: boolean;
   created_at: string | null;
   updated_at: string | null;
 };
 
-export type OrderFilter = { purpose?: Purpose; status?: string; unbundled?: boolean; tracking?: "missing" };
+export type OrderFilter = {
+  purpose?: Purpose;
+  status?: string;
+  unbundled?: boolean;
+  tracking?: "missing";
+  review?: "needed";
+};
 
 export const pddApi = {
   orders: (filter: OrderFilter = {}) => {
@@ -155,6 +173,7 @@ export const pddApi = {
     if (filter.status) params.set("status", filter.status);
     if (filter.unbundled) params.set("unbundled", "true");
     if (filter.tracking) params.set("tracking", filter.tracking);
+    if (filter.review) params.set("review", filter.review);
     const query = params.toString();
     return request<Order[]>(`/api/orders${query ? `?${query}` : ""}`);
   },
@@ -164,10 +183,16 @@ export const pddApi = {
   updateOrder: (id: number, body: OrderInput) =>
     request<Order>(`/api/orders/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   deleteOrder: (id: number) => request<void>(`/api/orders/${id}`, { method: "DELETE" }),
+  /** [확인했어요]: AI가 채운 칸을 한 번에 확인 */
+  confirmAi: (id: number) => request<Order>(`/api/orders/${id}/confirm-ai`, { method: "POST" }),
+
+  // 핀둬둬에서 가져오기(docs/tasks/pdd-import.md)
+  importState: () => request<ImportState>("/api/pdd/import"),
+  startImport: () => request<ImportState>("/api/pdd/import", { method: "POST" }),
 
   // 고르기 → 목록 → [결제하기] (docs/tasks/pdd-pick-pay.md)
   pickState: () => request<PickState>("/api/picks/current"),
-  startPick: (body: { prompt: string; max_count: number; purpose: Purpose }) =>
+  startPick: (body: { prompt: string; max_count: number }) =>
     request<PickState>("/api/picks", { method: "POST", body: JSON.stringify(body) }),
   patchCandidate: (id: number, body: { status?: "new" | "removed"; chosen_option?: string; chosen_qty?: number }) =>
     request<Candidate>(`/api/picks/candidates/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
@@ -181,13 +206,36 @@ export const pddApi = {
 export type PddSettings = {
   /** Aside가 Pay Now까지 누르기. 꺼져 있으면 결제 화면 대조까지만 한다. */
   auto_pay: boolean;
-  limit_per_order_cny: string;
-  limit_per_day_cny: string;
-  limit_per_month_cny: string;
   pick_prompt: string;
+  /** 사람이 고친 고르기 기본 기준. 비었으면 default_pick_criteria를 쓴다 */
+  pick_criteria: string;
+  default_pick_criteria: string;
 };
 
-export type PddSettingsInput = Omit<PddSettings, "pick_prompt"> & { confirm_auto_pay?: boolean };
+export type PddSettingsInput = {
+  auto_pay: boolean;
+  confirm_auto_pay?: boolean;
+  /** 빈 글자면 기본으로 되돌림. 빼면 그대로 */
+  pick_criteria?: string;
+};
+
+export type ImportSummary = {
+  stage?: string;
+  created?: number;
+  filled?: number;
+  tracking_new?: number;
+  tracking_diff?: string[];
+  skipped?: { pending?: number; cancelled?: number };
+  invalid?: number;
+};
+
+export type ImportState = {
+  job: (AgentJob & { result: ImportSummary }) | null;
+  agent_online: boolean;
+  has_aside_profile: boolean;
+  /** [핀둬둬에서 가져오기]를 막는 이유. 비었으면 됨 */
+  block: string;
+};
 
 export type AgentJob = {
   id: number;
@@ -212,6 +260,10 @@ export type Candidate = {
   rating_text: string;
   seller: string;
   reason: string;
+  /** 판매점 정보(이름·주문량·평점 등 화면 글) */
+  shop_text: string;
+  /** 가격 비교 한 줄(예: 비슷한 상품 ¥35~¥48 중 ¥39) */
+  price_note: string;
   status: "new" | "removed" | "ordered";
   chosen_option: string;
   chosen_qty: number;
@@ -244,8 +296,6 @@ export type Pick = {
 };
 
 export type SpendInfo = {
-  spent_today_cny: string;
-  spent_month_cny: string;
   /** 아직 에이셉에 신청하지 않은 개인용 주문 합계(알림용, 막지 않음) */
   unsent_personal_cny: string;
   usd_per_cny: string;

@@ -56,20 +56,10 @@ export function checkoutBlocks(
   const noPrice = chosen.filter((c) => !c.price_cny || Number(c.price_cny) <= 0);
   if (noPrice.length) out.push(`가격을 모르는 물건은 결제할 수 없어요: ${names(noPrice)}`);
 
-  const s = state.settings;
-  const perOrder = Number(s.limit_per_order_cny);
-  const over = chosen.filter((c) => lineTotal(c, choices[c.id]) > perOrder);
-  if (over.length) out.push(`한 건 한도(¥${s.limit_per_order_cny})를 넘어요: ${names(over)}`);
+  // 결제 금액 한도(한 건·하루·한 달)는 없다(2026-11-27 사용자). 개인용 한 번 결제 150달러 미만만 본다.
   const est = estimate(chosen, choices, state);
-  if (state.spend) {
-    const today = Number(state.spend.spent_today_cny);
-    const month = Number(state.spend.spent_month_cny);
-    if (today + est.cny > Number(s.limit_per_day_cny) + 1e-9) {
-      out.push(`하루 한도(¥${s.limit_per_day_cny})를 넘어요. 오늘 이미 ¥${today.toFixed(2)}를 승인했어요.`);
-    }
-    if (month + est.cny > Number(s.limit_per_month_cny) + 1e-9) {
-      out.push(`한 달 한도(¥${s.limit_per_month_cny})를 넘어요. 이번 달 이미 ¥${month.toFixed(2)}를 승인했어요.`);
-    }
+  if (purpose === "personal" && est.usdPerCny <= 0) {
+    out.push("환율 설정이 없어 150달러 한도를 확인할 수 없어요. 관리자에게 알려 주세요.");
   }
   if (purpose === "personal" && est.usdPerCny > 0 && est.usd >= est.dutyFreeUsd) {
     const by = est.usd - est.dutyFreeUsd;

@@ -1,19 +1,22 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import ImportPanel from "../../components/pdd/ImportPanel";
 import { PURPOSE_LABEL, pddApi, type Order, type OrderFilter } from "../../lib/api";
 
-type FilterKey = "all" | "tracking" | "unbundled";
+type FilterKey = "all" | "tracking" | "review" | "unbundled";
 
 const FILTERS: { key: FilterKey; label: string; filter: OrderFilter }[] = [
   { key: "all", label: "전체", filter: {} },
   { key: "tracking", label: "트래킹 없음", filter: { tracking: "missing" } },
+  { key: "review", label: "확인 필요", filter: { review: "needed" } },
   { key: "unbundled", label: "묶음 안 됨", filter: { unbundled: true } },
 ];
 
 const EMPTY_TEXT: Record<FilterKey, string> = {
-  all: "아직 적은 주문이 없어요. [주문 적기]를 눌러 시작해요.",
+  all: "아직 주문이 없어요. [핀둬둬에서 가져오기]를 눌러 시작해요.",
+  review: "AI가 채워서 확인할 칸이 없어요.",
   tracking: "트래킹 번호가 빠진 주문이 없어요.",
   unbundled: "묶음에 안 넣은 주문이 없어요.",
 };
@@ -34,9 +37,11 @@ export default function OrdersPage() {
   const [orders, setOrders] = useState<Order[] | null>(null);
   const [error, setError] = useState("");
 
+  const [reload, setReload] = useState(0);
+  const refresh = useCallback(() => setReload((n) => n + 1), []);
+
   useEffect(() => {
     let alive = true;
-    setOrders(null);
     setError("");
     const filter = FILTERS.find((f) => f.key === filterKey)?.filter ?? {};
     pddApi.orders(filter).then(
@@ -46,16 +51,12 @@ export default function OrdersPage() {
     return () => {
       alive = false;
     };
-  }, [filterKey]);
+  }, [filterKey, reload]);
 
   return (
     <main>
-      <div className="page-head">
-        <h1>구매 목록</h1>
-        <Link href="/orders/new" className="btn primary">
-          주문 적기
-        </Link>
-      </div>
+      <h1>구매 목록</h1>
+      <ImportPanel onFinished={refresh} />
 
       <div className="chips" role="group" aria-label="걸러 보기">
         {FILTERS.map((f) => (
@@ -64,7 +65,10 @@ export default function OrdersPage() {
             type="button"
             className={f.key === filterKey ? "chip active" : "chip"}
             aria-pressed={f.key === filterKey}
-            onClick={() => setFilterKey(f.key)}
+            onClick={() => {
+              setOrders(null);
+              setFilterKey(f.key);
+            }}
           >
             {f.label}
           </button>
@@ -102,10 +106,12 @@ export default function OrdersPage() {
                       <span className="mono">{order.tracking_no}</span>
                     )}
                   </span>
+                  {order.delivery_status && <span className="card-sub">배송: {order.delivery_status}</span>}
                   <div className="card-sub row">
                     <span className={`badge ${order.purpose}`}>{PURPOSE_LABEL[order.purpose]}</span>
                     {order.bundle_no && <span className="badge">묶음 {order.bundle_no}</span>}
                     {order.locked_reason && <span className="badge warn">결제 중·확인 필요</span>}
+                    {order.needs_review && <span className="badge warn">확인 필요</span>}
                     {order.excel_missing.length > 0 && (
                       <span className="badge warn">엑셀에 필요한 칸이 비었어요</span>
                     )}
@@ -116,6 +122,13 @@ export default function OrdersPage() {
           );
         })}
       </div>
+
+      <div className="actions">
+        <Link href="/orders/new" className="btn small">
+          주문 적기
+        </Link>
+      </div>
+      <p className="muted">Aside가 못 읽은 주문(보안 확인, 앱에서만 산 주문)은 직접 적어요.</p>
     </main>
   );
 }

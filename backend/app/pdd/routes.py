@@ -7,6 +7,7 @@
 - 영문상품명·품목번호는 비어도 저장한다. 엑셀을 만들 때 asap가 막고, 목록에는 빈 칸을 알린다.
 """
 
+import json
 import re
 from datetime import datetime
 from decimal import Decimal
@@ -92,9 +93,29 @@ def _excel_missing(order: models.Order) -> list[str]:
     return missing
 
 
+ORDER_FIELDS = [f for f in OrderIn.model_fields if f != "items"]
+
+
+def _load_list(text: str | None) -> list[str]:
+    try:
+        value = json.loads(text or "[]")
+    except ValueError:
+        return []
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
+
+
+def _dump_list(values) -> str:
+    return json.dumps(sorted(set(values)), ensure_ascii=False)
+
+
+def _norm(value):
+    return str(Decimal(value).quantize(CENT)) if isinstance(value, Decimal) else value
+
+
 def _item_out(item: models.OrderItem) -> dict:
     out = {f: getattr(item, f) for f in ITEM_FIELDS}
     out["id"] = item.id
+    out["ai_filled"] = _load_list(item.ai_filled)
     out["unit_price_cny"] = _money(item.unit_price_cny)
     out["line_total_cny"] = _money(item.unit_price_cny * item.qty)
     return out
@@ -142,6 +163,11 @@ def _order_out(order: models.Order, paying: set[int] | frozenset = frozenset()) 
         "items_total_cny": _money(items_total),
         "total_cny": _money(items_total + (order.local_shipping_cny or Decimal("0"))),
         "excel_missing": _excel_missing(order),
+        "source": order.source,
+        "delivery_status": order.delivery_status,
+        "synced_at": _iso(order.synced_at),
+        # AI가 채워 사람 확인이 필요한 칸이 있는가(물건 줄의 ai_filled)
+        "needs_review": any(_load_list(i.ai_filled) for i in order.items),
         # 비어 있지 않으면 고치기·지우기를 막는다(화면은 이 문구를 보인다).
         "locked_reason": PAY_LOCKED if _pay_locked(order, paying) else "",
         "created_at": _iso(order.created_at),
@@ -189,6 +215,7 @@ def list_orders(
     status: str | None = Query(None, max_length=20),
     unbundled: bool = False,
     tracking: Literal["missing"] | None = None,
+    review: Literal["needed"] | None = None,
     user: models.User = Depends(current_user),
     session: Session = Depends(get_session),
 ) -> list[dict]:
@@ -203,7 +230,10 @@ def list_orders(
         query = query.where(models.Order.tracking_no == "")
     query = query.order_by(models.Order.created_at.desc(), models.Order.id.desc())
     paying = paying_order_ids(session, user.id)
-    return [_order_out(o, paying) for o in session.scalars(query)]
+    rows = [_order_out(o, paying) for o in session.scalars(query)]
+    if review == "needed":
+        rows = [o for o in rows if o["needs_review"]]
+    return rows
 
 
 @router.post("/orders", status_code=201)
@@ -222,6 +252,39 @@ def get_order(order_id: int, user: models.User = Depends(current_user), session:
     return _order_out(_get_own(session, user, order_id), paying_order_ids(session, user.id))
 
 
+def _mark_edited(order: models.Order, before: dict, old_items: list) -> None:
+    """사람이 바꾼 칸을 edited_fields에 넣는다(가져오기가 덮어쓰지 않게). AI 칸을 바꾸면 ai_filled에서 뺀다(확인됨).
+
+    물건 줄은 통째로 바뀌므로 같은 차례의 옛 줄과 비교한다. 새로 더한 줄은 적은 칸 모두가 사람이 고친 칸이다.
+    """
+    changed = [f for f in ORDER_FIELDS if _norm(getattr(order, f)) != before[f]]
+    order.edited_fields = _dump_list(_load_list(order.edited_fields) + changed)
+    for index, item in enumerate(order.items):
+        now = {f: _norm(getattr(item, f)) for f in ITEM_FIELDS}
+        if index < len(old_items):
+            old, edited, ai = old_items[index]
+            diff = [f for f in ITEM_FIELDS if now[f] != old[f]]
+            item.edited_fields = _dump_list(edited + diff)
+            item.ai_filled = _dump_list(f for f in ai if f not in diff)
+        else:
+            item.edited_fields = _dump_list(f for f in ITEM_FIELDS if now[f] not in ("", None))
+            item.ai_filled = "[]"
+
+
+@router.post("/orders/{order_id}/confirm-ai")
+def confirm_ai(order_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    """[확인했어요]: AI가 채운 칸을 사람이 확인했다. 그 칸은 사람이 고친 칸처럼 다룬다(가져오기가 덮어쓰지 않음)."""
+    order = _get_own(session, user, order_id)
+    for item in order.items:
+        ai = _load_list(item.ai_filled)
+        if ai:
+            item.edited_fields = _dump_list(_load_list(item.edited_fields) + ai)
+            item.ai_filled = "[]"
+    session.commit()
+    session.expire_all()
+    return _order_out(_get_own(session, user, order_id), paying_order_ids(session, user.id))
+
+
 @router.put("/orders/{order_id}")
 def update_order(
     order_id: int,
@@ -234,7 +297,13 @@ def update_order(
         raise HTTPException(409, PAY_LOCKED)
     if order.bundle_id is not None and body.purpose != order.purpose:
         raise HTTPException(409, PURPOSE_LOCKED)
+    before = {f: _norm(getattr(order, f)) for f in ORDER_FIELDS}
+    old_items = [
+        ({f: _norm(getattr(i, f)) for f in ITEM_FIELDS}, _load_list(i.edited_fields), _load_list(i.ai_filled))
+        for i in order.items
+    ]
     _apply(order, body)
+    _mark_edited(order, before, old_items)
     session.commit()
     session.expire_all()
     return _order_out(_get_own(session, user, order_id))
@@ -259,3 +328,6 @@ router.include_router(_pick.router)
 from app.pdd import checkout as _checkout  # noqa: E402
 
 router.include_router(_checkout.router)
+from app.pdd import imports as _imports  # noqa: E402
+
+router.include_router(_imports.router)
