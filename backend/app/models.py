@@ -1,0 +1,120 @@
+"""DB 표. 바꾸는 것은 메인 담당이다(.claude/agent-rules.md). 바꾸면 Alembic 리비전을 함께 만든다.
+
+용도(purpose): "personal"(개인용, 먼저 만듦) / "business"(판매용, 사업자 통관 준비 뒤).
+돈은 위안(CNY) 그대로 Numeric으로 둔다.
+"""
+
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import ForeignKey, Numeric, String, Text, UniqueConstraint, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db import Base
+
+Money = Numeric(12, 2)
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(50), unique=True)
+    display_name: Mapped[str] = mapped_column(String(50), default="")
+    password_hash: Mapped[str] = mapped_column(String(200))
+    is_admin: Mapped[bool] = mapped_column(default=False)
+    active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class AsapSettings(Base):
+    """계정별 에이셉 신청 정보. 통관번호는 화면에 가려서 보여 준다(API에서도 가린 값만 준다)."""
+
+    __tablename__ = "asap_settings"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    recipient_name: Mapped[str] = mapped_column(String(50), default="")
+    recipient_name_en: Mapped[str] = mapped_column(String(100), default="")
+    zipcode: Mapped[str] = mapped_column(String(10), default="")
+    address: Mapped[str] = mapped_column(String(200), default="")
+    address_detail: Mapped[str] = mapped_column(String(200), default="")
+    address_en: Mapped[str] = mapped_column(String(200), default="")
+    address_detail_en: Mapped[str] = mapped_column(String(200), default="")
+    phone: Mapped[str] = mapped_column(String(30), default="")
+    personal_customs_no: Mapped[str] = mapped_column(String(20), default="")  # 개인통관고유부호
+    business_no: Mapped[str] = mapped_column(String(10), default="")  # 사업자번호(판매용, 나중)
+    # 바로 전 묶음의 운송방법(29 해운인천 / 31 평택해운). 다음 묶음은 이와 다른 항구가 기본이다.
+    last_ship_method: Mapped[int | None] = mapped_column(default=None)
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+
+class Bundle(Base):
+    """합배송 묶음 = 에이셉 신청서 1개. 한 묶음에는 한 가지 용도만 넣는다."""
+
+    __tablename__ = "bundles"
+    __table_args__ = (UniqueConstraint("owner_id", "bundle_no"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    bundle_no: Mapped[str] = mapped_column(String(30))  # 엑셀 B열
+    purpose: Mapped[str] = mapped_column(String(20), default="personal")
+    ship_method: Mapped[int | None] = mapped_column(default=None)  # 비우면 번갈아 정한다
+    # draft(모으는 중) → excel_made(엑셀 만듦) → applied(에이셉 신청함) → arrived(입고) → shipping_paid(배송비 냄)
+    status: Mapped[str] = mapped_column(String(20), default="draft")
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+    orders: Mapped[list["Order"]] = relationship(back_populates="bundle")
+
+
+class Order(Base):
+    """주문서 = 핀둬둬 주문 1건. 구매 목록은 이 표 하나이고 용도를 표시한다."""
+
+    __tablename__ = "orders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    purpose: Mapped[str] = mapped_column(String(20), default="personal")
+    # 1단계는 이미 결제한 주문을 적으므로 paid가 기본.
+    # 나중: draft(후보) → approved(승인) → paying → paid / needs_check(결과 모름) / failed
+    status: Mapped[str] = mapped_column(String(20), default="paid")
+    pdd_order_no: Mapped[str] = mapped_column(String(50), default="", index=True)  # 엑셀 V열
+    carrier: Mapped[str] = mapped_column(String(50), default="")  # 중국 택배사
+    tracking_no: Mapped[str] = mapped_column(String(50), default="")  # 엑셀 U열
+    local_shipping_cny: Mapped[Decimal] = mapped_column(Money, default=Decimal("0"))  # 엑셀 AB열
+    service_fee_cny: Mapped[Decimal] = mapped_column(Money, default=Decimal("0"))  # 服务费(원가 계산용)
+    paid_total_cny: Mapped[Decimal | None] = mapped_column(Money, default=None)
+    bundle_id: Mapped[int | None] = mapped_column(ForeignKey("bundles.id", ondelete="SET NULL"), index=True)
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
+
+    items: Mapped[list["OrderItem"]] = relationship(
+        back_populates="order", cascade="all, delete-orphan", order_by="OrderItem.id"
+    )
+    bundle: Mapped[Bundle | None] = relationship(back_populates="orders")
+
+
+class OrderItem(Base):
+    """주문서의 물건 한 줄 = 에이셉 엑셀 한 줄."""
+
+    __tablename__ = "order_items"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
+    title: Mapped[str] = mapped_column(String(300), default="")  # 핀둬둬 상품명(원문)
+    name_en: Mapped[str] = mapped_column(String(200), default="")  # O 영문상품명
+    hs_no: Mapped[int | None] = mapped_column(default=None)  # Q 품목번호
+    hs_name: Mapped[str] = mapped_column(String(100), default="")  # P 품목(HS)
+    unit_price_cny: Mapped[Decimal] = mapped_column(Money)  # R 단가(실제 결제 단가)
+    qty: Mapped[int] = mapped_column(default=1)  # S 수량
+    url: Mapped[str] = mapped_column(String(500), default="")  # T 상세url
+    image_url: Mapped[str] = mapped_column(String(500), default="")  # W 이미지url
+    color: Mapped[str] = mapped_column(String(100), default="")  # X
+    size: Mapped[str] = mapped_column(String(100), default="")  # Y
+    option3: Mapped[str] = mapped_column(String(100), default="")  # Z
+    option4: Mapped[str] = mapped_column(String(100), default="")  # AA
+    memo: Mapped[str] = mapped_column(String(300), default="")  # AE 입고메모
+
+    order: Mapped[Order] = relationship(back_populates="items")

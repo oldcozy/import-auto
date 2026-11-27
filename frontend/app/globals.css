@@ -1,0 +1,120 @@
+/* 공용 모양(메인 담당). 화면마다 새 버튼·카드 모양을 만들지 말고 여기 클래스를 쓴다(docs/ui-guide.md). */
+:root {
+  --bg: #f6f6f4;
+  --surface: #ffffff;
+  --text: #1d1d1b;
+  --muted: #6b6b66;
+  --line: #e3e2dd;
+  --accent: #d2491f; /* 핀둬둬 주황보다 차분한 색 */
+  --accent-text: #ffffff;
+  --ok: #2f7d4f;
+  --warn-bg: #fff5dc;
+  --warn-line: #f0d68a;
+  --error-bg: #fde8e6;
+  --error-line: #f1b5ad;
+  --radius: 12px;
+  --tap: 48px; /* 손가락으로 누르기 쉬운 높이 */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615;
+    --surface: #222220;
+    --text: #f1f0ec;
+    --muted: #a3a29c;
+    --line: #3a3936;
+    --accent: #f07a4f;
+    --accent-text: #1b1b1a;
+    --ok: #6cc28f;
+    --warn-bg: #3a3220;
+    --warn-line: #6b5a2c;
+    --error-bg: #3d2421;
+    --error-line: #7a3a33;
+  }
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  font-size: 17px; /* 어머니가 휴대폰으로 읽기 쉽게 조금 크게 */
+  line-height: 1.55;
+}
+a { color: inherit; }
+h1 { font-size: 1.4rem; margin: 8px 0 16px; }
+h2 { font-size: 1.15rem; margin: 20px 0 10px; }
+code { font-size: 0.85em; overflow-wrap: anywhere; }
+
+.page { max-width: 640px; margin: 0 auto; padding: 12px 16px calc(88px + env(safe-area-inset-bottom)); }
+
+/* 위 막대와 아래 탭 */
+.appbar {
+  position: sticky; top: 0; z-index: 10;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 16px; background: var(--surface); border-bottom: 1px solid var(--line);
+}
+.appbar-title { font-weight: 700; text-decoration: none; font-size: 1.05rem; }
+.tabbar {
+  position: fixed; bottom: 0; left: 0; right: 0; z-index: 10;
+  display: flex; background: var(--surface); border-top: 1px solid var(--line);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+.tab {
+  flex: 1; min-height: 56px; display: flex; align-items: center; justify-content: center;
+  text-decoration: none; color: var(--muted); font-size: 0.95rem;
+}
+.tab.active { color: var(--accent); font-weight: 700; }
+
+/* 카드와 목록 */
+.card {
+  display: block; background: var(--surface); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 16px;
+}
+.card-sub { display: block; color: var(--muted); font-size: 0.92rem; margin-top: 4px; }
+.link-card { text-decoration: none; }
+.stack { display: flex; flex-direction: column; gap: 12px; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.muted { color: var(--muted); }
+.badge {
+  display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.8rem;
+  border: 1px solid var(--line); color: var(--muted);
+}
+.badge.personal { border-color: var(--ok); color: var(--ok); }
+.badge.business { border-color: var(--accent); color: var(--accent); }
+
+/* 버튼 */
+.btn {
+  min-height: var(--tap); padding: 0 18px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--surface); color: var(--text); font: inherit; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
+}
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 700; }
+.btn.danger { color: #c0392b; border-color: var(--error-line); }
+.btn.ghost { border-color: transparent; background: transparent; }
+.btn.small { min-height: 36px; padding: 0 12px; font-size: 0.9rem; }
+.btn.grow { flex: 1; }
+.btn:disabled { opacity: 0.55; cursor: default; }
+.actions { display: flex; gap: 8px; margin-top: 16px; }
+
+/* 입력 */
+.form { display: flex; flex-direction: column; }
+.form label { margin: 12px 0 6px; font-weight: 600; font-size: 0.95rem; }
+.form .hint { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
+input, select, textarea {
+  width: 100%; min-height: var(--tap); padding: 10px 12px; font: inherit; color: var(--text);
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px;
+}
+textarea { min-height: 96px; }
+
+/* 알림 */
+.notice { border-radius: 10px; padding: 10px 12px; margin: 12px 0; border: 1px solid var(--line); }
+.notice p { margin: 0; }
+.notice p + p { margin-top: 6px; }
+.notice.warn { background: var(--warn-bg); border-color: var(--warn-line); }
+.notice.error { background: var(--error-bg); border-color: var(--error-line); }
+
+.login { min-height: 70vh; display: flex; align-items: center; }
+.login .card { width: 100%; }
