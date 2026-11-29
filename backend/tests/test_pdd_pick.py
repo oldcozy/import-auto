@@ -183,6 +183,14 @@ def test_goods_url_rules():
     assert pick.goods_url(None) is None
 
 
+def test_goods_url_takes_pinduoduo_domain_too():
+    # 핀둬둬 웹은 두 도메인이 같은 곳이다. 둘 다 받고 같은 goods_id면 같은 링크로 정리한다(같은 상품 하나만 남김)
+    for raw in ("https://mobile.pinduoduo.com/goods.html?goods_id=123&x=1", "https://pinduoduo.com/goods2.html?goods_id=123"):
+        assert pick.goods_url(raw) == pick.goods_url("https://mobile.yangkeduo.com/goods.html?goods_id=123")
+    assert pick.goods_url("https://mobile.pinduoduo.com.evil.com/goods.html?goods_id=1") is None
+    assert pick.goods_url("https://m.pinduoduo.com/goods.html?goods_id=1") is None
+
+
 def test_pick_criteria_edit_and_reset(ready):
     s = ready.get("/api/pdd/settings").json()
     assert s["pick_criteria"] == "" and "판매점" in s["default_pick_criteria"]

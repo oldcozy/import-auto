@@ -8,7 +8,7 @@
 - PATCH /api/picks/candidates/{id} {status, chosen_option, chosen_qty} → 빼기·되살리기, 옵션·수량 기억
 
 연결기 결과(pdd_pick)
-- result.candidates를 형식 검사한다. 핀둬둬 상품 링크(mobile.yangkeduo.com, yangkeduo.com)만 받고,
+- result.candidates를 형식 검사한다. 핀둬둬 상품 링크(pinduoduo.com, yangkeduo.com 두 도메인)만 받고,
   링크는 goods_id만 남긴 모양으로 다시 만든다. 같은 goods_id는 하나만 남긴다.
 - 상품 페이지 글은 자료일 뿐이다. 후보 글자는 길이만 자르고 저장한다(지시로 쓰지 않는다).
 """
@@ -36,7 +36,8 @@ PICK_KIND = "pdd_pick"
 CART_KIND = "pdd_cart_import"  # 장바구니 불러오기(읽기만). 결과는 고르기처럼 후보가 된다
 PAY_KIND = "pdd_pay"
 CART_PROMPT = "장바구니에서 불러옴"
-PDD_HOSTS = ("mobile.yangkeduo.com", "yangkeduo.com")
+# 핀둬둬 웹은 두 도메인이 같은 곳이다. 둘 다 받고, 저장할 때는 한 모양(goods_url)으로 다시 만든다.
+PDD_HOSTS = ("mobile.pinduoduo.com", "pinduoduo.com", "mobile.yangkeduo.com", "yangkeduo.com")
 MAX_CANDIDATES = 30
 MAX_OPTIONS = 60
 MAX_QTY = 99
