@@ -28,6 +28,15 @@ function orderTitle(order: Order): string {
   return order.items.length > 1 ? `${name} 외 ${order.items.length - 1}개` : name;
 }
 
+/** 묶음 배지: 받은 주문은 '받음', 에이셉에 신청한 주문은 '신청함(GR…)', 그 전은 '묶음 번호'. */
+function bundleBadge(order: Order): { text: string; className: string } | null {
+  if (order.bundle_status === "received") return { text: "받음", className: "badge ok" };
+  if (order.applied) {
+    return { text: `신청함(${order.asap_request_no || order.bundle_no || ""})`, className: "badge ok" };
+  }
+  return order.bundle_no ? { text: `묶음 ${order.bundle_no}`, className: "badge" } : null;
+}
+
 function itemCount(order: Order): number {
   return order.items.reduce((sum, item) => sum + item.qty, 0);
 }
@@ -113,6 +122,7 @@ export default function OrdersPage() {
       <div className="stack">
         {orders?.map((order) => {
           const image = order.items.find((i) => i.image_url)?.image_url;
+          const bundle = bundleBadge(order);
           return (
             <Link key={order.id} href={`/orders/${order.id}`} className="card link-card">
               <div className="media">
@@ -138,10 +148,10 @@ export default function OrdersPage() {
                   {order.delivery_status && <span className="card-sub">배송: {order.delivery_status}</span>}
                   <div className="card-sub row">
                     <span className={`badge ${order.purpose}`}>{PURPOSE_LABEL[order.purpose]}</span>
-                    {order.bundle_no && <span className="badge">묶음 {order.bundle_no}</span>}
+                    {bundle && <span className={bundle.className}>{bundle.text}</span>}
                     {order.locked_reason && <span className="badge warn">결제 중·확인 필요</span>}
-                    {order.needs_review && <span className="badge warn">세관용 정보 확인 필요</span>}
-                    {order.excel_missing.length > 0 && (
+                    {order.needs_review && !order.applied && <span className="badge warn">세관용 정보 확인 필요</span>}
+                    {order.excel_missing.length > 0 && !order.applied && (
                       <span className="badge warn">세관용 정보가 비었어요</span>
                     )}
                   </div>

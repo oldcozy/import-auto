@@ -22,6 +22,7 @@ from app import models
 from app.agent import jobs
 from app.auth import current_user
 from app.db import get_session
+from app.pdd import common
 
 router = APIRouter(prefix="/api")
 
@@ -168,6 +169,11 @@ def _order_out(order: models.Order, paying: set[int] | frozenset = frozenset()) 
         "note": order.note,
         "bundle_id": order.bundle_id,
         "bundle_no": order.bundle.bundle_no if order.bundle else None,
+        # 묶음 상태(draft…received)와 에이셉 신청서 번호(GR…). 카드의 '신청함(GR…)'·'받음' 배지에 쓴다.
+        "bundle_status": order.bundle.status if order.bundle else None,
+        "asap_request_no": order.bundle.asap_request_no if order.bundle else "",
+        # 에이셉에 신청한 묶음에 든 주문(세관 신고가 끝남). '묶음 안 됨'·'세관용 정보 확인'에서 빠진다.
+        "applied": common.is_applied(order),
         "tracking_missing": not order.tracking_no,
         # 결제하고 5일이 지나도 운송장 번호가 없음(판매자가 안 보냈을 수 있음). 그 전에는 '운송장 기다림'(정상)
         "tracking_late": _tracking_late(order),
@@ -237,6 +243,7 @@ def list_orders(
     if status:
         query = query.where(models.Order.status == status)
     if unbundled:
+        # 묶음이 없는 주문만. 이미 신청한 주문은 asap_match가 찾아 묶음(applied 이후)에 넣으므로 여기서 빠진다
         query = query.where(models.Order.bundle_id.is_(None))
     if tracking == "missing":
         query = query.where(models.Order.tracking_no == "")
@@ -244,7 +251,7 @@ def list_orders(
     paying = paying_order_ids(session, user.id)
     rows = [_order_out(o, paying) for o in session.scalars(query)]
     if review == "needed":
-        rows = [o for o in rows if o["needs_review"]]
+        rows = [o for o in rows if o["needs_review"] and not o["applied"]]
     return rows
 
 
@@ -261,14 +268,15 @@ def create_order(
 
 @router.get("/orders/counts")
 def order_counts(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
-    """거르기 단추 건수(목록 거르기와 같은 기준): 전체, 운송장 기다림, 세관용 정보 확인, 묶음 안 됨."""
+    """거르기 단추 건수(목록 거르기와 같은 기준): 전체, 운송장 기다림, 세관용 정보 확인, 묶음 안 됨.
+    에이셉에 신청한 묶음(applied 이후)에 든 주문은 '세관용 정보 확인'·'묶음 안 됨'에서 뺀다."""
     rows = session.scalars(
-        select(models.Order).where(models.Order.owner_id == user.id).options(selectinload(models.Order.items))
+        select(models.Order).where(models.Order.owner_id == user.id).options(*_load_options())
     ).all()
     return {
         "all": len(rows),
         "tracking": sum(1 for o in rows if not o.tracking_no),
-        "review": sum(1 for o in rows if any(_load_list(i.ai_filled) for i in o.items)),
+        "review": sum(1 for o in rows if any(_load_list(i.ai_filled) for i in o.items) and not common.is_applied(o)),
         "unbundled": sum(1 for o in rows if o.bundle_id is None),
     }
 

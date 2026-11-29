@@ -4,7 +4,7 @@
 - 결제를 기다리는 고르기 후보(action)
 - 진행 중인 고르기·장바구니 불러오기·결제·가져오기(wait)
 - 결제 확인 필요(warn)
-- 세관용 정보(영문상품명·품목번호) 확인 필요(action)
+- 세관용 정보(영문상품명·품목번호) 확인 필요(action). 에이셉에 신청한 묶음에 든 주문은 뺀다
 - 운송장 번호 없는 결제 주문(action, 가져오기로 채움)
 화면 말은 어머니 말로 쓴다(자동 도우미, 운송장 번호, 세관용 정보). 개인정보는 넣지 않는다.
 """
@@ -19,6 +19,7 @@ from app import models, push_routes
 from app.agent import jobs
 from app.auth import current_user
 from app.db import get_session
+from app.pdd import common
 from app.pdd.pick import CART_KIND, PAY_KIND, PICK_KIND
 
 router = APIRouter()
@@ -76,7 +77,9 @@ def pdd_todo(session: Session, user: models.User) -> list[dict]:
                       "level": "wait"})
 
     orders = session.scalars(
-        select(models.Order).where(models.Order.owner_id == user.id).options(selectinload(models.Order.items))
+        select(models.Order)
+        .where(models.Order.owner_id == user.id)
+        .options(selectinload(models.Order.items), selectinload(models.Order.bundle))
     ).all()
     check = [o for o in orders if o.status == "needs_check"]
     if check:
@@ -86,7 +89,7 @@ def pdd_todo(session: Session, user: models.User) -> list[dict]:
             "url": "/orders",
             "level": "warn",
         })
-    review = [o for o in orders if _has_ai(o)]
+    review = [o for o in orders if _has_ai(o) and not common.is_applied(o)]
     if review:
         items.append({
             "title": f"세관용 정보 확인이 필요한 주문 {len(review)}건",
