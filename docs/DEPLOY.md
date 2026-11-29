@@ -36,9 +36,9 @@
    - 자동 로그인(작업 스케줄러가 로그인 때 연결기를 켠다)
 
 ## 노트북에서 한 번 하는 일 (명령)
-- 가장 쉬운 길: 노트북 명령 프롬프트(cmd)에 아래 한 줄을 붙여 넣는다. 받기·.env·빌드·알림 키·확인까지 `scripts/server_setup.ps1`이 한다(여러 번 실행해도 된다).
+- 가장 쉬운 길: 노트북 명령 프롬프트(cmd)에 아래 한 줄을 붙여 넣는다. 받기·빌드·.env 비밀값·알림 키·켜기·확인까지 `scripts/server_setup.cmd`가 한다(여러 번 실행해도 된다). 서버 노트북은 PowerShell이 잘 안 켜져서(2026-11-30) cmd와 Docker만 쓴다. 바깥 주소를 정하면 끝에 주소를 붙인다(예: `scripts\server_setup.cmd https://buy.oldcozy.com`).
   ```
-  if not exist D:\dev\import-auto git clone https://github.com/oldcozy/import-auto.git D:\dev\import-auto & powershell -NoProfile -ExecutionPolicy Bypass -File D:\dev\import-auto\scripts\server_setup.ps1
+  if not exist D:\dev\import-auto git clone https://github.com/oldcozy/import-auto.git D:\dev\import-auto & D:\dev\import-auto\scripts\server_setup.cmd
   ```
 - 아래는 하나씩 할 때의 명령이다.
 ```powershell
