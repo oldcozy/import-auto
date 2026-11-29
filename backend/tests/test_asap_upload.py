@@ -383,3 +383,48 @@ def test_excel_made_box_can_be_deleted(ready):
     client, b = ready
     assert client.post(f"/api/bundles/{b['id']}/excel").status_code == 200
     assert client.delete(f"/api/bundles/{b['id']}").status_code == 200
+
+
+# ---------------------------------------------------------------- 2026-11-29 실제: [신청하기]는 눌렸는데 신청 내역에 없음
+
+
+def _stuck_after_submit(client, b, detail_text="주소 /service/service_03_excel.php → ? · 창 없음"):
+    client.put("/api/asap/settings", json={"auto_submit": True})
+    client.post(f"/api/bundles/{b['id']}/upload")
+    job = claim(client)
+    send(client, job["id"], "needs_check", {"stage": "clicked", "admin_detail": detail_text}, "결과를 몰라요.")
+    return job
+
+
+def _make_admin(username="mom"):
+    with SessionLocal() as s:
+        s.query(models.User).filter_by(username=username).one().is_admin = True
+        s.commit()
+
+
+def test_admin_detail_only_for_admin(ready):
+    client, b = ready
+    _stuck_after_submit(client, b)
+    assert client.get(f"/api/bundles/{b['id']}").json()["upload"]["admin_detail"] == ""
+    _make_admin()
+    assert "창 없음" in client.get(f"/api/bundles/{b['id']}").json()["upload"]["admin_detail"]
+
+
+def test_confirm_not_in_asap_is_admin_only_and_allows_retry(ready):
+    client, b = ready
+    job = _stuck_after_submit(client, b)
+    assert client.post(f"/api/bundles/{b['id']}/upload/not-in-asap").status_code == 403
+    _make_admin()
+    r = client.post(f"/api/bundles/{b['id']}/upload/not-in-asap")
+    assert r.status_code == 200, r.text
+    detail = r.json()
+    assert detail["upload"]["view"] == "failed" and detail["upload_block"] == ""
+    assert "관리자가 에이셉 신청 내역에 없다고 확인" in detail["upload"]["message"]
+    with SessionLocal() as s:
+        row = s.get(models.Job, job["id"])
+        assert row.status == "failed" and json.loads(row.result)["stage"] == "admin_not_found"
+    # 자동으로 다시 하지 않는다: 새 작업은 사람이 눌러야 생긴다
+    assert len(jobs_of(b["id"])) == 1
+    assert client.post(f"/api/bundles/{b['id']}/upload").status_code == 200
+    # 확인 필요가 아니면 누를 수 없다
+    assert client.post(f"/api/bundles/{b['id']}/upload/not-in-asap").status_code == 400

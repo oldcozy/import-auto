@@ -7,6 +7,7 @@
 """
 
 import hashlib
+import json
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -67,6 +68,20 @@ def unknown_submit(job: models.Job | None) -> bool:
     if job is None or job.status != "needs_check":
         return False
     return bool(jobs.loads(job.payload).get("submit"))
+
+
+STAGE_ADMIN_NOT_FOUND = "admin_not_found"  # 관리자가 에이셉 신청 내역에 없다고 확인함
+
+
+def mark_not_in_asap(session: Session, job: models.Job, admin: models.User) -> None:
+    """'확인 필요'인 올리기 작업을 관리자 확인으로 failed로 바꾼다. 그러면 다시 미리 채워 보기·신청을 할 수 있다.
+    자동으로 다시 누르지 않는다. 다음 단계는 사람이 앱에서 누른다."""
+    result = jobs.loads(job.result)
+    result.update(stage=STAGE_ADMIN_NOT_FOUND, previous_stage=result.get("stage"), checked_by=admin.username)
+    job.status = "failed"
+    job.result = json.dumps(result, ensure_ascii=False)
+    job.message = ((job.message or "") + " 관리자가 에이셉 신청 내역에 없다고 확인했어요.").strip()[:2000]
+    session.flush()
 
 
 def handle_result(session: Session, job: models.Job, status: str, result: dict) -> None:
@@ -152,6 +167,8 @@ def job_state(job: models.Job | None) -> dict | None:
         "submit": bool(payload.get("submit")),
         "message": job.message,
         "request_no": str(result.get("request_no") or "") if isinstance(result, dict) else "",
+        # [신청하기]를 누른 뒤 기록(창 글·주소·화면 글 앞부분). 관리자에게만 보인다(routes에서 가림)
+        "admin_detail": str(result.get("admin_detail") or "")[:2000] if isinstance(result, dict) else "",
         "created_at": data["created_at"],
         "finished_at": data["finished_at"],
     }

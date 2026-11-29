@@ -77,6 +77,8 @@ FIELDS = {
     "deposit": {"selector": "#checkboxDP_gume1", "name": "gr_ship_deposit_type__check", "default": True},
 }
 FILE_SELECTOR = 'input[type="file"][name="file"]'
+# 엑셀등록 폼 action(2026-11-29 메인 확인: onsubmit=ntform01_submit → confirm → POST 이 주소)
+ACTION_PATH = "/elpisaction/action_ship.php"
 # [신청하기] 단추 후보(앞에서부터). 실제 Aside는 :has-text를 쉼표 목록에 섞으면 DOMException이라
 # 쉼표로 묶지 않고 하나씩 보며, 글자 조건은 locator.filter({hasText})로 건다(.claude/agent-rules.md).
 SUBMIT_SELECTORS = [
@@ -241,9 +243,17 @@ _FORM_JS = r"""
 // repl이 끝나면 탭이 닫히므로 채우기와 신청을 한 번의 repl 안에서 한다.
 const dialogs = [];
 let acceptDialogs = false;
+// 창(alert·confirm)은 모두 기록한다: "[누른 뒤|누르기 전] 종류: 글". 누른 뒤의 확인 창만 받아들인다.
 const onDialog = (d) => {
-  dialogs.push(d.message().slice(0, 200));
-  (acceptDialogs ? d.accept() : d.dismiss()).catch(() => {});
+  let type = "";
+  try { type = d.type(); } catch (e) {}
+  dialogs.push(`[${acceptDialogs ? "누른 뒤" : "누르기 전"}] ${type}: ${String(d.message()).slice(0, 200)}`);
+  (acceptDialogs ? d.accept() : d.dismiss()).catch((e) => dialogs.push(`[처리 실패] ${String(e).slice(0, 100)}`));
+};
+// 누른 뒤 간 주소(action_ship.php로 갔는지). 이벤트를 못 쓰면 마지막 주소만 남는다.
+const navs = [];
+const onNav = (f) => {
+  try { if (!f.parentFrame || !f.parentFrame()) navs.push(new URL(f.url()).pathname); } catch (e) {}
 };
 let wrote = false;
 const out = await (async () => {
@@ -312,17 +322,28 @@ const out = await (async () => {
   }
   if (!btn) return { stage: "not_ready", reason: "submit_button", state: last, dialogs };
   acceptDialogs = true;  // [신청하기] 뒤의 확인 창만 받아들인다
+  const pathBefore = new URL(page.url()).pathname;
+  try { page.on("framenavigated", onNav); } catch (e) {}
   try {
     await btn.click();
     await settle(30000);
+    // 확인 창 → 폼 전송(action_ship.php) → 결과 알림이 이어질 수 있어 조금 더 기다린다
+    await new Promise((r) => setTimeout(r, 3000));
+    await settle(15000);
   } catch (e) {
-    return { stage: "clicked", clicked: true, state: last, error: String(e).slice(0, 200), dialogs };
+    return { stage: "clicked", clicked: true, state: last, error: String(e).slice(0, 200), dialogs, navs, path_before: pathBefore };
   }
   const text = await page.locator("body").innerText().catch(() => "");
   const requestNos = [...new Set(text.match(/\bGR\d{6,}\b/g) || [])];
-  return { stage: "clicked", clicked: true, state: last, path: new URL(page.url()).pathname, request_nos: requestNos, dialogs };
+  const path = new URL(page.url()).pathname;
+  return {
+    stage: "clicked", clicked: true, state: last, path, path_before: pathBefore, navs, request_nos: requestNos, dialogs,
+    went_action: path.includes(P.actionPath) || navs.some((n) => n.includes(P.actionPath)),
+    text_head: text.slice(0, 3000),  // 연결기(파이썬)가 낱말 든 문장만 골라 개인정보를 가린 뒤 보낸다
+  };
 })().finally(async () => {
   if (page) page.off("dialog", onDialog);
+  if (page) try { page.off("framenavigated", onNav); } catch (e) {}
   if (wrote) await fs.unlink(P.fileName).catch(() => {});
 });
 console.log(JSON.stringify(out));
@@ -379,6 +400,7 @@ def form_script(content: bytes, file_name: str, submit: bool) -> str:
             "fields": FIELDS,
             "fileSelector": FILE_SELECTOR,
             "submitSelectors": SUBMIT_SELECTORS,
+            "actionPath": ACTION_PATH,
             "wanted": WANTED,
             "fileName": file_name,
             "fileBase64": base64.b64encode(content).decode("ascii"),
@@ -549,8 +571,60 @@ def run_upload(job: dict, ctx) -> Outcome:
     )
 
 
+_KEYWORDS = re.compile(r"등록|오류|에러|실패|완료|신청|확인|error|fail|success", re.I)
+
+
+def redact(text: str) -> str:
+    """화면 글에서 개인정보로 보이는 것을 가린다: 개인통관부호(P+12자리), 전화번호, 긴 숫자, 이메일."""
+    text = re.sub(r"\b[Pp]\d{12}\b", "P***", text or "")
+    text = re.sub(r"\b0\d{1,2}[-\s]?\d{3,4}[-\s]?\d{4}\b", "***-****-****", text)
+    text = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", "***@***", text)
+    text = re.sub(r"\b\d{9,}\b", lambda m: m.group(0)[:3] + "***", text)
+    return text
+
+
+def text_head(text: str, limit: int = 400) -> str:
+    """누른 뒤 화면 글에서 '등록·오류·완료' 같은 낱말이 든 문장만 모은다(이름·주소가 섞이지 않게), 400자까지.
+
+    낱말이 든 문장이 없으면 빈 글자(화면 전체 글은 남기지 않는다). 번호·전화·이메일은 가린다."""
+    pieces = re.split(r"(?<=[.!?。])\s+|\n|\s{2,}|[|·]", text or "")
+    keep = [redact(p.strip())[:160] for p in pieces if p.strip() and _KEYWORDS.search(p)]
+    return " / ".join(dict.fromkeys(keep))[:limit]
+
+
+def submit_diagnosis(form: dict) -> dict:
+    """[신청하기]를 누른 뒤 기록(창 글 전부, 주소, 화면 글 앞부분). 결과(result)에 남겨 원인을 찾는다."""
+    dialogs = [redact(str(d))[:250] for d in (form.get("dialogs") or [])][:20]
+    navs = [str(n)[:200] for n in (form.get("navs") or [])][:20]
+    return {
+        "dialogs": dialogs,
+        "path_before": str(form.get("path_before") or "")[:200],
+        "path": str(form.get("path") or "")[:200],
+        "navs": navs,
+        "went_action": bool(form.get("went_action")),
+        "text_head": text_head(str(form.get("text_head") or "")),
+        "error": str(form.get("error") or "")[:200],
+    }
+
+
+def diagnosis_line(diag: dict) -> str:
+    """관리자용 한 줄 요약."""
+    parts = [f"주소 {diag['path_before'] or '?'} → {diag['path'] or '?'}"]
+    parts.append("action_ship.php로 감" if diag["went_action"] else "action_ship.php로 안 감")
+    if diag["dialogs"]:
+        parts.append("창: " + " / ".join(diag["dialogs"]))
+    else:
+        parts.append("창 없음(확인 창이 안 떴거나 못 받음)")
+    if diag["error"]:
+        parts.append(f"오류: {diag['error']}")
+    if diag["text_head"]:
+        parts.append(f"화면: {diag['text_head'][:200]}")
+    return " · ".join(parts)
+
+
 def _after_submit(ctx, tracking: list[str], form: dict) -> Outcome:
     """[신청하기]를 누른 뒤: 신청 내역에서 이 묶음 트래킹 번호를 모두 찾아야 '신청됨'."""
+    diag = submit_diagnosis(form)
     after = _history(ctx, tracking)
     found = after.get("found") or []
     request_nos = list(dict.fromkeys([*(form.get("request_nos") or []), *(after.get("request_nos") or [])]))
@@ -558,12 +632,13 @@ def _after_submit(ctx, tracking: list[str], form: dict) -> Outcome:
     if after.get("stage") != "searched" or sorted(found) != sorted(tracking):
         return Outcome(
             "needs_check",
-            "[신청하기]를 눌렀지만 신청 내역에서 이 묶음의 운송장 번호를 모두 찾지 못했어요. 에이셉에서 확인해 주세요.",
-            {"stage": "clicked", "found": found, "request_nos": request_nos},
+            "[신청하기]를 눌렀지만 신청 내역에서 이 상자의 트래킹 넘버를 모두 찾지 못했어요. 에이셉에서 확인해 주세요.",
+            {"stage": "clicked", "found": found, "request_nos": request_nos, "diagnosis": diag,
+             "admin_detail": diagnosis_line(diag)},
         )
     request_no = request_nos[0] if len(request_nos) == 1 else ",".join(request_nos[:5])
     message = "에이셉에 신청했어요." if request_no else "에이셉에 신청했어요. 신청서 번호는 읽지 못했어요."
-    return Outcome("done", message, {"stage": "submitted", "request_no": request_no, "found": found})
+    return Outcome("done", message, {"stage": "submitted", "request_no": request_no, "found": found, "diagnosis": diag})
 
 
 # ---------------------------------------------------------------- 배송 상태 읽기(asap_status, 읽기만)
