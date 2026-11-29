@@ -224,13 +224,13 @@ def test_tells_ready_to_bundle_after_match(ready):
     b = make_order(pdd_order_no="B", tracking_no="SF0000000000002")
     job_id, _ = start(client)
     send(client, job_id, result([found([a])], none=[b]))
-    assert "묶어서 보낼까요?" in [n["title"] for n in notify._sent_for_tests]
+    assert "상자에 모아 보낼까요?" in [n["title"] for n in notify._sent_for_tests]
     # 묶을 주문이 없으면 보내지 않는다
     notify._sent_for_tests.clear()
     c = make_order(pdd_order_no="C", tracking_no="SF0000000000003")
     job_id, _ = start(client)
     send(client, job_id, result([found([c], GR2)]))
-    assert "묶어서 보낼까요?" in [n["title"] for n in notify._sent_for_tests]  # b가 남아 있다
+    assert "상자에 모아 보낼까요?" in [n["title"] for n in notify._sent_for_tests]  # b가 남아 있다
     notify._sent_for_tests.clear()
     with SessionLocal() as s:
         s.get(models.Order, b).asap_checked_at = None
@@ -250,7 +250,7 @@ def test_home_todo_skips_orders_not_yet_matched(ready):
     with SessionLocal() as s:
         user = s.query(models.User).filter_by(username="mom").one()
         titles = [i["title"] for i in todo.asap_todo(s, user)]
-    assert "묶음에 안 든 결제 주문 2건" in titles
+    assert "아직 안 보낸 물건 2개" in titles
 
 
 def test_unknown_stays_unchecked_and_ambiguous_is_checked(ready):

@@ -73,7 +73,7 @@ export default function BundlesPage() {
               <span className="muted"> (주문 {available.order_count}건)</span>
             </>
           ) : (
-            <span className="muted">상자에 넣을 물건이 아직 없어요.</span>
+            <span className="muted">상자에 넣을 물건이 아직 없어요. 구매 목록에 트래킹 넘버가 들어온 물건이 생기면 여기서 모아요.</span>
           )}
         </p>
       )}
@@ -92,7 +92,7 @@ export default function BundlesPage() {
 
       <section className="section">
         {bundles === null && !error && <p className="muted">불러오는 중…</p>}
-        {bundles !== null && applying.length === 0 && <p className="muted">신청할 상자가 없어요.</p>}
+        {bundles !== null && applying.length === 0 && <p className="muted">신청할 상자가 없어요. [새 상자 만들기]를 눌러 아직 안 보낸 물건을 모아요.</p>}
         <div className="stack">
           {applying.map((b) => (
             <Link key={b.id} href={`/bundles/${b.id}`} className="card link-card">

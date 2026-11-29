@@ -220,7 +220,7 @@ def _tell_ready_to_bundle(session: Session, owner_id: int) -> None:
     from app.pdd import common, imports
 
     if imports.ready_to_bundle(session, owner_id):
-        common.tell(session, owner_id, "묶어서 보낼까요?", "결제한 주문에 운송장 번호가 다 들어왔어요.", "/bundles")
+        common.tell(session, owner_id, "상자에 모아 보낼까요?", "결제한 주문에 트래킹 넘버가 다 들어왔어요.", "/bundles")
 
 
 jobs.on_result(KIND, handle_result)

@@ -436,7 +436,7 @@ export default function BundleDetailPage() {
         <section className="section">
           <h2>넣을 수 있는 주문</h2>
           <p className="muted">아직 안 보낸 주문이에요. 골라서 이 상자에 넣어요.</p>
-          {bundle.available_orders.length === 0 && <p className="muted">넣을 주문이 없어요.</p>}
+          {bundle.available_orders.length === 0 && <p className="muted">넣을 주문이 없어요. 구매 목록에 결제한 주문이 생기면 여기에 보여요.</p>}
           <div className="stack">
             {bundle.available_orders.map((order) => {
               const on = picked.includes(order.id);

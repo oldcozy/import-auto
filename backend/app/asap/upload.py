@@ -95,7 +95,7 @@ def result_notice(bundle: models.Bundle, job: models.Job, status: str, result: d
     stage = result.get("stage")
     name = service.box_name(bundle)
     if status == "done" and stage == STAGE_READY:
-        return "시험 올리기가 잘 됐어요", f"{name}: 에이셉에 신청할까요? 눌러서 확인해 주세요."
+        return "에이셉 신청 준비가 끝났어요", f"{name}: [신청하기]를 눌러 주세요."
     if status == "done" and stage == STAGE_SUBMITTED:
         request_no = str(result.get("request_no") or "").strip()
         return "에이셉에 신청했어요", f"{name}" + (f" · 신청서 {request_no}" if request_no else "")

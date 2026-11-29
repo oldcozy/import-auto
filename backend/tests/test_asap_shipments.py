@@ -117,7 +117,7 @@ def test_refresh_needs_profile_and_bundles(logged_in):
     assert logged_in.post("/api/shipments/refresh").status_code == 400  # 프로필 없음
     set_profile()
     r = logged_in.post("/api/shipments/refresh")
-    assert r.status_code == 400 and "신청한 묶음" in r.json()["detail"]
+    assert r.status_code == 400 and "신청한 상자" in r.json()["detail"]
 
 
 # ---------------------------------------------------------------- 결과 반영·알림
@@ -134,7 +134,7 @@ def test_arrival_then_payment_then_shipped(shipping):
     row = bundle_row(b["id"])
     assert row.status == "arrived" and row.arrived_at is not None and row.asap_state == "입고완료"
     assert json.loads(row.photos_json) == ["https://asap-china.com/data/p1.jpg"]
-    assert sent_titles() == ["창고에 도착했어요"]
+    assert sent_titles() == ["중국 창고에 도착했어요"]
     assert notify._sent_for_tests[0]["url"] == "/shipments"
 
     client.post("/api/shipments/refresh")
@@ -329,5 +329,46 @@ def test_shipment_card_title_and_item_images(shipping):
 
 def test_shipment_title_without_items():
     bundle = models.Bundle(bundle_no="GR0000000009", orders=[])
-    assert status.shipment_title(bundle) == "묶음 GR0000000009"
+    assert status.shipment_title(bundle).endswith("상자 · 물건 0개")
     assert status.shipment_images(bundle) == []
+
+
+def test_shipments_box_name_items_and_is_admin(shipping):
+    client, b = shipping
+    data = client.get("/api/shipments").json()
+    assert data["is_admin"] is False
+    card = data["active"][0]
+    assert card["box_name"].endswith("상자 · 물건 1개") and b["bundle_no"] not in card["box_name"]
+    assert card["items"] == [{"name": "Cotton T-shirt 1", "image_url": ""}]
+
+
+def test_todo_priority_and_buttons(shipping):
+    client, b = shipping
+    with SessionLocal() as s:
+        user = s.query(models.User).filter_by(username="mom").one()
+        bundle = s.get(models.Bundle, b["id"])
+        found = {}
+        for st in ("arrived", "payment_wait", "shipped"):
+            bundle.status = st
+            bundle.shipped_at = datetime.now() - timedelta(days=8)
+            s.flush()
+            [item] = status.shipment_todo(s, user)
+            found[st] = (item["priority"], item["button"])
+        s.rollback()
+    assert found == {"arrived": (20, "사진 보기"), "payment_wait": (10, "결제 안내 보기"), "shipped": (50, "받았어요 누르기")}
+
+
+def test_available_count(logged_in):
+    from tests.test_asap_bundles import make_order
+
+    make_order(pdd_order_no="A", items=2)
+    make_order(pdd_order_no="B", purpose="business")
+    r = logged_in.get("/api/asap/available")
+    assert r.status_code == 200
+    assert r.json() == {"order_count": 1, "item_count": 2, "is_admin": False}
+
+
+def test_new_box_name_uses_today(logged_in):
+    b = logged_in.post("/api/bundles", json={"purpose": "personal"}).json()
+    now = datetime.now()
+    assert b["box_name"] == f"{now.month}월 {now.day}일 상자 · 물건 0개"

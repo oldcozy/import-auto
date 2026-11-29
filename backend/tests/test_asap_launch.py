@@ -52,8 +52,8 @@ def test_notify_test_upload_ready(ready):
     client.post(f"/api/bundles/{b['id']}/upload")
     send(client, claim(client)["id"], "done", {"stage": "ready"}, "시험 올리기가 잘 됐어요.")
     [note] = sent_to("mom")
-    assert note["title"] == "시험 올리기가 잘 됐어요"
-    assert "신청할까요?" in note["body"] and b["bundle_no"] in note["body"]
+    assert note["title"] == "에이셉 신청 준비가 끝났어요"
+    assert "[신청하기]" in note["body"] and b["bundle_no"] not in note["body"] and "상자" in note["body"]
     assert note["url"] == f"/bundles/{b['id']}"
     no_personal_info([note])
 
@@ -99,7 +99,7 @@ def test_already_applied_notice(ready):
     client, b = ready
     client.post(f"/api/bundles/{b['id']}/upload")
     send(client, claim(client)["id"], "failed", {"stage": "already_applied"}, "이미 있음")
-    assert sent_to("mom")[0]["title"] == "이미 신청된 묶음이에요"
+    assert sent_to("mom")[0]["title"] == "이미 신청된 상자예요"
 
 
 # ---------------------------------------------------------------- 처음 화면 할 일
@@ -124,8 +124,8 @@ def test_todo_loose_orders_and_missing_settings(logged_in):
     make_order(pdd_order_no="SAMPLE-0002", asap_checked_at=checked)
     make_order(purpose="business", asap_checked_at=checked)  # 판매용은 아직 묶어 보낼 수 없으니 세지 않는다
     items = todo_of(logged_in)
-    loose = next(i for i in items if "묶음에 안 든" in i["title"])
-    assert loose["title"] == "묶음에 안 든 결제 주문 2건"
+    loose = next(i for i in items if "아직 안 보낸" in i["title"])
+    assert loose["title"] == "아직 안 보낸 물건 2개" and loose["priority"] == 40 and loose["button"] == "상자 만들기"
     assert loose["level"] == "action" and loose["url"] == "/bundles"
     missing = next(i for i in items if i["title"] == "신청 정보가 비었어요")
     assert missing["level"] == "warn" and missing["url"] == "/asap/settings"
@@ -140,8 +140,8 @@ def test_todo_upload_states(ready):
     assert wait["level"] == "wait" and wait["url"] == f"/bundles/{b['id']}"
     send(client, claim(client)["id"], "done", {"stage": "ready"})
     [action] = todo_of(client)
-    assert action["title"] == "시험 올리기가 잘 됐어요. 신청할까요?" and action["level"] == "action"
-    assert b["bundle_no"] in action["detail"]
+    assert action["title"] == "에이셉 신청 준비가 끝났어요. [신청하기]를 눌러요" and action["level"] == "action"
+    assert b["bundle_no"] not in action["detail"] and "상자 · 물건" in action["detail"] and action["button"] == "신청하러 가기"
 
 
 def test_todo_needs_check_and_stopped(ready):

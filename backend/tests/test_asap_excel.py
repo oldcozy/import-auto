@@ -168,7 +168,7 @@ def test_missing_tracking_blocks():
     with pytest.raises(ExcelError) as e:
         build([Bundle("261127-1", [item(tracking_no="", order_no="SAMPLE-0001")])])
     assert any(
-        p.startswith("묶음 261127-1 주문 SAMPLE-0001: 운송장 번호가 없어요") and "미트레킹 입고대기" in p
+        p.startswith("주문 SAMPLE-0001: 트래킹 넘버가 없어요")
         for p in e.value.problems
     )
 
@@ -183,14 +183,14 @@ def test_missing_tracking_once_per_order():
     same_order = dict(tracking_no="", order_no="SAMPLE-0002")
     with pytest.raises(ExcelError) as e:
         build([Bundle("1", [item(**same_order), item(**same_order, size="L")])])
-    assert sum("운송장 번호" in p for p in e.value.problems) == 1
+    assert sum("트래킹 넘버" in p for p in e.value.problems) == 1
 
 
 @pytest.mark.parametrize("bad", ["SF12", "SF5140972469632!", "顺丰1234567890", "A" * 41])
 def test_bad_tracking_format_blocks(bad):
     with pytest.raises(ExcelError) as e:
         build([Bundle("1", [item(tracking_no=bad)])])
-    assert any("운송장 번호 형식" in p for p in e.value.problems)
+    assert any("트래킹 넘버 형식" in p for p in e.value.problems)
 
 
 @pytest.mark.parametrize(

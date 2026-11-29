@@ -530,7 +530,7 @@ def _submit_block(
     """시험 올리기 뒤 신청 승인을 막는 이유. 없으면 빈 글자."""
     state = upload.job_state(latest)
     if latest is None or state is None or state["view"] != "ready" or state["submit"]:
-        return "시험 올리기를 먼저 해 주세요."
+        return "신청서 미리 채워 보기를 먼저 해 주세요."
     if bundle.purpose != "personal":
         return service.BUSINESS_NOT_READY
     if bundle.status not in EDITABLE_STATUSES or bundle.asap_request_no:

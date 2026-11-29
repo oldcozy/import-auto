@@ -227,7 +227,7 @@ def _md(day: datetime) -> str:
 def change_notice(bundle: models.Bundle, new: str, now: datetime) -> tuple[str, str]:
     name = box_name(bundle)
     if new == "arrived":
-        return "창고에 도착했어요", f"{name}: 입고 사진을 확인해 주세요."
+        return "중국 창고에 도착했어요", f"{name}: 사진을 확인해 주세요."
     if new == "payment_wait":
         fee = bundle.shipping_fee_text or "배송비"
         return (
@@ -383,7 +383,14 @@ def shipment_todo(session: Session, user: models.User, now: datetime | None = No
         name = box_name(b)
         if b.status == "arrived":
             items.append(
-                {"title": "창고에 도착했어요. 입고 사진을 확인해 주세요", "detail": name, "url": "/shipments", "level": "action"}
+                {
+                    "title": "중국 창고에 도착했어요. 사진을 확인해 주세요",
+                    "detail": name,
+                    "url": "/shipments",
+                    "level": "action",
+                    "priority": 20,
+                    "button": "사진 보기",
+                }
             )
         elif b.status == "payment_wait":
             fee = b.shipping_fee_text or "배송비"
@@ -394,12 +401,23 @@ def shipment_todo(session: Session, user: models.User, now: datetime | None = No
                     "detail": f"{name} · {fee} · {deadline}쯤까지(에이셉에서 결제)",
                     "url": "/shipments",
                     "level": "action",
+                    "priority": 10,
+                    "button": "결제 안내 보기",
                 }
             )
         elif b.status == "shipped":
             since = receive_check_since(b)
             if since and now - since >= timedelta(days=RECEIVE_CHECK_DAYS):
-                items.append({"title": "물건을 받았나요?", "detail": f"{name} · 받았으면 [받았어요]", "url": "/shipments", "level": "action"})
+                items.append(
+                    {
+                        "title": "물건을 받았나요?",
+                        "detail": f"{name} · 받았으면 [받았어요]",
+                        "url": "/shipments",
+                        "level": "action",
+                        "priority": 50,
+                        "button": "받았어요 누르기",
+                    }
+                )
             else:
                 items.append({"title": "한국으로 오는 중이에요", "detail": name, "url": "/shipments", "level": "wait"})
     return items
