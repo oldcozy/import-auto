@@ -122,6 +122,62 @@ def test_auto_import_end_queues_match_for_leftovers(ready, sent):
     assert kinds_queued()[0] == "asap_match"
 
 
+def test_delivered_without_tracking_reread_then_hidden_after_30_days(ready, sent, monkeypatch):
+    """배송 완료인데 트래킹이 빈 주문: 다음 가져오기에서 다시 읽고(track=true), 그래도 없고 결제 30일이 넘었으면
+    no_tracking으로 바꿔 아직 안 보낸 것·건수·상자 넣기에서 뺀다. 관리자에게만 '트래킹 없음, 확인 필요'."""
+    monkeypatch.setattr(imports.jobs, "now", lambda: datetime(2026, 11, 29, 9, 0))
+    old_no, new_no = "260924-000000000000042", "261120-000000000000043"
+    with SessionLocal() as s:
+        for no in (old_no, new_no):
+            o = models.Order(owner_id=user_of(s).id, status="paid", source="import", pdd_order_no=no,
+                             delivery_status="已签收", tracking_no="")
+            o.items.append(models.OrderItem(title="x", unit_price_cny=Decimal("1"), qty=1, name_ko="물건"))
+            s.add(o)
+        s.commit()
+    # 1) 다시 읽는 대상(track=true)
+    ready.post("/api/pdd/import")
+    known = {k["order_no"]: k["track"] for k in claim_payload_known(ready)}
+    assert known == {old_no: True, new_no: True}
+    # 2) 다시 읽었는데도 없음 → 30일 넘은 것만 no_tracking
+    read_page_claimed(ready, [pdd_order(old_no, "", "已签收"), pdd_order(new_no, "", "已签收")], new_no, True)
+    with SessionLocal() as s:
+        statuses = {o.pdd_order_no: o.status for o in s.query(models.Order)}
+    assert statuses == {old_no: "no_tracking", new_no: "paid"}
+    mom = ready.get("/api/orders").json()
+    assert [o["pdd_order_no"] for o in mom] == [new_no]  # 어머니 목록에는 안 보인다
+    counts = ready.get("/api/orders/counts").json()
+    assert (counts["all"], counts["unbundled"], counts["tracking"]) == (1, 1, 1)
+    with SessionLocal() as s:
+        user_of(s).is_admin = True
+        s.commit()
+    admin = {o["pdd_order_no"]: o for o in ready.get("/api/orders").json()}
+    assert admin[old_no]["no_tracking"] is True and admin[new_no]["no_tracking"] is False
+    counts = ready.get("/api/orders/counts").json()
+    assert (counts["all"], counts["unbundled"], counts["tracking"]) == (2, 1, 1)
+    assert [o["pdd_order_no"] for o in ready.get("/api/orders", params={"unbundled": "true"}).json()] == [new_no]
+    # 3) 다음 가져오기는 이 주문을 더 읽지 않고, 배송 안 끝난 주문 범위(stop_after)에도 넣지 않는다
+    with SessionLocal() as s:
+        s.query(models.Job).filter(models.Job.status == "queued").delete()
+        s.commit()
+        assert imports.oldest_open_order_no(s, user_of(s)) == new_no
+        assert {k["order_no"]: k["track"] for k in imports.known_orders(s, user_of(s))}[old_no] is False
+
+
+def claim_payload_known(client):
+    job = claim(client)
+    client._pending_job = job
+    return job["payload"]["known"]
+
+
+def read_page_claimed(client, orders, last, reached_end):
+    job = client._pending_job
+    summary = client.post(f"/api/agent/pdd/import/{job['id']}", json={"orders": orders}, headers=AGENT).json()
+    r = client.post(f"/api/agent/jobs/{job['id']}/result", headers=AGENT,
+                    json={"status": "done", "result": {"stage": "imported", "last_order_no": last,
+                                                       "reached_end": reached_end, **summary}})
+    assert r.status_code == 200, r.text
+
+
 def test_resume_from_last_page_after_failure(ready, sent):
     ready.post("/api/pdd/import")
     read_page(ready, [pdd_order("261120-000000000000003")], "261120-000000000000003", False)

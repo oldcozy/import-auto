@@ -48,6 +48,7 @@ function adminDetail(state: ImportState): string {
     `관리자용: 새로 ${t.created ?? 0}건, 채움 ${t.filled ?? 0}건, 트래킹 넘버 ${t.tracking_new ?? 0}건` +
     (diff ? `, 트래킹 넘버가 다른 주문 ${diff}건(메모 확인)` : "") +
     (r.pages ? `, ${r.pages}번에 나눠 읽음` : "") +
+    (r.host || r.pdd_home ? `, 주소 ${r.host || "모름"}(설정 ${r.pdd_home ?? "?"})` : "") +
     ` · 다음 자동 확인 ${when(state.next_auto_at)}(하루 ${state.auto_times.join(", ")})`
   );
 }

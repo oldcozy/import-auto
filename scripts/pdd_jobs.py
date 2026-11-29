@@ -86,12 +86,22 @@ LOGIN_RULE = (
     "- 핀둬둬 웹 주소는 {home} 과 {other} 두 가지이고 같은 곳입니다. 로그인은 도메인마다 따로입니다.\n"
     "  로그인 화면이 나오면 같은 화면을 다른 도메인 주소로 한 번 열어 보고, 로그인된 쪽을 계속 쓰세요.\n"
     "  두 도메인 모두 로그인 화면일 때만 진행하지 말고 멈추세요. 결과: {{\"stage\": \"login\"}}\n"
-    "  직접 로그인하거나 비밀번호·문자 인증을 넣지 마세요."
+    "  직접 로그인하거나 비밀번호·문자 인증을 넣지 마세요.\n"
+    "- 답 JSON에 실제로 쓴 핀둬둬 주소의 호스트를 host로 적으세요(예: \"host\": \"mobile.pinduoduo.com\"). 멈출 때도 적으세요."
 )
 
 
 def login_rule() -> str:
     return LOGIN_RULE.format(home=PDD_HOME, other=PDD_OTHER_HOME)
+
+
+def host_info(raw: object = None, url: object = None) -> dict:
+    """결과에 남길 주소 정보(관리자용): 설정한 PDD_HOME과 실제로 쓴 호스트(답의 host 또는 연 주소).
+    두 도메인 중 어디에서 됐는지 알아야 원인을 찾을 수 있다(2026-11-29). 핀둬둬 호스트가 아니면 비운다."""
+    host = raw.strip().lower() if isinstance(raw, str) else ""
+    if not host and pdd_url_ok(url):
+        host = urlsplit(url).hostname or ""
+    return {"pdd_home": PDD_HOME, "host": host if host in PDD_HOSTS else ""}
 
 PICK_TIMEOUT = "15m"
 MAX_CANDIDATES = 30
@@ -251,6 +261,7 @@ def run_pick(job: dict, ctx) -> Outcome:
     if not ok:
         return Outcome("failed", f"고르기를 끝내지 못했어요. {error}", {"stage": "aside_error"})
     data = answer_json(answer) or {}
+    ctx.pdd_host = host_info(data.get("host"))
     stage = data.get("stage")
     if stage in STOP_MESSAGES:
         return Outcome("failed", STOP_MESSAGES[stage], {"stage": stage})
@@ -721,6 +732,7 @@ def run_pay(job: dict, ctx) -> Outcome:
     if not ok:
         return Outcome("failed", f"결제 화면까지 가지 못했어요. {error}", {"stage": "open_error", "clicked": False})
     opened_answer = answer_json(answer) or {}
+    ctx.pdd_host = host_info(opened_answer.get("host"), opened_answer.get("url"))
     stage = opened_answer.get("stage")
     if stage in STOP_MESSAGES:
         return Outcome("failed", STOP_MESSAGES[stage], {"stage": stage, "clicked": False})
@@ -748,6 +760,8 @@ def _pay_on_tab(job: dict, ctx, expect: dict, pay: bool, checkout_url: str, old_
     readings = read.get("readings") if isinstance(read.get("readings"), dict) else {}
     target_id = read.get("target_id") if isinstance(read.get("target_id"), str) else ""
     tab_url = read.get("tab_url") if isinstance(read.get("tab_url"), str) else ""
+    if pdd_url_ok(tab_url):  # 실제로 붙은 결제 화면 탭 주소가 가장 정확하다
+        ctx.pdd_host = host_info(None, tab_url)
     if not target_id or not tab_url:
         return Outcome("failed", TAB_NOT_FOUND, {"stage": "tab_not_found", "clicked": False})
     bad = compare(expect, readings)
@@ -907,6 +921,7 @@ def run_import(job: dict, ctx) -> Outcome:
     if not ok:
         return Outcome("failed", f"주문을 읽지 못했어요. {error}", {"stage": "aside_error"})
     data = answer_json(answer) or {}
+    ctx.pdd_host = host_info(data.get("host"))
     stage = data.get("stage")
     if stage in STOP_MESSAGES:
         return Outcome("failed", STOP_MESSAGES[stage], {"stage": stage})
@@ -1052,6 +1067,7 @@ def run_cart(job: dict, ctx) -> Outcome:
     if not ok:
         return Outcome("failed", f"장바구니를 읽지 못했어요. {error}", {"stage": "aside_error"})
     data = answer_json(answer) or {}
+    ctx.pdd_host = host_info(data.get("host"))
     stage = data.get("stage")
     if stage in STOP_MESSAGES:
         return Outcome("failed", STOP_MESSAGES[stage], {"stage": stage})
@@ -1183,11 +1199,25 @@ def with_admin_flag(handler):
     return run
 
 
+def with_host(handler):
+    """결과에 pdd_home(설정)과 host(실제로 쓴 호스트)를 남긴다(관리자용). 작업 코드가 ctx.pdd_host에 적어 둔다."""
+
+    def run(job: dict, ctx) -> Outcome:
+        ctx.pdd_host = host_info()
+        outcome = handler(job, ctx)
+        if isinstance(outcome.result, dict):
+            outcome.result = {**outcome.result, **getattr(ctx, "pdd_host", host_info())}
+        return outcome
+
+    run.__name__ = getattr(handler, "__name__", "run")
+    return run
+
+
 HANDLERS = {
-    "pdd_pick": with_admin_flag(run_pick),
-    "pdd_cart_import": with_admin_flag(run_cart),
-    "pdd_pay": with_admin_flag(run_pay),
-    "pdd_import": with_admin_flag(run_import),
+    "pdd_pick": with_admin_flag(with_host(run_pick)),
+    "pdd_cart_import": with_admin_flag(with_host(run_cart)),
+    "pdd_pay": with_admin_flag(with_host(run_pay)),
+    "pdd_import": with_admin_flag(with_host(run_import)),
     "pdd_images": with_admin_flag(run_images),
     "pdd_fill": with_admin_flag(run_fill),
 }

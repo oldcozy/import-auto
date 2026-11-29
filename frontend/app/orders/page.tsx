@@ -184,7 +184,12 @@ export default function OrdersPage() {
                       <span className={`badge ${order.purpose}`}>{PURPOSE_LABEL[order.purpose]}</span>
                     )}
                     {bundle && <span className={bundle.className}>{bundle.text}</span>}
-                    {order.tracking_late && <span className="badge error">트래킹 넘버가 아직 없어요(5일 지남)</span>}
+                    {order.no_tracking ? (
+                      // 서버가 관리자에게만 주는 주문(어머니 목록에는 오지 않는다)
+                      <span className="badge error">관리자용: 트래킹 없음, 확인 필요</span>
+                    ) : (
+                      order.tracking_late && <span className="badge error">트래킹 넘버가 아직 없어요(5일 지남)</span>
+                    )}
                     {order.locked_reason && <span className="badge warn">결제 중·확인 필요</span>}
                     {order.needs_fields && <span className="badge warn">영문 이름·품목이 비었어요</span>}
                   </div>

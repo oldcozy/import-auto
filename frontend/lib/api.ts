@@ -173,6 +173,8 @@ export type Order = Omit<OrderInput, "items"> & {
   locked_reason: string;
   /** 결제를 누르지 않고 멈춘 고르기 주문: [다시 결제하기]·[고르기로 되돌리기]를 보인다 */
   can_retry_pay: boolean;
+  /** 배송 완료인데 트래킹 넘버를 끝내 못 읽음(관리자에게만 온다): '트래킹 없음, 확인 필요' */
+  no_tracking?: boolean;
   /** manual(사람이 적음) / pick(앱 고르기·결제) / import(핀둬둬에서 가져옴) */
   source: "manual" | "pick" | "import";
   /** 핀둬둬 Track order 배송 상태 글 */
@@ -279,6 +281,9 @@ export type ImportSummary = {
   /** 이번 작업이 마지막으로 본 주문, 더 읽을 것이 없는지(여러 작업에 나눠 읽음) */
   last_order_no?: string;
   reached_end?: boolean;
+  /** 관리자용: 실제로 쓴 핀둬둬 호스트, 설정한 PDD_HOME */
+  host?: string;
+  pdd_home?: string;
   /** 마지막 작업에만: 여러 작업을 합친 수와 작업 수 */
   totals?: { created?: number; filled?: number; tracking_new?: number };
   pages?: number;
