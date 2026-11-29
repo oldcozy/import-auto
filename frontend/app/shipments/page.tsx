@@ -7,20 +7,10 @@
 import Link from "next/link";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import ImageViewer from "../../components/ImageViewer";
-import { BUNDLE_STATUS_LABEL, shipmentApi, type BundleStatus, type Shipment, type ShipmentList } from "../../lib/api";
+import Steps, { asapStyles } from "../../components/asap/Steps";
+import { BUNDLE_STATUS_LABEL, shipmentApi, type Shipment, type ShipmentList } from "../../lib/api";
 
-// 칩이 좁아 짧게 쓰고, 두 낱말은 줄바꿈 안 되는 빈칸(\u00a0)으로 잇는다('중국 창/고 도착'처럼 끊기지 않게)
-const STEPS = ["신청", "창고\u00a0도착", "배송비", "출발", "받음"];
-const THUMBS = 4; // 카드에 보이는 물건 사진 수(나머지는 +N)
-// 지금 하고 있는 단계(이전은 끝남). received는 모두 끝남.
-const CURRENT: Partial<Record<BundleStatus, number>> = {
-  applied: 1,
-  arrived: 2,
-  payment_wait: 2,
-  shipping_paid: 3,
-  shipped: 4,
-  received: 5,
-};
+const THUMBS = 4; // 카드에 보이는 물건 사진 수(나머지는 마지막 사진 위에 +N)
 
 function shortDate(iso: string | null): string {
   if (!iso) return "";
@@ -35,23 +25,6 @@ function timeOf(iso: string | null): string {
   const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   if (d.toDateString() === new Date().toDateString()) return `오늘 ${hm}`;
   return `${d.getMonth() + 1}월 ${d.getDate()}일 ${hm}`;
-}
-
-function Steps({ status }: { status: BundleStatus }) {
-  const current = CURRENT[status] ?? 0;
-  return (
-    <ol className="steps" aria-label="배송 단계">
-      {STEPS.map((label, i) => (
-        <li
-          key={label}
-          className={i < current ? "done" : i === current ? "current" : undefined}
-          aria-current={i === current ? "step" : undefined}
-        >
-          {label}
-        </li>
-      ))}
-    </ol>
-  );
 }
 
 const ASAP_LIST_URL = "https://asap-china.com/mypage/service_list.php"; // 에이셉 신청 내역(배송비 결제는 사람이 여기서)
@@ -92,9 +65,13 @@ function ShipmentHead({ s, badge, isAdmin }: { s: Shipment; badge: ReactNode; is
         <FoundBadge s={s} isAdmin={isAdmin} />
       </div>
       {s.item_images.length > 0 && (
-        <div className="row">
+        <div className={asapStyles.photos}>
           <ImageViewer images={s.item_images} alt="물건 사진" max={THUMBS} />
-          {more > 0 && <span className="muted">+{more}</span>}
+          {more > 0 && (
+            <span className={asapStyles.more} aria-label={`사진 ${more}장 더 있어요`}>
+              +{more}
+            </span>
+          )}
         </div>
       )}
       <span className="card-sub">
@@ -246,7 +223,7 @@ export default function ShipmentsPage() {
         <h1>배송내역</h1>
         <button
           type="button"
-          className="btn ghost small"
+          className="btn small"
           disabled={busy || checking || !data || data.active.length === 0}
           onClick={() => run(shipmentApi.refresh, "확인을 시작하지 못했어요.")}
         >
