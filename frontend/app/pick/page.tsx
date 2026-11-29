@@ -284,7 +284,9 @@ export default function PickPage() {
         />
       )}
 
-      {pick && (pick.orders?.length ?? 0) > 0 && <PickOrders orders={pick.orders ?? []} isAdmin={state?.is_admin ?? false} />}
+      {pick && (pick.orders?.length ?? 0) > 0 && (
+        <PickOrders orders={pick.orders ?? []} isAdmin={state?.is_admin ?? false} onChanged={() => void load()} />
+      )}
 
       {pick && live.length > 0 && (
         <section className="section">

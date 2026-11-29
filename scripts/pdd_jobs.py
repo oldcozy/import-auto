@@ -427,18 +427,25 @@ function mismatches(E, r) {
 # exec가 연 결제 화면 탭은 exec가 끝나도 남는다. repl은 처음에 page가 없으므로 listBrowserTabs()에서 그 탭을 찾아
 # attachBrowserTab(targetId)로 붙는다(붙으면 그 탭이 page가 되고, 끝나도 탭은 닫히지 않고 분리만 된다. 메인 확인 2026-11-27).
 # 맞는 탭이 없거나 둘 이상이면 아무것도 누르지 않는다.
+# 앞 시험이 남긴 결제 화면 탭(tab_left)과 헷갈리지 않게, exec 전에 열려 있던 탭 id(P.oldTabIds)는 후보에서 뺀다
+# (2026-11-29 재시험: 옛 탭 + 새 탭 = 2개로 멈춤). 옛 탭은 건드리지 않는다. 새 탭이 정확히 1개일 때만 붙는다.
 _TAB_JS = r"""
 function tabId(t) { return t && (t.targetId || t.target_id || t.id || ""); }
 function bare(u) { return String(u || "").split("#")[0]; }
-async function findCheckoutTab() {
+async function listTabs() {
   const raw = await listBrowserTabs();
-  const tabs = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.tabs) ? raw.tabs : []);
+  return Array.isArray(raw) ? raw : (raw && Array.isArray(raw.tabs) ? raw.tabs : []);
+}
+async function findCheckoutTab() {
+  const tabs = await listTabs();
   let hits;
   if (P.targetId) {
     hits = tabs.filter((t) => tabId(t) === P.targetId);
   } else {
-    hits = tabs.filter((t) => bare(t.url) === bare(P.checkoutUrl));
-    if (hits.length === 0) hits = tabs.filter((t) => new RegExp(P.checkoutPattern, "i").test(String(t.url || "")));
+    const old = new Set(P.oldTabIds || []);
+    const fresh = tabs.filter((t) => !old.has(tabId(t)));
+    hits = fresh.filter((t) => bare(t.url) === bare(P.checkoutUrl));
+    if (hits.length === 0) hits = fresh.filter((t) => new RegExp(P.checkoutPattern, "i").test(String(t.url || "")));
   }
   if (hits.length !== 1) return { found: false, count: hits.length };
   return { found: true, targetId: tabId(hits[0]), url: String(hits[0].url || "") };
@@ -449,6 +456,15 @@ async function attachCheckout() {
   await attachBrowserTab(tab.targetId);
   return { stage: "attached", targetId: tab.targetId, url: page.url() };
 }
+"""
+
+_TABS_JS = r"""
+// step: tabs
+const out = await (async () => {
+  // exec 전에 열려 있던 탭 id만 적는다(읽기만, 클릭 없음)
+  return { stage: "tabs", ids: (await listTabs()).map(tabId).filter(Boolean) };
+})();
+console.log(JSON.stringify(out));
 """
 
 _READ_JS = r"""
@@ -634,8 +650,18 @@ def _script(body: str, expect: dict, **tab) -> str:
     return _COMMON_JS.replace("__PARAMS__", json.dumps(params, ensure_ascii=False)) + _TAB_JS + body
 
 
-def read_script(expect: dict, checkout_url: str = "") -> str:
-    return _script(_READ_JS, expect, checkoutUrl=checkout_url, targetId="")
+def read_script(expect: dict, checkout_url: str = "", old_tab_ids: list[str] | None = None) -> str:
+    return _script(_READ_JS, expect, checkoutUrl=checkout_url, targetId="", oldTabIds=old_tab_ids or [])
+
+
+def tabs_script() -> str:
+    """exec 전에 열려 있던 탭 id 목록(읽기만)."""
+    return "const P = {};\n" + _TAB_JS + _TABS_JS
+
+
+def old_tab_ids(out: dict) -> list[str]:
+    ids = out.get("ids") if out.get("stage") == "tabs" and isinstance(out.get("ids"), list) else []
+    return [i[:200] for i in ids if isinstance(i, str) and i][:200]
 
 
 def pay_script(expect: dict, target_id: str = "", tab_url: str = "") -> str:
@@ -682,6 +708,9 @@ def run_pay(job: dict, ctx) -> Outcome:
         return Outcome("failed", "결제 작업 내용이 이상해서 시작하지 않았어요.", {"stage": "bad_payload", "clicked": False})
     pay = payload["pay"] is True
 
+    # 0) 지금 열려 있는 탭(앞 시험이 남긴 결제 화면 탭 등)을 적어 둔다. 읽기만 한다. 못 읽으면 빈 목록(새 탭 구분 없이 지금처럼)
+    old_tabs = old_tab_ids(repl_output(ctx.aside_repl(tabs_script(), timeout_s=60)))
+
     # 1) 결제 화면까지(누르지 않음)
     opened = ctx.aside_exec(
         OPEN_PROMPT.format(url=expect["url"], option=expect["option"] or "(옵션 없음)", qty=expect["qty"],
@@ -700,15 +729,15 @@ def run_pay(job: dict, ctx) -> Outcome:
     if stage != "checkout_open":
         return Outcome("failed", "결제 화면이 열렸는지 알 수 없어요.", {"stage": "open_unknown", "clicked": False})
     checkout_url = opened_answer.get("url") if checkout_url_ok(opened_answer.get("url")) else ""
-    outcome = _pay_on_tab(job, ctx, expect, pay, checkout_url)
+    outcome = _pay_on_tab(job, ctx, expect, pay, checkout_url, old_tabs)
     # 결제 화면 탭은 닫지 않는다(Aside 브라우저에 남음). 관리자 화면에만 알린다.
     outcome.result = {**outcome.result, "tab_left": True}
     return outcome
 
 
-def _pay_on_tab(job: dict, ctx, expect: dict, pay: bool, checkout_url: str) -> Outcome:
-    # 2) 결제 화면 탭에 붙어 읽고 3) 대조
-    read = repl_output(ctx.aside_repl(read_script(expect, checkout_url), timeout_s=90))
+def _pay_on_tab(job: dict, ctx, expect: dict, pay: bool, checkout_url: str, old_tabs: list[str] | None = None) -> Outcome:
+    # 2) 결제 화면 탭(exec 뒤 새로 생긴 것만)에 붙어 읽고 3) 대조
+    read = repl_output(ctx.aside_repl(read_script(expect, checkout_url, old_tabs), timeout_s=90))
     if read.get("stage") == "tab_not_found":
         return Outcome("failed", TAB_NOT_FOUND, {"stage": "tab_not_found", "clicked": False,
                                                  "tab_count": read.get("count", 0)})

@@ -417,3 +417,96 @@ def test_enqueue_pay_uses_shared_queue_one_job_per_order(ready):
         assert len(rows) == 3 and all(j.status == "queued" for j in rows)
         assert sorted(checkout_mod.jobs.loads(j.payload)["order_id"] for j in rows) == sorted(
             o["order_id"] for o in ready.get("/api/picks/current").json()["pick"]["orders"])
+
+
+# ---------------------------------------------------------------- 멈춘 결제 다시 하기(누르지 않은 멈춤만)
+
+
+def stopped_order(client, auto_pay=False, result=None, start=False):
+    """결제 대조에서 멈춘 주문 하나를 만든다. start=True면 결제 시작 허락을 받은 뒤 멈춘 것."""
+    settings(client, auto_pay=auto_pay)
+    pick = picked(client, [goods(1, price_cny="12.5")])
+    order_id = checkout(client, pick).json()["pick"]["orders"][0]["order_id"]
+    job = claim_pay(client)
+    if start:
+        assert client.post(f"/api/agent/pdd/pay/{job['id']}/start", headers=AGENT).json()["ok"] is True
+    send(client, job["id"], "failed", result or {"stage": "mismatch", "clicked": False, "mismatches": ["option"]},
+         message="결제 화면이 고른 것과 달라서 결제하지 않았어요: 색상·사이즈가 달라요")
+    return pick, order_id
+
+
+def test_retry_pay_makes_new_job_with_same_approval(ready):
+    pick, order_id = stopped_order(ready)
+    card = ready.get("/api/picks/current").json()["pick"]["orders"][0]
+    assert card["status"] == "failed" and card["can_retry"] is True
+    assert ready.get(f"/api/orders/{order_id}").json()["can_retry_pay"] is True
+    # 어머니 화면에는 원문이 아니라 '아들에게 알렸어요'
+    assert "색상·사이즈가 달라요" not in card["pay_job"]["message"] and "admin_detail" not in card["pay_job"]
+
+    r = ready.post(f"/api/orders/{order_id}/retry-pay")
+    assert r.status_code == 200, r.text
+    first, second = pay_jobs()
+    keys = ("url", "goods_id", "title", "option", "qty", "unit_price_cny", "approved_total_cny", "purpose", "order_id")
+    assert {k: second[k] for k in keys} == {k: first[k] for k in keys}
+    assert second["pay"] is False
+    o = order_of(order_id)
+    assert o.status == "approved" and o.pay_attempted_at is None
+    # 진행 중이면 또 못 누른다
+    assert ready.post(f"/api/orders/{order_id}/retry-pay").status_code == 409
+
+
+def test_retry_after_start_with_clicked_false_is_allowed(ready):
+    _, order_id = stopped_order(ready, auto_pay=True, start=True,
+                                result={"stage": "not_ready", "clicked": False, "mismatches": ["total"]})
+    o = order_of(order_id)
+    assert o.status == "failed" and o.pay_attempted_at is not None
+    assert ready.post(f"/api/orders/{order_id}/retry-pay").status_code == 200
+    assert pay_jobs()[-1]["pay"] is True  # 지금 설정(auto_pay)을 따른다
+    assert order_of(order_id).pay_attempted_at is None
+
+
+def test_needs_check_never_retryable(ready):
+    # 결제 허락 뒤 눌렀을 수 있는 멈춤(clicked가 false가 아님) → needs_check, 다시 하기·되돌리기 모두 막음
+    _, order_id = stopped_order(ready, auto_pay=True, start=True, result={"stage": "clicked", "clicked": True})
+    assert order_of(order_id).status == "needs_check"
+    assert ready.get(f"/api/orders/{order_id}").json()["can_retry_pay"] is False
+    assert ready.post(f"/api/orders/{order_id}/retry-pay").status_code == 409
+    assert ready.post(f"/api/orders/{order_id}/back-to-pick").status_code == 409
+    assert len(pay_jobs()) == 1
+
+
+def test_retry_rechecks_150_rule(ready, monkeypatch):
+    _, order_id = stopped_order(ready)
+    monkeypatch.setattr(checkout_mod, "usd_per_cny", lambda: Decimal("20"))  # ¥12.5 → $250
+    r = ready.post(f"/api/orders/{order_id}/retry-pay")
+    assert r.status_code == 400 and "150달러" in r.json()["detail"]
+    assert len(pay_jobs()) == 1 and order_of(order_id).status == "failed"
+
+
+def test_back_to_pick_returns_candidate_and_cancels_order(ready):
+    pick, order_id = stopped_order(ready)
+    r = ready.post(f"/api/orders/{order_id}/back-to-pick")
+    assert r.status_code == 200, r.text
+    state = ready.get("/api/picks/current").json()["pick"]
+    assert [c["status"] for c in state["candidates"]] == ["new"] and state["orders"] == []
+    assert order_of(order_id).status == "cancelled"
+    # 취소한 주문서는 구매 목록·건수에서 빠진다
+    assert all(o["id"] != order_id for o in ready.get("/api/orders").json())
+    assert ready.get("/api/orders/counts").json()["all"] == 0
+    # 다시 고를 수 있다(색상·사이즈·수량을 바꿔 결제하기)
+    c = state["candidates"][0]
+    r = checkout(ready, state, options={str(c["id"]): c["options"][-1]}, qtys={str(c["id"]): 2})
+    assert r.status_code == 200, r.text
+    assert pay_jobs()[-1]["qty"] == 2
+
+
+def test_retry_other_account_or_paid_is_blocked(ready, client):
+    _, order_id = stopped_order(ready)
+    with SessionLocal() as s:
+        s.get(models.Order, order_id).status = "paid"
+        s.commit()
+    assert ready.post(f"/api/orders/{order_id}/retry-pay").status_code == 409
+    make_user("me")
+    client.cookies.clear()
+    login(client, "me")
+    assert client.post(f"/api/orders/{order_id}/retry-pay").status_code == 404
