@@ -60,3 +60,5 @@
 - 첫 tr은 td 하나: `[배송대행 ] GR… 출고완료 신청서조회 CJ대한통운 <운송장> <운송장> 통관번호 …`. 한국 택배사·운송장은 여기서 읽는다(빈칸으로 이어진 번호 모두, 통관번호는 잡지 않음).
 - 다음 tr들은 td 4개. [2] 신청일/출고일 칸 innerHTML은 `<!-- 신청일 --> 2026-11-07 09:40:52 <div style="border-top:1px dotted …"></div> 2026-11-09`. 점선 div 뒤 날짜가 출고일(출고 전이면 비어 있음).
 - 연결기 공용 JS `readGroups`·`shipDateOf`·`krOf`(scripts/asap_jobs.py)로 asap_match와 asap_status 둘 다 이 모양을 읽는다. asap_status도 출고일을 읽어 `shipped_at`에 실제 날짜를 넣는다.
+- 항구(2026-11-29 메인 실제 확인): 신청서 둘째 줄부터의 수취인 칸(td[3])에 '받는분 (인천-해운 (仁川海运))'처럼 나온다. `portOf`로 인천-해운→29, 평택-해운→31, 모르면 비움. asap_match는 찾은 상자에, asap_status는 따라가는 상자에 `ship_method`로 적는다.
+- 새 상자의 자동 항구는 `service.previous_ship_method`: 실제로 신청된 가장 최근 상자(applied 이후, 찾은 상자 포함, 신청일→출고일→만든 시각)의 반대. 미리 채워 보기·엑셀 받기는 기준을 바꾸지 않는다. `settings.last_ship_method`는 신청이 끝났을 때(submitted)만 바뀌고, 신청된 상자가 없을 때만 쓴다.

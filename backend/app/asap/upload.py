@@ -43,6 +43,7 @@ def make_payload(bundle: models.Bundle, content: bytes, submit: bool) -> dict:
         "sha256": fingerprint(content),
         "tracking_nos": tracking_numbers(bundle),
         "item_count": sum(len(o.items) for o in bundle.orders),
+        "ship_method": bundle.ship_method,  # 미리 채워 본 뒤 무엇이 바뀌었는지 보일 때 쓴다
         "submit": bool(submit),
     }
 
@@ -82,6 +83,10 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
         if bundle.status in ("draft", "excel_made"):
             bundle.status = "applied"
             bundle.applied_at = jobs.now()
+        # 신청이 끝났을 때만 '지난 신청 항구'를 바꾼다(미리 채워 보기만 한 상자는 기준이 되지 않음)
+        settings = session.get(models.AsapSettings, bundle.owner_id)
+        if settings is not None and bundle.ship_method is not None:
+            settings.last_ship_method = bundle.ship_method
     # 시험 올리기(ready), 이미 신청됨, 실패, 확인 필요는 묶음 상태를 바꾸지 않는다.
     # ready면 앱에서 [에이셉에 신청하기]로, 나머지는 신청 내역을 보고 [에이셉에 올렸어요]로 사람이 이어 간다.
     title, body = result_notice(bundle, job, status, result)

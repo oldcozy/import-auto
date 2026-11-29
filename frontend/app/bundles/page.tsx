@@ -25,7 +25,11 @@ const STATUS_TONE: Partial<Record<BundleStatus, string>> = {
 export default function BundlesPage() {
   const router = useRouter();
   const [bundles, setBundles] = useState<BundleSummary[] | null>(null);
-  const [available, setAvailable] = useState<{ order_count: number; item_count: number } | null>(null);
+  const [available, setAvailable] = useState<{
+    order_count: number;
+    item_count: number;
+    settings_missing: boolean;
+  } | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -54,6 +58,8 @@ export default function BundlesPage() {
   }
 
   const applying = bundles?.filter((b) => APPLY_STATUSES.includes(b.status)) ?? [];
+  // 비어 있는 모으는 중 상자가 있으면 새로 만들지 않고 그것을 연다(빈 상자가 계속 생기지 않게)
+  const emptyDraft = bundles?.find((b) => b.status === "draft" && b.order_count === 0) ?? null;
   const later = bundles?.filter((b) => !APPLY_STATUSES.includes(b.status)) ?? [];
 
   return (
@@ -65,12 +71,23 @@ export default function BundlesPage() {
         </Link>
       </div>
       <p className="muted">구매 목록의 물건을 상자 하나로 모아 에이셉에 보내 달라고 신청해요.</p>
+      {available?.settings_missing && (
+        <div className="notice warn" role="note">
+          <p>
+            <strong>받는 사람 정보를 먼저 적어 주세요.</strong>
+          </p>
+          <p>
+            <Link href="/asap/settings" className="btn ghost small">
+              받는 사람 정보 적기
+            </Link>
+          </p>
+        </div>
+      )}
       {available && (
         <p>
           {available.item_count > 0 ? (
             <>
               상자에 넣을 수 있는 물건 <strong>{available.item_count}개</strong>
-              <span className="muted"> (주문 {available.order_count}건)</span>
             </>
           ) : (
             <span className="muted">상자에 넣을 물건이 아직 없어요. 구매 목록에 트래킹 넘버가 들어온 물건이 생기면 여기서 모아요.</span>
@@ -79,9 +96,15 @@ export default function BundlesPage() {
       )}
 
       <div className="actions">
-        <button type="button" className="btn primary grow" disabled={busy} onClick={() => create("personal")}>
-          새 상자 만들기
-        </button>
+        {emptyDraft ? (
+          <Link href={`/bundles/${emptyDraft.id}`} className="btn primary grow">
+            모으는 중인 상자 열기
+          </Link>
+        ) : (
+          <button type="button" className="btn primary grow" disabled={busy} onClick={() => create("personal")}>
+            새 상자 만들기
+          </button>
+        )}
       </div>
 
       {error && (
@@ -102,7 +125,7 @@ export default function BundlesPage() {
                 <span className={`badge ${STATUS_TONE[b.status] ?? ""}`}>{BUNDLE_STATUS_LABEL[b.status] ?? b.status}</span>
               </div>
               <span className="card-sub">
-                주문 {b.order_count}건 · ¥{b.total_cny} (약 {b.approx_usd}달러)
+                약 {b.approx_krw}원
                 {isAdmin && (
                   <>
                     {" · "}

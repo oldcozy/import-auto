@@ -89,6 +89,7 @@ def test_found_and_not_found(fake):
     assert r["found"] == [{
         "order_ids": [11, 12], "tracking_no": "SF0000000000001", "request_no": GR1, "state_text": "출고완료",
         "ship_date": "2026-11-07", "kr_carrier": "CJ대한통운", "kr_tracking_nos": ["000000000001"],
+        "ship_method": None,
     }]
     assert r["none"] == [13, 14] and r["unknown"] == [] and r["ambiguous"] == []
     assert "신청서 1개" in body["message"] and "주문 2건" in body["message"]
@@ -218,7 +219,14 @@ def test_js_stage_word_with_spaces(tmp_path):
 # 실제 신청 내역 모양(2026-11-29 메인이 읽기만 해서 확인). 한 신청서가 tr 여러 개를 쓴다.
 # 첫 tr: td 하나(GR·단계·한국 택배사와 운송장 여러 개·통관번호), 다음 tr: td 4개(창고 코드 / 품목·트레킹번호 /
 # 신청일·점선 div·출고일 / 수취인·무게·배송비), 마지막 빈 tr. 값은 모두 가짜.
-def real_rows(gr: str, tracking: list[str], ship: str, state: str = "출고완료", kr=("000000000011", "000000000012")) -> list:
+def real_rows(
+    gr: str,
+    tracking: list[str],
+    ship: str,
+    state: str = "출고완료",
+    kr=("000000000011", "000000000012"),
+    port: str = "인천-해운 (仁川海运)",
+) -> list:
     head = f"[배송대행 ] {gr} {state} 신청서조회 " + (f"CJ대한통운 {' '.join(kr)} " if kr else "") + "통관번호 P000000000000"
     rows = [{"cells": [head]}]
     for i, t in enumerate(tracking):
@@ -226,7 +234,7 @@ def real_rows(gr: str, tracking: list[str], ship: str, state: str = "출고완�
             "웨이하이 SH0000001 복사",
             f"품목 {i + 1} golf bag {t}(已验11.8大件2)",
             f'<!-- 신청일 --> 2026-11-07 09:40:52 <div style="border-top:1px dotted #ccc"></div> {ship} ',
-            "받는분(가짜) 3.2kg 27,450KRW",
+            f"받는분(가짜) ({port}) 3.2kg 27,450KRW" if port else "받는분(가짜) 3.2kg 27,450KRW",
         ]})
     rows.append({"cells": [""]})
     return rows
@@ -246,6 +254,18 @@ def test_js_real_list_shape(tmp_path):
     assert first["kr_carrier"] == "CJ대한통운"
     assert first["kr_tracking_nos"] == ["000000000011", "000000000012"]  # 통관번호는 잡지 않는다
     assert "P000000000000" not in json.dumps(out)
+    assert first["ship_method"] == 29  # 수취인 칸의 '인천-해운'
+
+
+@needs_node
+def test_js_real_list_port_pyeongtaek_or_unknown(tmp_path):
+    rows = real_rows("GR261107000004", ["SF0000000000001"], "2026-11-09", port="평택-해운 (平泽海运)")
+    rows += real_rows("GR261107000005", ["SF0000000000002"], "2026-11-09", port="")
+    out = run_match_js(tmp_path, {"SF0000000000001": {"rows": rows}, "SF0000000000002": {"rows": rows}},
+                       ["SF0000000000001", "SF0000000000002"])
+    first, second = out["results"]
+    assert first["ship_method"] == 31
+    assert second["request_nos"] == ["GR261107000005"] and second["ship_method"] is None
 
 
 @needs_node

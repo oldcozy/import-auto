@@ -129,13 +129,13 @@ export default function AsapSettingsPage() {
 
   return (
     <main>
-      <Link href="/bundles" className="back">
-        배송신청
+      <Link href="/bundles" className="btn ghost small">
+        ‹ 배송신청
       </Link>
       <div className="page-head">
         <h1>신청 정보</h1>
       </div>
-      <p className="muted">에이셉 신청서(엑셀)에 들어가는 정보예요. 한 번만 적어 두면 돼요.</p>
+      <p className="muted">에이셉에 보낼 받는 사람 정보예요. 한 번만 적어 두면 돼요.</p>
 
       {!form && !error && <p className="muted">불러오는 중…</p>}
       {!form && error && (

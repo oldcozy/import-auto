@@ -120,6 +120,13 @@ async function go(url) {
 // 다음 tr들은 td 4개: [0] 창고 코드, [1] 품목·트레킹번호, [2] 신청일/출고일, [3] 수취인·무게·배송비. 마지막에 빈 tr.
 // [2]의 innerHTML: '<!-- 신청일 --> 2026-11-07 09:40:52 <div style="border-top:1px dotted …"></div> 2026-11-09'.
 // 점선 div 뒤의 날짜가 출고일이다(출고 전이면 비어 있음).
+// [3] 수취인 칸에 '받는분 (인천-해운 (仁川海运))'처럼 항구가 나온다(2026-11-29 메인 실제 확인).
+function portOf(text) {
+  const t = String(text || "");
+  if (/인천\s*-?\s*해운|仁川海运/.test(t)) return 29;
+  if (/평택\s*-?\s*해운|平泽海运/.test(t)) return 31;
+  return null;
+}
 function shipDateOf(html) {
   const parts = String(html || "").split(/<div[^>]*>\s*<\/div>/i);
   if (parts.length < 2) return "";
@@ -137,12 +144,17 @@ async function readGroups(body) {
     const tds = r.locator(":scope > td");
     const tdn = await tds.count();
     const gr = (text.match(/\bGR\d{6,}\b/) || [])[0];
-    if (gr && tdn <= 1) { cur = { gr, header: text, texts: [], dates: [] }; groups.push(cur); continue; }
+    if (gr && tdn <= 1) { cur = { gr, header: text, texts: [], dates: [], ports: [] }; groups.push(cur); continue; }
     if (!cur || !text.trim()) continue;
     cur.texts.push(text);
     if (tdn >= 3) { const d = shipDateOf(await tds.nth(2).innerHTML()); if (d) cur.dates.push(d); }
+    if (tdn >= 4) { const p = portOf(await tds.nth(3).innerText()); if (p) cur.ports.push(p); }
   }
-  for (const g of groups) g.ship_date = g.dates.sort().slice(-1)[0] || "";
+  for (const g of groups) {
+    g.ship_date = g.dates.sort().slice(-1)[0] || "";
+    const ports = [...new Set(g.ports)];
+    g.ship_method = ports.length === 1 ? ports[0] : null;  // 여러 개면 모름
+  }
   return groups;
 }
 // 한국 택배사와 운송장(택배사 이름 뒤에 빈칸으로 이어진 번호들). 통관번호 같은 다른 번호는 잡지 않는다.
@@ -622,6 +634,7 @@ const out = await (async () => {
     // 출고일: 이 묶음의 신청서(첫 tr)에 딸린 줄의 신청일/출고일 칸에서 점선 뒤 날짜
     const groups = (await readGroups(body)).filter((g) => q.keys.some((k) => k && (g.header.includes(k) || g.texts.some((t) => t.includes(k)))));
     const shipDate = groups.map((g) => g.ship_date).filter(Boolean).sort().slice(-1)[0] || "";
+    const shipPorts = [...new Set(groups.map((g) => g.ship_method).filter(Boolean))];
     const requestNos = [...new Set(text.match(/\bGR\d{6,}\b/g) || [])];
     // 입고 사진: 줄 안의 사진과 '입고사진' 링크 주소만 모은다(누르지 않는다)
     const photos = [];
@@ -652,6 +665,7 @@ const out = await (async () => {
       bundle_id: q.bundle_id, found: true, state_text: stateText, arrived_count: arrived, photos: photos.slice(0, 30),
       weight_text: weight, fee_text: fee, kr_carrier: carrier, kr_tracking_nos: krNos, request_nos: requestNos,
       ship_date: shipDate,
+      ship_method: shipPorts.length === 1 ? shipPorts[0] : null,
     });
   }
   return { stage: "read", bundles: results };
@@ -708,6 +722,7 @@ _READ_KEYS = (
     "kr_tracking_nos",
     "request_nos",
     "ship_date",
+    "ship_method",
 )
 
 
@@ -777,7 +792,7 @@ const out = await (async () => {
       const g = mine[0];
       results.push({
         tracking: q.tracking, found: true, request_nos: [...new Set(mine.map((x) => x.gr))],
-        state_text: stageOf(g.header), ship_date: g.ship_date, ...krOf(g.header),
+        state_text: stageOf(g.header), ship_date: g.ship_date, ship_method: g.ship_method, ...krOf(g.header),
       });
       continue;
     }
@@ -867,6 +882,7 @@ def run_match(job: dict, ctx) -> Outcome:
                 "ship_date": ship_date if _SHIP_DATE.match(ship_date) else "",
                 "kr_carrier": str(r.get("kr_carrier") or "")[:50],
                 "kr_tracking_nos": [n for n in r.get("kr_tracking_nos") or [] if isinstance(n, str) and _KR_NO.match(n)][:5],
+                "ship_method": r.get("ship_method") if r.get("ship_method") in (29, 31) else None,
             }
         )
     for t, ids in by_tracking.items():

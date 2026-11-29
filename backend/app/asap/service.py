@@ -3,6 +3,9 @@
 from datetime import datetime
 from decimal import Decimal
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
 from app import models
 from app.asap.rules import (
     SHIP_METHODS,
@@ -48,6 +51,21 @@ def mask_number(value: str) -> str:
     if value[0].isalpha():
         return value[0] + "*" * (len(value) - 4) + value[-3:]
     return "*" * (len(value) - 3) + value[-3:]
+
+
+def krw_per_cny() -> Decimal:
+    return Decimal(str(get_settings().krw_per_cny))
+
+
+def approx_krw(cny: Decimal) -> str:
+    """화면용 원화(대략): '12,300'. 100원 단위로 반올림."""
+    won = (Decimal(cny) * krw_per_cny() / 100).quantize(Decimal("1")) * 100
+    return f"{int(won):,}"
+
+
+def display_name(item: models.OrderItem) -> str:
+    """화면에 보일 물건 이름: 한국어 이름 → 영문 이름 → 핀둬둬 원문."""
+    return (item.name_ko or item.name_en or item.title or "").strip()
 
 
 def usd_per_cny() -> Decimal:
@@ -141,10 +159,35 @@ def to_rule_bundle(bundle: models.Bundle) -> tuple[Bundle, list[str]]:
     return Bundle(bundle_no=bundle.bundle_no, items=items, ship_method=bundle.ship_method), problems
 
 
-def effective_ship_method(bundle: models.Bundle, settings: models.AsapSettings | None) -> int:
+APPLIED_OR_LATER = ("applied", "arrived", "payment_wait", "shipping_paid", "shipped", "received")
+
+
+def previous_ship_method(
+    session: Session, owner_id: int, settings: models.AsapSettings | None = None, exclude_id: int | None = None
+) -> int | None:
+    """실제로 신청된 가장 최근 상자(applied 이후, 에이셉에서 찾은 상자 포함)의 항구.
+
+    신청일(없으면 출고일, 그다음 만든 시각) 기준. 미리 채워 보기만 한 상자는 세지 않는다.
+    그런 상자가 없으면 지난번 값(settings.last_ship_method, 신청이 끝났을 때만 바뀜)을 쓴다."""
+    rows = session.scalars(
+        select(models.Bundle).where(
+            models.Bundle.owner_id == owner_id,
+            models.Bundle.status.in_(APPLIED_OR_LATER),
+            models.Bundle.ship_method.is_not(None),
+        )
+    ).all()
+    rows = [b for b in rows if b.id != exclude_id]
+    if rows:
+        latest = max(rows, key=lambda b: (b.applied_at or b.shipped_at or b.created_at or datetime.min, b.id))
+        return latest.ship_method
+    return settings.last_ship_method if settings else None
+
+
+def effective_ship_method(bundle: models.Bundle, previous: int | None) -> int:
+    """정해진 항구가 있으면 그대로, 없으면 지난 신청과 다른 항구."""
     if bundle.ship_method is not None:
         return bundle.ship_method
-    return next_ship_method(settings.last_ship_method if settings else None)
+    return next_ship_method(previous)
 
 
 def bundle_check(bundle: models.Bundle, settings: models.AsapSettings | None) -> dict:
@@ -184,10 +227,12 @@ def item_out(row: models.OrderItem) -> dict:
     return {
         "id": row.id,
         "title": row.title,
+        "name_ko": row.name_ko,
         "name_en": row.name_en,
         "hs_no": row.hs_no,
         "hs_name": row.hs_name,
         "unit_price_cny": money(row.unit_price_cny),
+        "unit_price_krw": approx_krw(row.unit_price_cny),
         "qty": row.qty,
         "color": row.color,
         "size": row.size,
@@ -206,6 +251,7 @@ def order_out(order: models.Order) -> dict:
         "tracking_problem": order_tracking_problem(order),
         "local_shipping_cny": money(order.local_shipping_cny),
         "total_cny": money(order_goods_cny(order)),
+        "approx_krw": approx_krw(order_goods_cny(order)),
         "note": order.note,
         "items": [item_out(i) for i in order.items],
     }
@@ -234,14 +280,18 @@ def bundle_summary(bundle: models.Bundle) -> dict:
         "tracking_problem_count": sum(1 for o in bundle.orders if order_tracking_problem(o)),
         "total_cny": money(total),
         "approx_usd": f"{total * usd_per_cny():.0f}",
+        "approx_krw": approx_krw(total),
         "created_at": bundle.created_at.isoformat() if bundle.created_at else None,
     }
 
 
 def bundle_detail(
-    bundle: models.Bundle, settings: models.AsapSettings | None, available: list[models.Order]
+    bundle: models.Bundle,
+    settings: models.AsapSettings | None,
+    available: list[models.Order],
+    previous: int | None = None,
 ) -> dict:
-    method = effective_ship_method(bundle, settings)
+    method = effective_ship_method(bundle, previous)
     data = bundle_summary(bundle)
     data.update(
         orders=[order_out(o) for o in sorted(bundle.orders, key=lambda o: o.id)],
@@ -249,13 +299,18 @@ def bundle_detail(
         effective_ship_method=method,
         ship_method_name=SHIP_METHODS.get(method, str(method)),
         ship_method_auto=bundle.ship_method is None,
-        last_ship_method=settings.last_ship_method if settings else None,
+        last_ship_method=previous,
+        # 자동 선택지 글: '자동(지난 신청과 다른 항구: 평택해운)'
+        previous_ship_method_name=SHIP_METHODS.get(previous, "") if previous else "",
+        auto_ship_method_name=SHIP_METHODS.get(next_ship_method(previous), ""),
         check=bundle_check(bundle, settings),
     )
     return data
 
 
-def build_excel(bundle: models.Bundle, settings: models.AsapSettings | None) -> tuple[ShipOrderExcel, int]:
+def build_excel(
+    bundle: models.Bundle, settings: models.AsapSettings | None, previous: int | None = None
+) -> tuple[ShipOrderExcel, int]:
     """그 묶음의 엑셀과 운송방법. DB는 바꾸지 않는다. 막히면 ExcelError."""
     if bundle.purpose != Purpose.PERSONAL:
         raise ExcelError([BUSINESS_NOT_READY])
@@ -267,6 +322,6 @@ def build_excel(bundle: models.Bundle, settings: models.AsapSettings | None) -> 
         recipient=recipient_of(settings),
         customs_no=settings.personal_customs_no if settings else "",
         usd_per_cny=usd_per_cny(),
-        previous_ship_method=settings.last_ship_method if settings else None,
+        previous_ship_method=previous,
     )
     return result, result.ship_methods[bundle.bundle_no]

@@ -229,7 +229,7 @@ def test_js_status_reads_ship_date_from_real_shape(tmp_path):
     scenario = {GR: {"rows": real_rows(GR, TRACKING, "2026-11-09")}, "YT0000000000003": {"rows": []}}
     out = run_status_js(tmp_path, scenario)
     first = out["bundles"][0]
-    assert first["found"] is True and first["ship_date"] == "2026-11-09"
+    assert first["found"] is True and first["ship_date"] == "2026-11-09" and first["ship_method"] == 29
     assert first["kr_tracking_nos"] == ["000000000011", "000000000012"]
     assert out["bundles"][1] == {"bundle_id": 4, "found": False}
 

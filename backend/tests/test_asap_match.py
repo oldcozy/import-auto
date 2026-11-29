@@ -394,7 +394,7 @@ def test_unknown_ship_date_leaves_shipped_at_empty(ready):
         assert status.receive_check_since(b) == b.created_at
         soon = [i["title"] for i in status.shipment_todo(s, user, b.created_at + timedelta(days=2))]
         later = [i["title"] for i in status.shipment_todo(s, user, b.created_at + timedelta(days=8))]
-    assert "한국으로 오는 중이에요" in soon and "물건을 받았나요?" in later
+    assert "한국으로 오는 중인 상자 1개" in soon and "받았는지 확인할 상자 1개" in later
 
 
 def test_status_read_sets_real_ship_date_only(ready):
@@ -412,3 +412,32 @@ def test_status_read_sets_real_ship_date_only(ready):
         assert b.shipped_at == datetime(2026, 11, 9)
         status.apply_read(s, b, status.clean_read({"found": True, "state_text": "출고완료", "ship_date": "11/09"}), now)
         assert b.shipped_at == datetime(2026, 11, 9)  # 모양이 다르면 무시
+
+
+# ---------------------------------------------------------------- 항구(2026-11-29 실제 확인: 수취인 칸에 항구가 나온다)
+
+
+def test_found_bundle_port_becomes_basis_for_next_box(ready):
+    client = ready
+    setup_settings(client)
+    a = make_order(pdd_order_no="A", tracking_no="SF0000000000001")
+    job_id, _ = start(client)
+    send(client, job_id, result([found([a], GR1, ship_date="2026-11-09", ship_method=31)]))
+    [found_bundle] = bundle_rows()
+    assert found_bundle.ship_method == 31
+    # 새 상자의 자동 항구는 실제로 신청된 가장 최근 상자(찾은 상자 포함)의 반대
+    box = new_bundle(client)
+    detail = client.get(f"/api/bundles/{box['id']}").json()
+    assert detail["effective_ship_method"] == 29 and detail["previous_ship_method_name"] == "평택해운"
+
+
+def test_status_read_sets_port(ready):
+    with SessionLocal() as s:
+        owner = s.query(models.User).filter_by(username="mom").one()
+        b = models.Bundle(owner_id=owner.id, bundle_no="261101-1", status="applied", asap_request_no=GR1)
+        s.add(b)
+        s.flush()
+        status.apply_read(s, b, status.clean_read({"found": True, "state_text": "입고완료", "ship_method": 29}), datetime(2026, 11, 20))
+        assert b.ship_method == 29
+        status.apply_read(s, b, status.clean_read({"found": True, "state_text": "입고완료", "ship_method": 99}), datetime(2026, 11, 20))
+        assert b.ship_method == 29  # 모르는 값은 무시

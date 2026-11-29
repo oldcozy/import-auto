@@ -449,10 +449,13 @@ export type AsapSettingsInput = Partial<
 export type BundleItem = {
   id: number;
   title: string;
+  /** 짧은 한국어 이름(도우미가 채움). 화면 이름은 name_ko → name_en → title 순서 */
+  name_ko: string;
   name_en: string;
   hs_no: number | null;
   hs_name: string;
   unit_price_cny: string;
+  unit_price_krw: string;
   qty: number;
   color: string;
   size: string;
@@ -470,6 +473,8 @@ export type BundleOrder = {
   tracking_problem: "missing" | "invalid" | null;
   local_shipping_cny: string;
   total_cny: string;
+  /** 화면용 원화(대략, '12,300') */
+  approx_krw: string;
   note: string;
   items: BundleItem[];
 };
@@ -489,6 +494,8 @@ export type BundleSummary = {
   tracking_problem_count: number;
   total_cny: string;
   approx_usd: string;
+  /** 화면용 원화(대략, '12,300') */
+  approx_krw: string;
   created_at: string | null;
 };
 
@@ -505,7 +512,10 @@ export type BundleDetail = BundleSummary & {
   effective_ship_method: number;
   ship_method_name: string;
   ship_method_auto: boolean;
+  /** 실제로 신청된 가장 최근 상자의 항구(없으면 null)와 이름, '자동'일 때 고를 항구 이름 */
   last_ship_method: number | null;
+  previous_ship_method_name: string;
+  auto_ship_method_name: string;
   check: BundleCheck;
   /** 에이셉 신청서 번호(GR…) */
   asap_request_no: string;
@@ -574,6 +584,8 @@ export type Shipment = {
   found_in_asap: boolean;
   order_count: number;
   item_count: number;
+  /** 화면용 원화(대략, '12,300') */
+  approx_krw: string;
   arrived_count: number;
   photos: string[];
   weight_text: string;
@@ -629,7 +641,10 @@ export const asapApi = {
     request<AsapSettings>("/api/asap/settings", { method: "PUT", body: JSON.stringify(input) }),
   bundles: () => request<BundleSummary[]>("/api/bundles"),
   /** 상자에 넣을 수 있는(아직 안 보낸) 개인용 결제 주문·물건 수 */
-  available: () => request<{ order_count: number; item_count: number; is_admin: boolean }>("/api/asap/available"),
+  available: () =>
+    request<{ order_count: number; item_count: number; is_admin: boolean; settings_missing: boolean }>(
+      "/api/asap/available",
+    ),
   createBundle: (purpose: Purpose) =>
     request<BundleSummary>("/api/bundles", { method: "POST", body: JSON.stringify({ purpose }) }),
   bundle: (id: number) => request<BundleDetail>(`/api/bundles/${id}`),

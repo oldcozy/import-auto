@@ -9,13 +9,14 @@
 import json
 import re
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import models, notify, schedule
 from app.agent import jobs
-from app.asap.service import box_name
+from app.asap.service import approx_krw, box_name, order_goods_cny
 
 KIND = "asap_status"
 TIMES = ["09:00", "13:00", "18:00"]
@@ -150,7 +151,15 @@ def clean_read(raw: dict) -> dict:
         "kr_tracking_nos": list(dict.fromkeys(numbers))[:5],
         "request_nos": list(dict.fromkeys(request_nos))[:5],
         "ship_date": ship_date_of(raw.get("ship_date")),
+        "ship_method": ship_method_of(raw.get("ship_method")),
     }
+
+
+def ship_method_of(value) -> int | None:
+    """연결기가 수취인 칸에서 읽은 항구(29 인천, 31 평택). 다른 값은 None."""
+    from app.asap.rules import SHIP_METHODS
+
+    return value if isinstance(value, int) and not isinstance(value, bool) and value in SHIP_METHODS else None
 
 
 def ship_date_of(value) -> date | None:
@@ -191,6 +200,8 @@ def apply_read(session: Session, bundle: models.Bundle, read: dict, now: datetim
         bundle.asap_request_no = ",".join(read["request_nos"])
     if read.get("ship_date"):
         bundle.shipped_at = day_start(read["ship_date"])  # 에이셉 화면의 실제 출고일
+    if read.get("ship_method"):
+        bundle.ship_method = read["ship_method"]  # 에이셉 화면의 실제 항구(다음 상자 기본 항구의 기준)
 
     new = status_for(read["state_text"])
     if new is None and read["kr_tracking_nos"]:
@@ -296,8 +307,8 @@ SHIPMENT_IMAGES = 12  # 카드에 넘기는 물건 사진 주소 수
 
 
 def item_name(item: models.OrderItem) -> str:
-    """물건 이름: 영문 이름(짧고 읽기 쉬움)이 있으면 그것, 없으면 핀둬둬 상품명(원문)."""
-    name = re.sub(r"\s+", " ", (item.name_en or item.title or "").strip())
+    """물건 이름: 한국어 이름 → 영문 이름 → 핀둬둬 상품명(원문)."""
+    name = re.sub(r"\s+", " ", (item.name_ko or item.name_en or item.title or "").strip())
     return name if len(name) <= NAME_LIMIT else name[: NAME_LIMIT - 1].rstrip() + "…"
 
 
@@ -341,6 +352,7 @@ def shipment_out(bundle: models.Bundle, now: datetime | None = None) -> dict:
         "found_in_asap": bundle.found_in_asap,
         "order_count": len(bundle.orders),
         "item_count": sum(len(o.items) for o in bundle.orders),
+        "approx_krw": approx_krw(sum((order_goods_cny(o) for o in bundle.orders), Decimal("0"))),
         "arrived_count": bundle.arrived_count,
         "photos": photos_of(bundle),
         "weight_text": bundle.weight_text,
@@ -379,6 +391,7 @@ def job_view(job: models.Job | None) -> dict | None:
 def shipment_todo(session: Session, user: models.User, now: datetime | None = None) -> list[dict]:
     now = now or datetime.now()
     items = []
+    to_check = coming = 0
     for b in tracked_bundles(session, user.id):
         name = box_name(b)
         if b.status == "arrived":
@@ -408,17 +421,22 @@ def shipment_todo(session: Session, user: models.User, now: datetime | None = No
         elif b.status == "shipped":
             since = receive_check_since(b)
             if since and now - since >= timedelta(days=RECEIVE_CHECK_DAYS):
-                items.append(
-                    {
-                        "title": "물건을 받았나요?",
-                        "detail": f"{name} · 받았으면 [받았어요]",
-                        "url": "/shipments",
-                        "level": "action",
-                        "priority": 50,
-                        "button": "받았어요 누르기",
-                    }
-                )
+                to_check += 1
             else:
-                items.append({"title": "한국으로 오는 중이에요", "detail": name, "url": "/shipments", "level": "wait"})
+                coming += 1
+    # 상자마다 따로 내면 이름이 같아 구별이 안 되므로 한 장으로 모은다
+    if to_check:
+        items.append(
+            {
+                "title": f"받았는지 확인할 상자 {to_check}개",
+                "detail": "받은 상자는 배송내역에서 [받았어요]를 눌러 주세요",
+                "url": "/shipments",
+                "level": "action",
+                "priority": 50,
+                "button": "배송내역 보기",
+            }
+        )
+    if coming:
+        items.append({"title": f"한국으로 오는 중인 상자 {coming}개", "url": "/shipments", "level": "wait"})
     return items
 

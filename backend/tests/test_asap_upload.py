@@ -331,6 +331,7 @@ def test_submit_blocked_when_changed_after_test(ready):
     client.put("/api/asap/settings", json={"phone": "010-9999-9999"})
     detail = client.get(f"/api/bundles/{b['id']}").json()
     assert "미리 채워 보기부터 다시" in detail["submit_block"]
+    assert "받는 사람 정보가 바뀌었어요" in detail["submit_block"]  # 항구·물건이 그대로면 신청 정보 쪽
     assert client.post(f"/api/bundles/{b['id']}/submit").status_code == 400
     # 다시 시험 올리기는 된다
     assert detail["upload_block"] == ""
@@ -343,3 +344,42 @@ def test_submit_blocked_when_orders_changed_after_test(ready):
     order_id = client.get(f"/api/bundles/{b['id']}").json()["orders"][0]["id"]
     assert client.delete(f"/api/bundles/{b['id']}/orders/{order_id}").status_code == 200
     assert client.post(f"/api/bundles/{b['id']}/submit").status_code == 400
+
+
+def test_submit_block_says_port_changed(ready):
+    """2026-11-29 실제: 미리 채워 본 뒤 항구가 '자동'으로 바뀌어 막혔는데 이유가 안 보였다."""
+    client, b = ready
+    _tested(client, b)
+    assert client.put(f"/api/bundles/{b['id']}", json={"ship_method": 31}).status_code == 200
+    detail = client.get(f"/api/bundles/{b['id']}").json()
+    assert "항구가 바뀌었어요(해운인천 → 평택해운)" in detail["submit_block"]
+
+
+def test_submit_block_says_item_count_changed(ready):
+    client, b = ready
+    _tested(client, b)
+    order_id = client.get(f"/api/bundles/{b['id']}").json()["orders"][0]["id"]
+    client.delete(f"/api/bundles/{b['id']}/orders/{order_id}")
+    detail = client.get(f"/api/bundles/{b['id']}").json()
+    assert "물건 수가 바뀌었어요" in detail["submit_block"]
+
+
+def test_submitted_updates_last_ship_method(ready):
+    client, b = ready
+    _tested(client, b)
+    assert client.post(f"/api/bundles/{b['id']}/submit").status_code == 200
+    job = claim(client)
+    send(client, job["id"], "done", {"stage": "submitted", "request_no": "GR0000000001"})
+    assert client.get("/api/asap/settings").json()["last_ship_method"] == 29
+
+
+def test_test_fill_does_not_change_last_ship_method(ready):
+    client, b = ready
+    _tested(client, b)
+    assert client.get("/api/asap/settings").json()["last_ship_method"] is None
+
+
+def test_excel_made_box_can_be_deleted(ready):
+    client, b = ready
+    assert client.post(f"/api/bundles/{b['id']}/excel").status_code == 200
+    assert client.delete(f"/api/bundles/{b['id']}").status_code == 200

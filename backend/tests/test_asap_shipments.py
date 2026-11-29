@@ -284,13 +284,13 @@ def test_todo_photos_fee_and_receive(shipping):
     assert fee["level"] == "action" and "27,450KRW" in fee["detail"]
 
     _ship(client, b)
-    [coming] = [i for i in todo(client) if "오는 중" in i["title"]]
+    [coming] = [i for i in todo(client) if "오는 중인 상자 1개" in i["title"]]
     assert coming["level"] == "wait"
     with SessionLocal() as s:
         s.get(models.Bundle, b["id"]).shipped_at = datetime.now() - timedelta(days=8)
         s.commit()
-    [ask] = [i for i in todo(client) if "받았나요" in i["title"]]
-    assert ask["level"] == "action"
+    [ask] = [i for i in todo(client) if "받았는지 확인할 상자 1개" in i["title"]]
+    assert ask["level"] == "action" and ask["url"] == "/shipments"
     client.post(f"/api/shipments/{b['id']}/received")
     assert not any(i["url"] == "/shipments" for i in todo(client))
 
@@ -355,7 +355,7 @@ def test_todo_priority_and_buttons(shipping):
             [item] = status.shipment_todo(s, user)
             found[st] = (item["priority"], item["button"])
         s.rollback()
-    assert found == {"arrived": (20, "사진 보기"), "payment_wait": (10, "결제 안내 보기"), "shipped": (50, "받았어요 누르기")}
+    assert found == {"arrived": (20, "사진 보기"), "payment_wait": (10, "결제 안내 보기"), "shipped": (50, "배송내역 보기")}
 
 
 def test_available_count(logged_in):
@@ -365,10 +365,39 @@ def test_available_count(logged_in):
     make_order(pdd_order_no="B", purpose="business")
     r = logged_in.get("/api/asap/available")
     assert r.status_code == 200
-    assert r.json() == {"order_count": 1, "item_count": 2, "is_admin": False}
+    assert r.json() == {"order_count": 1, "item_count": 2, "is_admin": False, "settings_missing": True}
 
 
 def test_new_box_name_uses_today(logged_in):
     b = logged_in.post("/api/bundles", json={"purpose": "personal"}).json()
     now = datetime.now()
     assert b["box_name"] == f"{now.month}월 {now.day}일 상자 · 물건 0개"
+
+
+def test_names_prefer_korean_and_money_in_won(shipping):
+    client, b = shipping
+    with SessionLocal() as s:
+        item = s.get(models.Bundle, b["id"]).orders[0].items[0]
+        item.name_ko = "면 티셔츠"
+        s.commit()
+    card = client.get("/api/shipments").json()["active"][0]
+    assert card["title"] == "면 티셔츠" and card["items"][0]["name"] == "면 티셔츠"
+    assert card["approx_krw"].replace(",", "").isdigit()
+    detail = client.get(f"/api/bundles/{b['id']}").json()
+    assert detail["orders"][0]["items"][0]["name_ko"] == "면 티셔츠"
+    assert detail["approx_krw"] and detail["orders"][0]["approx_krw"] and detail["orders"][0]["items"][0]["unit_price_krw"]
+
+
+def test_receive_check_is_one_card(shipping):
+    client, b = shipping
+    with SessionLocal() as s:
+        user = s.query(models.User).filter_by(username="mom").one()
+        first = s.get(models.Bundle, b["id"])
+        first.status = "shipped"
+        first.shipped_at = datetime.now() - timedelta(days=9)
+        s.add(models.Bundle(owner_id=user.id, bundle_no="GR0000000002", status="shipped",
+                            shipped_at=datetime.now() - timedelta(days=10)))
+        s.flush()
+        items = status.shipment_todo(s, user)
+        s.rollback()
+    assert [i["title"] for i in items] == ["받았는지 확인할 상자 2개"]
