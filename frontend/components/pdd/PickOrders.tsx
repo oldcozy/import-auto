@@ -2,6 +2,8 @@
 
 import Link from "next/link";
 import type { PickOrder } from "../../lib/api";
+import { STOPPED_TEXT } from "./AgentNotice";
+import { displayName } from "./names";
 
 // 승인해서 만든 주문서와 Aside 결제 작업 상태.
 
@@ -24,10 +26,11 @@ function payState(o: PickOrder): { badge: string; cls: string; text: string } {
     return { badge: "확인 필요", cls: "warn", text: "결제됐는지 몰라요. 핀둬둬 내 주문에서 확인해 주세요. 아들에게도 알렸어요." };
   }
   if (job.status === "failed" || o.status === "failed") {
-    return { badge: "멈춤", cls: "error", text: job.message || "결제하지 않고 멈췄어요." };
+    // 원문(job.message)은 관리자에게만(아래 '관리자용' 줄). 어머니에게는 '아들에게 알렸어요'까지만
+    return { badge: "멈춤", cls: "error", text: `결제하지 않고 ${STOPPED_TEXT}` };
   }
   if (job.status === "cancelled") return { badge: "취소", cls: "", text: "" };
-  return { badge: o.status, cls: "", text: job.message };
+  return { badge: "진행 중", cls: "", text: "" };
 }
 
 export default function PickOrders({ orders, isAdmin = false }: { orders: PickOrder[]; isAdmin?: boolean }) {
@@ -39,7 +42,7 @@ export default function PickOrders({ orders, isAdmin = false }: { orders: PickOr
           const s = payState(o);
           return (
             <Link key={o.order_id} href={`/orders/${o.order_id}`} className="card link-card">
-              <div className="title-wrap">{o.title}</div>
+              <div className="title-wrap">{displayName(o)}</div>
               <span className="card-sub">
                 {o.option ? `${o.option} · ` : ""}
                 {o.qty}개 · ¥{o.approved_total_cny ?? "?"}
@@ -51,7 +54,9 @@ export default function PickOrders({ orders, isAdmin = false }: { orders: PickOr
                 )}
               </div>
               {s.text && <span className="card-sub">{s.text}</span>}
-              {isAdmin && o.pay_job?.message && <span className="card-sub muted">관리자용: {o.pay_job.message}</span>}
+              {isAdmin && (o.pay_job?.admin_detail || o.pay_job?.message) && (
+                <span className="card-sub muted">관리자용: {o.pay_job?.admin_detail || o.pay_job?.message}</span>
+              )}
               {isAdmin && o.pdd_order_no && <span className="card-sub muted mono">주문번호 {o.pdd_order_no}</span>}
               {isAdmin && o.pay_job?.tab_left && (
                 <span className="card-sub muted">관리자용: 결제 화면 탭은 Aside 브라우저에 남아 있어요.</span>

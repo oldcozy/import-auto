@@ -124,6 +124,8 @@ export type OrderItemInput = {
   option3: string;
   option4: string;
   memo: string;
+  /** 짧은 한국어 이름(어머니 화면용, 도우미가 채우고 사람이 고칠 수 있다) */
+  name_ko: string;
 };
 
 export type OrderItem = OrderItemInput & {
@@ -163,6 +165,8 @@ export type Order = Omit<OrderInput, "items"> & {
   items: OrderItem[];
   items_total_cny: string;
   total_cny: string;
+  /** '약 ○원'(10원 단위). 환율 설정이 없으면 null */
+  total_krw: number | null;
   /** 에이셉 엑셀에 필요한데 빈 칸(예: "영문상품명", "품목번호") */
   excel_missing: string[];
   /** 비어 있지 않으면 고치기·지우기를 막는다(결제 진행 중·결과 확인 필요). 서버가 준 이유 문구 */
@@ -312,6 +316,8 @@ export type Candidate = {
   url: string;
   goods_id: string;
   title: string;
+  /** 짧은 한국어 이름(도우미가 지음). 화면 이름은 name_ko → title 순서 */
+  name_ko: string;
   image_url: string;
   /** 사진 주소 최대 10장(첫 장 = image_url). 사진은 서버에 저장하지 않고 주소만 둔다 */
   images: string[];
@@ -339,6 +345,7 @@ export type PickOrder = {
   order_id: number;
   candidate_id: number | null;
   title: string;
+  name_ko: string;
   option: string;
   qty: number;
   approved_total_cny: string | null;
@@ -350,6 +357,8 @@ export type PickOrder = {
     status: AgentJob["status"];
     stage: string;
     message: string;
+    /** 멈췄을 때의 원문(관리자에게만 온다) */
+    admin_detail?: string;
     pay: boolean;
     /** 결제 화면 탭이 Aside 브라우저에 남아 있다(관리자에게만 보인다) */
     tab_left?: boolean;

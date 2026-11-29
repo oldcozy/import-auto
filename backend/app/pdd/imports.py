@@ -39,7 +39,7 @@ from app.agent.routes import agent_state, require_agent
 from app.auth import current_user
 from app.db import get_session
 from app.pdd import common, fill
-from app.pdd.pick import goods_url, stopped
+from app.pdd.pick import NAME_KO_MAX, goods_url, stopped
 
 router = APIRouter()
 
@@ -57,7 +57,7 @@ NAME_EN_RE = re.compile(r"^[ -~]{1,200}$")  # 영문·숫자·기호(ASCII 글�
 # 배송이 끝났다고 보는 상태 글. 이 주문은 Track order를 다시 읽지 않는다.
 DELIVERED_RE = re.compile(r"签收|已收货|delivered", re.IGNORECASE)
 TRACKING_DIFF = "트래킹 넘버가 달라요"
-AI_FIELDS = ("name_en", "hs_no")
+AI_FIELDS = ("name_en", "hs_no", "name_ko")
 
 
 def load_list(text: str | None) -> list[str]:
@@ -321,6 +321,7 @@ def clean_item(raw: object) -> dict | None:
         "name_en": name_en if NAME_EN_RE.fullmatch(name_en or "") else "",
         "hs_no": hs_no if isinstance(hs_no, int) and not isinstance(hs_no, bool) and 0 < hs_no < 10**9 else None,
         "hs_name": _text(raw.get("hs_name"), 100),
+        "name_ko": _text(raw.get("name_ko"), NAME_KO_MAX),
     }
 
 
@@ -372,6 +373,7 @@ def _new_item(values: dict) -> models.OrderItem:
         name_en=values["name_en"],
         hs_no=values["hs_no"],
         hs_name=values["hs_name"] if values["hs_no"] else "",
+        name_ko=values["name_ko"],
         ai_filled=dump_list(ai),
     )
 
@@ -407,6 +409,10 @@ def _fill_item(item: models.OrderItem, values: dict) -> bool:
         if "hs_name" not in edited and not item.hs_name:
             item.hs_name = values["hs_name"]
         ai.add("hs_no")
+        changed = True
+    if "name_ko" not in edited and not item.name_ko and values["name_ko"]:
+        item.name_ko = values["name_ko"]
+        ai.add("name_ko")
         changed = True
     item.ai_filled = dump_list(ai)
     return changed

@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import ImageViewer from "../../../components/ImageViewer";
 import OrderForm from "../../../components/pdd/OrderForm";
+import { displayName, wonText } from "../../../components/pdd/names";
 import { PURPOSE_LABEL, pddApi, type Order } from "../../../lib/api";
 
 /** 맨 위 보기: 사진·이름·가격, 상자 상태, 트래킹 넘버. 고치는 칸은 아래 '고치기'에 접어 둔다. */
@@ -25,7 +26,7 @@ function OrderView({ order }: { order: Order }) {
         <div className="stack">
           {order.items.map((item) => (
             <div key={item.id}>
-              <div className="title-wrap">{item.name_en.trim() || item.title.trim() || "이름 없는 물건"}</div>
+              <div className="title-wrap">{displayName(item)}</div>
               <span className="card-sub">
                 {[item.color, item.size].filter(Boolean).join(" / ")}
                 {item.color || item.size ? " · " : ""}
@@ -35,7 +36,10 @@ function OrderView({ order }: { order: Order }) {
           ))}
         </div>
         <p>
-          <strong>합계 ¥{order.total_cny}</strong>
+          <strong>
+            합계 ¥{order.total_cny}
+            {wonText(order.total_krw) && ` (${wonText(order.total_krw)})`}
+          </strong>
         </p>
         <div className="card-sub row">
           {order.purpose === "business" && <span className={`badge ${order.purpose}`}>{PURPOSE_LABEL[order.purpose]}</span>}
@@ -51,6 +55,16 @@ function OrderView({ order }: { order: Order }) {
             "기다리는 중(저절로 채워져요)"
           )}
         </span>
+        {order.items.some((i) => i.title.trim()) && (
+          <details className="more">
+            <summary>더 보기(핀둬둬 원래 이름)</summary>
+            {order.items.map((item) => (
+              <p key={item.id} className="card-sub">
+                {item.title}
+              </p>
+            ))}
+          </details>
+        )}
       </div>
     </section>
   );

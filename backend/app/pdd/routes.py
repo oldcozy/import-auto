@@ -10,7 +10,7 @@
 import json
 import re
 from datetime import datetime, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session, selectinload
 from app import models
 from app.agent import jobs
 from app.auth import current_user
+from app.config import get_settings as app_settings
 from app.db import get_session
 from app.pdd import common, fill
 
@@ -62,6 +63,8 @@ class ItemIn(BaseModel):
     option3: str = Field("", max_length=100)
     option4: str = Field("", max_length=100)
     memo: str = Field("", max_length=300)
+    # 짧은 한국어 이름(어머니 화면용). 도우미가 채우고 사람이 고칠 수 있다(고치면 edited_fields라 다시 덮지 않음)
+    name_ko: str = Field("", max_length=100)
 
 
 class OrderIn(BaseModel):
@@ -78,6 +81,17 @@ class OrderIn(BaseModel):
 
 ITEM_FIELDS = list(ItemIn.model_fields)
 STR_ITEM_FIELDS = [f for f in ITEM_FIELDS if f not in ("hs_no", "unit_price_cny", "qty")]
+
+
+def _krw(cny: Decimal) -> int | None:
+    """위안 → 원(10원 단위). config.krw_per_cny가 없거나 0이면 None."""
+    try:
+        rate = Decimal(str(app_settings().krw_per_cny or 0))
+    except (InvalidOperation, ValueError, AttributeError):
+        return None
+    if rate <= 0 or cny <= 0:
+        return None
+    return int((cny * rate / 10).quantize(Decimal("1"))) * 10
 
 
 def _money(value: Decimal | None) -> str | None:
@@ -180,6 +194,8 @@ def _order_out(order: models.Order, paying: set[int] | frozenset = frozenset()) 
         "items": [_item_out(i) for i in order.items],
         "items_total_cny": _money(items_total),
         "total_cny": _money(items_total + (order.local_shipping_cny or Decimal("0"))),
+        # 화면의 '약 ○원'(10원 단위, 환율 설정이 없으면 None). 막는 데는 쓰지 않는다
+        "total_krw": _krw(items_total + (order.local_shipping_cny or Decimal("0"))),
         "excel_missing": _excel_missing(order),
         "source": order.source,
         "delivery_status": order.delivery_status,

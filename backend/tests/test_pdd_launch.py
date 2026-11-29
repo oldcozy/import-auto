@@ -151,7 +151,7 @@ def _pay_job(ready, auto_pay):
     "auto_pay, status, result, message, title",
     [
         (True, "done", {"stage": "paid", "order_no": "X1", "paid_total_cny": "20"}, "", "결제됐어요"),
-        (False, "done", {"stage": "ready"}, "", "결제 화면이 맞아요"),
+        (False, "done", {"stage": "ready"}, "", "결제 준비됐어요"),
         (False, "failed", {"stage": "mismatch", "clicked": False}, "총액이 달라요", "결제를 멈췄어요"),
         (True, "needs_check", {"stage": "clicked"}, "결과를 못 읽었어요", "결제 확인이 필요해요"),
         (False, "failed", {"stage": "login", "need_admin": True, "clicked": False}, "로그인", "결제를 멈췄어요"),
@@ -166,6 +166,9 @@ def test_pay_notifications(ready, sent, auto_pay, status, result, message, title
     assert mine[-1]["title"] == title and mine[-1]["url"] == "/pick"
     if result.get("need_admin"):
         assert mine[-1]["body"] == common.NEED_ADMIN
+    if message and not result.get("need_admin"):
+        # 작업 원문은 어머니에게 보내지 않는다(관리자만)
+        assert message not in mine[-1]["body"]
 
 
 def test_import_notifications(ready, sent):

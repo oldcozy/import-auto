@@ -8,6 +8,7 @@ import PickOrders from "../../components/pdd/PickOrders";
 import { AgentStatus, JobStopped, WAIT_HINT } from "../../components/pdd/AgentNotice";
 import { pddApi, type Candidate, type PickState } from "../../lib/api";
 import { checkoutBlocks, checkoutNotices, estimate, krwText, type Choice } from "../../components/pdd/checkout";
+import { displayName } from "../../components/pdd/names";
 
 const POLL_MS = 5000;
 
@@ -192,7 +193,7 @@ export default function PickPage() {
           </Link>
         )}
       </div>
-      <p className="muted">원하는 물건을 적으면 도우미가 골라 와요. 고른 뒤 [결제하기]를 눌러요.</p>
+      <p className="muted">원하는 물건을 적으면 도우미가 골라 와요.</p>
 
       {error && (
         <div className="notice error" role="alert">
@@ -365,7 +366,7 @@ export default function PickPage() {
           <div className="stack">
             {removed.map((c) => (
               <div key={c.id} className="card row">
-                <span className="title-wrap">{c.title || c.goods_id}</span>
+                <span className="title-wrap">{displayName(c, c.goods_id)}</span>
                 <button type="button" className="btn small" onClick={() => void setStatus(c, "new")}>
                   되살리기
                 </button>

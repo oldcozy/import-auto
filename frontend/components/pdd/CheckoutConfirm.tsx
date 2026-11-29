@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { pddApi, type Candidate, type Pick, type PickState } from "../../lib/api";
 import { checkoutBlocks, checkoutNotices, estimate, krwText, lineTotal, type Choice } from "./checkout";
+import { displayName } from "./names";
 
 // [결제하기]를 누른 뒤 한 번 더 보는 확인 단계. [네, 결제할게요]가 사람의 승인이다.
 
@@ -68,7 +69,7 @@ export default function CheckoutConfirm({ pick, state, chosen, choices, onBack, 
           <div className="stack">
             {chosen.map((c) => (
               <div key={c.id} className="row">
-                <span className="title-wrap">{c.title || c.goods_id}</span>
+                <span className="title-wrap">{displayName(c, c.goods_id)}</span>
                 <span className="card-sub">
                   {choices[c.id]?.option ? `${choices[c.id].option} · ` : ""}
                   {choices[c.id]?.qty ?? 1}개 · ¥{lineTotal(c, choices[c.id]).toFixed(2)}

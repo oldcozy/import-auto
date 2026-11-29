@@ -16,14 +16,17 @@ export function AgentStatus({ state }: { state: Notice }) {
   );
 }
 
+/** 어머니에게 보이는 멈춤 말. 작업 원문(예: '연결기를 다시 켜는 사이에 끊김')은 관리자에게만 보인다. */
+export const STOPPED_TEXT = "잠시 멈췄어요. 아들에게 알렸어요.";
+
 export function JobStopped({ job, what, isAdmin }: { job: AgentJob | null | undefined; what: string; isAdmin: boolean }) {
   if (!job || !["failed", "needs_check"].includes(job.status)) return null;
   return (
     <div className="notice error" role="alert">
       <p>
-        {what}가 멈췄어요. {job.message}
+        {what}가 {STOPPED_TEXT}
       </p>
-      {isAdmin && job.admin_detail && <p className="muted">관리자용: {job.admin_detail}</p>}
+      {isAdmin && <p className="muted">관리자용: {job.admin_detail || job.message}</p>}
     </div>
   );
 }

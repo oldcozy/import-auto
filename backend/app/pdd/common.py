@@ -17,6 +17,8 @@ OFFLINE = "PC가 꺼져 있어요. 관리자(아들)에게 알렸어요. PC가 �
 OFFLINE_DETAIL = "연결기(scripts/agent.py serve)가 1분 넘게 서버에 연락하지 않았어요. 작업은 줄에 남아 있다가 켜지면 돌아요."
 NEED_ADMIN = "핀둬둬 로그인이나 보안 확인이 필요해서 멈췄어요. 관리자(아들)에게 알렸어요."
 WAIT_HINT = "화면을 닫아도 돼요. 끝나면 알림이 와요."
+# 작업이 멈췄을 때 어머니에게 보이는 말. 원문(작업 메시지)은 관리자에게만(admin_detail, 관리자 알림)
+STOPPED = "잠시 멈췄어요. 아들에게 알렸어요."
 
 # 묶음 status 중 에이셉에 신청한 뒤(순서는 models.Bundle 주석). 이 묶음에 든 주문은 세관 신고가 끝났으므로
 # 구매 목록의 '묶음 안 됨'·'영문 이름·품목 확인'과 홈 할 일에서 뺀다(docs/tasks/asap-match.md).
@@ -66,12 +68,13 @@ def agent_notice(user: models.User) -> dict:
 
 
 def job_view(job_out: dict | None, user: models.User) -> dict | None:
-    """작업 상태를 화면용으로: 로그인·보안 확인 멈춤이면 어머니 말로 바꾸고, 원래 글은 관리자에게만."""
+    """작업 상태를 화면용으로: 멈춘 작업(failed·needs_check)은 어머니 말로 바꾸고, 원래 글은 관리자에게만.
+    로그인·보안 확인이면 NEED_ADMIN, 그 밖에는 STOPPED(예: '연결기를 다시 켜는 사이에 끊김' 같은 원문을 숨김)."""
     if job_out is None:
         return None
     result = job_out.get("result") or {}
-    if job_out.get("status") in ("failed", "needs_check") and result.get("need_admin"):
-        view = {**job_out, "message": NEED_ADMIN}
+    if job_out.get("status") in ("failed", "needs_check"):
+        view = {**job_out, "message": NEED_ADMIN if result.get("need_admin") else STOPPED}
         if user.is_admin:
             view["admin_detail"] = job_out.get("message", "")
         return view
