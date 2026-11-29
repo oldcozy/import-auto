@@ -58,7 +58,9 @@ cp .env.example .env    # SESSION_SECRET, AGENT_TOKEN 채우기(아무 긴 무�
   - node가 있어야 하는 asap 테스트 몇 개는 node가 없으면 건너뛴다.
 - 프런트 타입 검사: `docker run --rm -v "D:/dev/import-auto/frontend:/app" -w /app node:22 sh -c "npm ci --silent && npx tsc --noEmit"`
 - 앱 띄워 보기: `docker compose up -d --build` → http://localhost:3100. 계정은 `docker compose exec backend python -m app.users create --username dev --admin`.
-- Aside·연결기는 회사 PC에만 있다. 집에서는 가짜 aside 테스트까지만 한다. 실제 확인은 회사 PC나 서버 노트북에서 한다.
+- (2026-11-29) 집 PC에도 Aside가 있다(프로필 `안재영 (young)`). 연결기는 표준 라이브러리만 써서 호스트 Python으로 돈다: `python scripts\agent.py --server http://localhost:8100 ping|serve`.
+- (2026-11-29) 집 PC는 애플리케이션 제어가 `.venv`의 exe와 파이썬 확장 DLL을 막는다. 백엔드 테스트와 실행은 위 Docker 방식으로 한다. Node는 없다.
+- 계정 만들기는 비밀번호를 물으니 따로 연 터미널에서 `docker compose exec -it backend ...`로 한다. 비밀번호 길이 제한은 없다(빈 값만 막음).
 
 ### 에이전트(Orca)
 - 구성: 메인 + `pdd`(핀둬둬) + `asap`(에이셉). 규칙은 `.claude/agent-rules.md`에 있다.

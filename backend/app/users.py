@@ -20,7 +20,7 @@ from app import models
 
 _N, _R, _P = 2**14, 8, 1
 _DUMMY_HASH: str | None = None
-MIN_PASSWORD = 8
+MIN_PASSWORD = 1  # 길이 제한 없음(2026-11-29 사용자), 빈 값만 막는다
 
 
 def hash_password(password: str) -> str:
@@ -63,7 +63,7 @@ def create_user(session: Session, username: str, password: str, display_name: st
     if not username:
         raise ValueError("아이디가 비어 있어요")
     if len(password) < MIN_PASSWORD:
-        raise ValueError(f"비밀번호는 {MIN_PASSWORD}자 이상이어야 해요")
+        raise ValueError("비밀번호를 적어 주세요")
     if session.scalar(select(models.User).where(models.User.username == username)):
         raise ValueError("이미 있는 아이디예요")
     user = models.User(
@@ -121,7 +121,7 @@ def main(argv: list[str] | None = None) -> None:
                 raise SystemExit("그런 아이디가 없어요")
             password = _ask_password()
             if len(password) < MIN_PASSWORD:
-                raise SystemExit(f"비밀번호는 {MIN_PASSWORD}자 이상이어야 해요")
+                raise SystemExit("비밀번호를 적어 주세요")
             user.password_hash = hash_password(password)
             session.commit()
             print("바꿨어요")
