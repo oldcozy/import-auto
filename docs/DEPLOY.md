@@ -70,8 +70,11 @@ wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- docker compose exec backend py
 
 연결기(Windows, Python 3.12 필요)
 - `.env`의 `AGENT_TOKEN`과 같은 값을 연결기가 쓴다(같은 `.env`를 읽는다). 서버 주소는 `http://127.0.0.1:8100`.
-- 등록: `scripts\install_tasks.ps1`(PowerShell이 안 켜지면 cmd에서 `python scripts\agent.py serve`로 먼저 확인).
-- DB 백업 작업(`backup_db.ps1`)은 아직 Windows Docker 기준이라 WSL용으로 고쳐야 한다(다음 할 일).
+- 확인: `cd /d D:\prod\app\import-auto & set AGENT_SERVER=http://127.0.0.1:8100 & python scripts\agent.py ping`(2026-11-30 노트북에서 됨)
+- 등록(cmd, PowerShell 없이): `D:\prod\app\import-auto\scripts\server\install_tasks.cmd` → 연결기(로그인 때, `scripts\server\run_agent.cmd`, 꺼지면 다시 켬)와 DB 백업(매일 04:00, `scripts/server/backup.sh`, `backups\`에 14일치)
+- 지금 켜기: `schtasks /run /tn "import-auto 연결기"`. 기록은 `%LOCALAPPDATA%\import-auto\agent.log`.
+- WSL·Docker는 써봄의 'WSL 시작' 작업이 로그인 때 띄운다. 루다 컨테이너는 `restart: unless-stopped`라 같이 뜬다.
+- `scripts\install_tasks.ps1`·`backup_db.ps1`은 Docker Desktop을 가정한 옛 파일이라 노트북에서는 쓰지 않는다.
 
 ## 어머니 휴대폰에서 한 번
 1. 주소를 연다 → Access 메일 코드 → 앱 로그인(아이디 `mom`)
