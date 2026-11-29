@@ -100,15 +100,17 @@ def test_import_with_new_orders_queues_asap_match_once(ready, sent):
     assert "상자에 모아 보낼까요?" not in sent  # 이미 신청한 것일 수 있어 찾기 전에는 묻지 않는다
 
 
-def test_no_asap_match_when_nothing_new_or_all_checked(ready, sent):
-    add_order(tracking="SF0000000001")  # 찾아보지 않은 주문이 있어도 새것이 없으면 줄 세우지 않는다
+def test_asap_match_whenever_unchecked_left_even_if_nothing_new(ready, sent):
+    # 새것이 없어도(created 0) 찾아보지 않은 주문이 남아 있으면 줄 세운다(2026-11-29 실제: 24건이 남았던 문제)
+    add_order(tracking="SF0000000001")
     ready.post("/api/pdd/import")
     finish_import(ready, claim_import(ready), result={"stage": "imported", "created": 0, "tracking_new": 0})
-    assert match_jobs() == []
+    assert match_jobs() == [(owner_id(), "queued", {})]
 
     with SessionLocal() as s:
         for o in s.query(models.Order):
             o.asap_checked_at = CHECKED
+        s.query(models.Job).filter(models.Job.status == "queued").delete()
         s.commit()
     ready.post("/api/pdd/import")
     finish_import(ready, claim_import(ready), result={"stage": "imported", "created": 1, "tracking_new": 1})

@@ -95,6 +95,33 @@ def test_full_import_split_into_pages_then_done(ready, sent):
     assert state["job"]["result"]["pages"] == 2
 
 
+def test_last_page_with_no_new_still_queues_match_then_fill(ready, sent):
+    """2026-11-29 실제: 앞 묶음에서 주문이 들어왔는데 중간에 다시 시작해 totals가 0이고 마지막 묶음이 created 0으로
+    끝나 asap_match가 안 섰다. 이제 찾아보지 않은 주문이 남아 있으면 totals와 상관없이 선다(pdd_fill은 그 뒤)."""
+    ready.post("/api/pdd/import")
+    read_page(ready, [pdd_order("261120-000000000000003", "SF0000000003")], "261120-000000000000003", False)
+    with SessionLocal() as s:  # 메인이 이어 읽던 작업을 멈추고 다시 넣은 것처럼(totals 0부터)
+        s.query(models.Job).filter(models.Job.status == "queued").delete()
+        s.commit()
+    ready.post("/api/pdd/import")
+    job = read_page(ready, [], "261001-000000000000001", True)
+    assert job["payload"]["totals"] == {"created": 0, "filled": 0, "tracking_new": 0}
+    assert kinds_queued() == ["asap_match", "pdd_fill"]
+
+
+def test_auto_import_end_queues_match_for_leftovers(ready, sent):
+    with SessionLocal() as s:
+        o = models.Order(owner_id=user_of(s).id, status="paid", pdd_order_no="261125-000000000000009",
+                         tracking_no="SF0000000009")
+        o.items.append(models.OrderItem(title="x", unit_price_cny=Decimal("1"), qty=1, name_ko="물건"))
+        s.add(o)
+        s.commit()
+        assert imports.auto_import(s) == [user_of(s).id]
+        s.commit()
+    read_page(ready, [], "261125-000000000000009", True)
+    assert kinds_queued()[0] == "asap_match"
+
+
 def test_resume_from_last_page_after_failure(ready, sent):
     ready.post("/api/pdd/import")
     read_page(ready, [pdd_order("261120-000000000000003")], "261120-000000000000003", False)
