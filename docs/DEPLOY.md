@@ -38,7 +38,7 @@
 ## 노트북에서 한 번 하는 일 (명령)
 - 가장 쉬운 길: 노트북 명령 프롬프트(cmd)에 아래 한 줄을 붙여 넣는다. 받기·.env·빌드·알림 키·확인까지 `scripts/server_setup.ps1`이 한다(여러 번 실행해도 된다).
   ```
-  if not exist D:devimport-auto git clone https://github.com/oldcozy/import-auto.git D:devimport-auto & powershell -NoProfile -ExecutionPolicy Bypass -File D:devimport-autoscriptsserver_setup.ps1
+  if not exist D:\dev\import-auto git clone https://github.com/oldcozy/import-auto.git D:\dev\import-auto & powershell -NoProfile -ExecutionPolicy Bypass -File D:\dev\import-auto\scripts\server_setup.ps1
   ```
 - 아래는 하나씩 할 때의 명령이다.
 ```powershell
