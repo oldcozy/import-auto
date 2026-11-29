@@ -302,7 +302,7 @@ export default function PickPage() {
               전체 선택
             </button>
           </div>
-          <details className="more">
+          <details className="more plain">
             <summary>선택 해제·지우기·사진 더 보기</summary>
             <div className="actions">
               <button type="button" className="btn small grow" onClick={() => setSelected(new Set())}>
