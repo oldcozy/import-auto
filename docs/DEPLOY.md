@@ -36,36 +36,42 @@
    - 자동 로그인(작업 스케줄러가 로그인 때 연결기를 켠다)
 
 ## 노트북에서 한 번 하는 일 (명령)
-- 가장 쉬운 길: 노트북 명령 프롬프트(cmd)에 아래 한 줄을 붙여 넣는다. 받기·빌드·.env 비밀값·알림 키·켜기·확인까지 `scripts/server_setup.cmd`가 한다(여러 번 실행해도 된다). 서버 노트북은 PowerShell이 잘 안 켜져서(2026-11-30) cmd와 Docker만 쓴다. 바깥 주소를 정하면 끝에 주소를 붙인다(예: `scripts\server_setup.cmd https://buy.oldcozy.com`).
-  ```
-  if not exist D:\dev\import-auto git clone https://github.com/oldcozy/import-auto.git D:\dev\import-auto & D:\dev\import-auto\scripts\server_setup.cmd
-  ```
-- 아래는 하나씩 할 때의 명령이다.
-```powershell
-git clone https://github.com/oldcozy/import-auto.git D:\dev\import-auto
-cd D:\dev\import-auto
-copy .env.example .env
-#  .env 채우기:
-#   SESSION_SECRET=  (python -c "import secrets;print(secrets.token_urlsafe(48))")
-#   AGENT_TOKEN=     (같은 방법으로 하나 더)
-#   PUBLIC_URL=https://buy.<도메인>
-#   VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY → 아래 keys 명령의 출력
-#   VAPID_SUBJECT=mailto:<아들 이메일>
-docker compose up -d --build
-docker compose exec backend python -m app.notify keys      # 출력 두 줄을 .env에 넣고
-docker compose up -d                                       # 다시 켠다
-docker compose exec backend python -m app.users create --username son --display-name 아들 --admin
-docker compose exec backend python -m app.users create --username mom --display-name 엄마
-docker compose exec backend python -m app.users set-profile --username mom --profile <Aside 프로필 id>
-docker compose exec backend python -m app.users set-profile --username son --profile <Aside 프로필 id>
-# 연결기는 호스트 Python(3.12, 표준 라이브러리만)으로 돈다
-python -m venv .venv
-.\scripts\install_tasks.ps1          # 연결기(로그인 때 자동) + DB 백업(매일 4시)
-Start-ScheduledTask -TaskName "import-auto 연결기"
+**먼저 지킬 것(써봄 `docs/SERVER_SETUP.md` 맨 위 규칙)**: 이 노트북에는 다시 구할 수 없는 사진·영상이 있다. 작업 파일은 **`D:\prod`와 WSL 안에만** 만들고, 그 밖의 폴더는 읽지도 쓰지도 않는다. 지우기·옮기기는 사용자 허락을 받은 정확한 경로 하나씩만 한다.
+
+노트북 구성(2026-11-30 확인)
+- Docker는 **WSL2 우분투 안의 Docker Engine**이다(Docker Desktop 아님). Windows cmd에서는 `docker`가 없다.
+- WSL은 virtioproxy라서 127.0.0.1로 연 포트가 Windows로 넘어오지 않는다. `.env`에 `PUBLISH_HOST=0.0.0.0`을 넣고 Windows 방화벽으로 바깥을 막는다(써봄과 같음).
+- 메모리 12GB, WSL 4GB 제한(써봄과 같이 씀). 루다 컨테이너 한도는 백엔드 300MB·프런트 400MB·cloudflared 128MB.
+- 이 노트북에서 PowerShell 창이 켜진 채 입력을 받지 않은 적이 있다(2026-11-30). 그래서 설정은 cmd와 WSL로 한다. `scripts/server_setup.ps1`·`.cmd`는 Docker Desktop을 가정한 옛 파일이라 쓰지 않는다.
+- 저장소: `D:\prod\app\import-auto`. DB는 Docker 볼륨 `import-auto_appdata` 안 `app.db`(WSL에서 Windows 드라이브 위 SQLite는 잠금이 불안정해서).
+
+처음 올리기(cmd에 한 줄씩 붙여 넣기)
 ```
-- 연결기 기록: `%LOCALAPPDATA%\import-auto\agent.log`
-- DB: `data\app.db`. 백업: `backups\`(14일치)
-- 고친 코드 받기: `git pull && docker compose up -d --build`. 연결기는 `Stop-ScheduledTask`/`Start-ScheduledTask`로 다시 켠다.
+git clone https://github.com/oldcozy/import-auto.git D:\prod\app\import-auto
+wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- sh scripts/server/setup.sh
+```
+- `setup.sh`가 하는 일: 상태 점검 → `.env` 만들기(`PUBLISH_HOST=0.0.0.0`) → 빌드 → 비밀값·알림 키 채우기(`scripts/make_env.py`, 화면에 안 보임) → 켜기 → 백엔드 8100·프런트 3100 응답과 메모리 확인.
+- 다시 올리기(코드 고친 뒤): `cd /d D:\prod\app\import-auto && git pull --ff-only && wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- sh scripts/server/setup.sh`
+
+계정(비밀번호는 명령이 물으면 직접 입력)
+```
+wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- docker compose exec backend python -m app.users create --username son --display-name 아들 --admin
+wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- docker compose exec backend python -m app.users create --username mom --display-name 엄마
+wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- docker compose exec backend python -m app.users set-profile --username son --profile <Aside 프로필 id>
+wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- docker compose exec backend python -m app.users set-profile --username mom --profile <Aside 프로필 id>
+```
+- Aside 프로필은 사용자 이름 프로필 하나를 두 계정이 같이 쓴다(2026-11-30 사용자). 그 프로필에서 핀둬둬·에이셉에 로그인해 둔다.
+
+루다 전용 터널(2026-11-30 사용자: 써봄 터널과 따로)
+1. (사용자) Cloudflare **네트워킹 → 터널 → 만들기 → Cloudflared**, 이름 `ruda-laptop`. Docker 안내의 `--token` 값만 메모장으로 노트북 `D:\prod\app\import-auto\.env`의 `CLOUDFLARE_TUNNEL_TOKEN=` 뒤에 붙이고, `COMPOSE_PROFILES=tunnel`을 넣는다(채팅·화면 출력 금지).
+2. (사용자) Access 먼저: **Zero Trust → 액세스 제어 → 애플리케이션 → 자체 호스팅**, 공개 호스트 이름 `ruda.oldcozy.com`, 정책 허용(어머니·아들 이메일), 세션 1개월, 로그인은 One-time PIN만(써봄 9절의 주의 그대로).
+3. (사용자) 터널 → 경로 추가 → 게시된 애플리케이션: `ruda` / `oldcozy.com` → 서비스 URL `http://frontend:3100`.
+4. `setup.sh https://ruda.oldcozy.com`을 다시 돌린다(PUBLIC_URL이 들어가고 cloudflared가 뜬다).
+
+연결기(Windows, Python 3.12 필요)
+- `.env`의 `AGENT_TOKEN`과 같은 값을 연결기가 쓴다(같은 `.env`를 읽는다). 서버 주소는 `http://127.0.0.1:8100`.
+- 등록: `scripts\install_tasks.ps1`(PowerShell이 안 켜지면 cmd에서 `python scripts\agent.py serve`로 먼저 확인).
+- DB 백업 작업(`backup_db.ps1`)은 아직 Windows Docker 기준이라 WSL용으로 고쳐야 한다(다음 할 일).
 
 ## 어머니 휴대폰에서 한 번
 1. 주소를 연다 → Access 메일 코드 → 앱 로그인(아이디 `mom`)

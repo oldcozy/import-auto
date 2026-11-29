@@ -1,7 +1,18 @@
-# 써봄 서버 노트북에서 돌리는 운영용(docs/DEPLOY.md). 써봄과 포트가 겹치지 않게 프런트 3100, 백엔드 8100.
-# 바깥 접속은 Cloudflare Tunnel이 localhost:3100으로 넘긴다. 포트는 이 PC 안에서만 연다(127.0.0.1).
-# 연결기(scripts/agent.py)는 Aside가 있는 Windows에서 직접 돌고 localhost:8100에 붙는다.
+# 써봄 서버 노트북에서 돌리는 운영용(docs/DEPLOY.md). WSL2 우분투 안의 Docker Engine에서 돈다(Docker Desktop 아님).
+# 써봄과 포트가 겹치지 않게 프런트 3100, 백엔드 8100.
+# - PUBLISH_HOST: 노트북 WSL은 virtioproxy라 127.0.0.1로 연 포트가 Windows로 넘어오지 않는다. 노트북 .env에는
+#   PUBLISH_HOST=0.0.0.0을 넣고 Windows 방화벽으로 바깥을 막는다(써봄과 같음). 다른 PC는 기본값 127.0.0.1.
+# - 바깥 접속: 루다 전용 Cloudflare Tunnel. .env에 CLOUDFLARE_TUNNEL_TOKEN과 COMPOSE_PROFILES=tunnel을 넣어야 뜬다.
+#   터널의 공개 호스트 이름은 Cloudflare 화면에서 서비스 URL http://frontend:3100 으로 잡는다.
+# - 연결기(scripts/agent.py)는 Aside가 있는 Windows에서 돌고 http://127.0.0.1:8100 에 붙는다.
 name: import-auto
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   backend:
     build: ./backend
@@ -9,20 +20,42 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: sqlite:////app/data/app.db
-      COOKIE_SECURE: "true"
-      TRUST_CF_CONNECTING_IP: "true"
     volumes:
-      - ./data:/app/data
+      # SQLite는 Docker 볼륨에 둔다(WSL에서 /mnt/d 같은 Windows 드라이브 위는 파일 잠금이 불안정하다)
+      - appdata:/app/data
     ports:
-      - "127.0.0.1:8100:8100"
+      - "${PUBLISH_HOST:-127.0.0.1}:8100:8100"
+    logging: *logging
     mem_limit: 300m
+
   frontend:
     build: ./frontend
     restart: unless-stopped
     environment:
       BACKEND_URL: http://backend:8100
     ports:
-      - "127.0.0.1:3100:3100"
+      - "${PUBLISH_HOST:-127.0.0.1}:3100:3100"
     depends_on:
       - backend
+    logging: *logging
     mem_limit: 400m
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3100/login').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  cloudflared:
+    image: cloudflare/cloudflared:2026.10.2
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      - frontend
+    logging: *logging
+    mem_limit: 128m
+
+volumes:
+  appdata:
