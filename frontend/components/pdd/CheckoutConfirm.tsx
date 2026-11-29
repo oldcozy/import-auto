@@ -83,7 +83,7 @@ export default function CheckoutConfirm({ pick, state, chosen, choices, onBack, 
               {chosen.length}건 · 총 ¥{est.cny.toFixed(2)}
               {krwText(est.cny, state) && ` (${krwText(est.cny, state)})`}
             </strong>
-            {est.usdPerCny > 0 && <span className="muted"> 약 ${est.usd.toFixed(2)}</span>}
+            {est.usdPerCny > 0 && <span className="muted"> 약 {est.usd.toFixed(0)}달러</span>}
           </p>
           <p className="muted">
             개인용은 한 번 결제가 {est.dutyFreeUsd}달러 미만이어야 하고, 결제 화면 금액이 위보다 크면 멈춰요.

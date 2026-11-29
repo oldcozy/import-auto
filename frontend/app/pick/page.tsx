@@ -244,7 +244,9 @@ export default function PickPage() {
                 {starting
                   ? "보내는 중…"
                   : live.length
-                    ? `다시 고르기(체크한 ${chosen.length}개는 남겨요)`
+                    ? chosen.length > 0
+                      ? `다시 고르기(체크한 ${chosen.length}개는 남겨요)`
+                      : "다시 고르기"
                     : "도우미에게 고르게 하기"}
               </button>
             </div>
@@ -403,7 +405,7 @@ export default function PickPage() {
                 <span className="card-sub">{krwText(est.cny, state)}</span>
               )}
               <span className="card-sub">
-                이번 결제 약 ${est.usd.toFixed(2)} / {est.dutyFreeUsd}달러 미만
+                이번 결제 약 {est.usd.toFixed(0)}달러 / {est.dutyFreeUsd}달러 미만
               </span>
             </span>
             <button
