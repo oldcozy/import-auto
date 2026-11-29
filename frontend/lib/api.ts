@@ -532,6 +532,8 @@ export type Shipment = {
   status: BundleStatus;
   asap_state: string;
   asap_request_no: string;
+  /** 앱에서 올리지 않고, 이미 신청한 신청서를 에이셉에서 찾아 만든 묶음 */
+  found_in_asap: boolean;
   order_count: number;
   item_count: number;
   arrived_count: number;
@@ -556,6 +558,22 @@ export type ShipmentList = {
   check_times: string[];
   agent_online: boolean;
   has_aside_profile: boolean;
+};
+
+/** 이미 에이셉에 신청한 주문 찾기(asap_match) */
+export type AsapMatchState = {
+  unchecked_count: number;
+  job: { id: number; status: string; message: string; created_at: string | null; finished_at: string | null } | null;
+};
+
+export const asapMatchApi = {
+  get: () => request<AsapMatchState>("/api/asap/match"),
+  /** [다시 찾기]: 못 찾았던 주문(orderIds를 주면 그것만)을 다시 찾는다(읽기만) */
+  retry: (orderIds?: number[]) =>
+    request<AsapMatchState>("/api/asap/match/retry", {
+      method: "POST",
+      body: JSON.stringify(orderIds ? { order_ids: orderIds } : {}),
+    }),
 };
 
 export const shipmentApi = {

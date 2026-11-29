@@ -24,7 +24,7 @@ from app import models
 from app.agent import jobs
 from app.agent.routes import agent_state, require_agent
 from app import notify
-from app.asap import service, status, todo, upload
+from app.asap import match, service, status, todo, upload
 from app.asap.excel import ExcelError
 from app.asap.rules import SHIP_INCHEON, SHIP_PYEONGTAEK, Purpose, check_personal_customs_no
 from app.auth import current_user
@@ -563,6 +563,59 @@ def agent_excel(bundle_id: int, job: int, session: Session = Depends(get_session
     if upload.fingerprint(result.content) != jobs.loads(row.payload).get("sha256"):
         raise HTTPException(409, "승인한 뒤 묶음이나 신청 정보가 바뀌었어요. 앱에서 다시 올려 주세요.")
     return Response(content=result.content, media_type="application/vnd.ms-excel")
+
+
+# ---------------------------------------------------------------- 이미 에이셉에 신청한 주문 찾기(asap_match)
+
+
+@router.get("/agent/asap/match/orders", dependencies=[Depends(require_agent)])
+def agent_match_orders(job: int, session: Session = Depends(get_session)) -> dict:
+    """연결기용: 그 찾기 작업이 찾을 주문(주문 번호·운송장 번호만)."""
+    row = session.get(models.Job, job)
+    if row is None or row.kind != match.KIND:
+        raise HTTPException(404, "작업이 없어요")
+    if row.status != "running":
+        raise HTTPException(409, "진행 중인 작업이 아니에요")
+    orders = match.targets_for(session, row)
+    session.commit()
+    return {"orders": orders}
+
+
+def _match_view(session: Session, user: models.User) -> dict:
+    return {
+        "unchecked_count": match.unchecked_count(session, user.id),
+        "job": status.job_view(match.latest_job(session, user.id)),
+    }
+
+
+@router.get("/asap/match")
+def get_match(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    """찾기 상태: 아직 확인 안 한 주문 수와 마지막 찾기 작업."""
+    jobs.mark_stale(session)
+    session.commit()
+    return _match_view(session, user)
+
+
+class MatchRetryIn(BaseModel):
+    order_ids: list[int] | None = Field(default=None, max_length=500)
+
+
+@router.post("/asap/match/retry")
+def retry_match(
+    body: MatchRetryIn | None = None,
+    user: models.User = Depends(current_user),
+    session: Session = Depends(get_session),
+) -> dict:
+    """[다시 찾기]: 못 찾았던 주문(order_ids를 주면 그것만)을 에이셉 신청 내역에서 다시 찾는다(읽기만)."""
+    if not user.aside_profile:
+        _tell_admins_once(session, f"profile:{user.id}", "자동 도우미 프로필이 없어요", f"계정 {user.username}: set-profile이 필요해요")
+        session.commit()
+        raise HTTPException(400, NO_PROFILE_MESSAGE)
+    match.reset_checked(session, user.id, body.order_ids if body else None)
+    if match.enqueue_if_needed(session, user) is None:
+        raise HTTPException(400, "다시 찾을 주문이 없어요.")
+    session.commit()
+    return _match_view(session, user)
 
 
 # ---------------------------------------------------------------- 배송내역(에이셉에 신청한 뒤)

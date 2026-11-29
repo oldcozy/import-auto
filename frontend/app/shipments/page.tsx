@@ -48,6 +48,11 @@ function Steps({ status }: { status: BundleStatus }) {
   );
 }
 
+// 앱에서 올리지 않고 에이셉 신청 내역에서 찾아 만든 묶음
+function FoundBadge({ s }: { s: Shipment }) {
+  return s.found_in_asap ? <span className="badge">에이셉에서 찾음</span> : null;
+}
+
 function ShipmentCard({
   s,
   busy,
@@ -64,6 +69,7 @@ function ShipmentCard({
         <span className={`badge ${s.status === "payment_wait" || s.status === "arrived" ? "warn" : "ok"}`}>
           {BUNDLE_STATUS_LABEL[s.status] ?? s.status}
         </span>
+        <FoundBadge s={s} />
       </div>
       <Steps status={s.status} />
       <span className="card-sub">
@@ -72,7 +78,7 @@ function ShipmentCard({
         {s.weight_text && ` · ${s.weight_text}`}
         {s.asap_state && ` · 에이셉: ${s.asap_state}`}
       </span>
-      {s.asap_request_no && (
+      {s.asap_request_no && s.asap_request_no !== s.bundle_no && (
         <span className="card-sub">
           신청서 <span className="mono">{s.asap_request_no}</span>
         </span>
@@ -216,11 +222,18 @@ export default function ShipmentsPage() {
                   <div className="row">
                     <strong className="mono">{s.bundle_no}</strong>
                     <span className="badge ok">받음</span>
+                    <FoundBadge s={s} />
                     <span className="muted">{shortDate(s.received_at)}</span>
                   </div>
                   <span className="card-sub">
                     물건 {s.item_count}개{s.shipping_fee_text && ` · 배송비 ${s.shipping_fee_text}`}
+                    {s.shipped_at && ` · ${shortDate(s.shipped_at)} 출고`}
                   </span>
+                  {s.asap_request_no && s.asap_request_no !== s.bundle_no && (
+                    <span className="card-sub">
+                      신청서 <span className="mono">{s.asap_request_no}</span>
+                    </span>
+                  )}
                   <div className="actions">
                     <button
                       type="button"

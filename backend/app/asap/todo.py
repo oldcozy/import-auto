@@ -3,7 +3,7 @@
 level: action(사람이 누를 것) / warn(확인할 것) / wait(기다리는 중). 글에는 묶음번호만 넣는다(개인정보 없음).
 """
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app import models
@@ -44,6 +44,8 @@ def asap_todo(session: Session, user: models.User) -> list[dict]:
             models.Order.purpose == "personal",
             models.Order.bundle_id.is_(None),
             models.Order.status.in_(service.BUNDLEABLE_ORDER_STATUSES),
+            # 에이셉 신청 내역에서 아직 찾아보지 않은 주문(pdd common.needs_asap_match)은 이미 신청한 것일 수 있어 뺀다
+            or_(models.Order.tracking_no == "", models.Order.asap_checked_at.is_not(None)),
         )
     ) or 0
     if loose:

@@ -39,3 +39,18 @@
 - asap: 1, 2의 asap_status 일정, 3의 배송내역 배지, 4
 - pdd: 2의 가져오기 뒤 줄 세우기, 3의 구매 목록 거르기·배지·홈 할 일
 - 테스트는 가짜 aside로 한다: 찾음/못 찾음/여러 GR/출고 오래됨→받음/로그인 멈춤
+
+## 만든 것 (asap, 2026-11-29)
+- 연결기 `asap_match`(`scripts/asap_jobs.py` run_match): payload `{}`. `GET /api/agent/asap/match/orders?job=…`로 찾을 주문(주문 번호·운송장)을 받고, 운송장마다 신청 내역을 읽기만 한다. 같은 운송장은 한 번만 찾는다.
+  - 결과 `{"stage": "matched", "found": [{order_ids, request_no, state_text, ship_date, kr_carrier, kr_tracking_nos}], "none", "unknown", "ambiguous"}`
+  - 줄은 있는데 번호가 안 보이면 unknown(다음에 다시), 신청서가 없거나 여러 개면 ambiguous(확인 표시만, 사람이 봄). 로그인·보안 확인이면 need_admin으로 멈춤.
+- 서버(`backend/app/asap/match.py`)
+  - 대상: 운송장 있음, 묶음 없음, `asap_checked_at` 비어 있음(pdd `common.needs_asap_match`와 같은 기준). 한 작업에 30건, 남으면 끝난 뒤 다음 작업을 줄 세움. 고른 주문은 작업 payload `order_ids`에 적고 그것만 반영한다.
+  - 찾음: 같은 GR끼리 묶음(이미 그 GR 묶음이 있으면 거기에). 판매용 주문은 묶지 않고 확인 표시만 남긴다(섞지 않음).
+  - 상태: 단계 글 → `status.status_for`, 글이 없고 한국 운송장이 있으면 shipped, 둘 다 없으면 applied. shipped이면서 배송완료이거나 출고일이 7일 넘게 지났으면 received. 출고일을 못 읽으면 shipped로 두고 7일 뒤 '받았나요?'.
+  - 끝난 뒤 pdd `imports.ready_to_bundle`이 True면 '묶어서 보낼까요?' 알림.
+- API: `GET /api/asap/match`(아직 확인 안 한 주문 수, 마지막 작업), `POST /api/asap/match/retry` `{order_ids?}`([다시 찾기]).
+- 일정: `asap_status` 하루 3번 때 확인 안 한 주문이 있으면 `asap_match`도 줄 세움(중복 방지).
+- 홈 할 일 '묶음에 안 든 결제 주문 N건'에서 아직 찾아보지 않은 주문은 뺀다.
+- 배송내역: `found_in_asap` 묶음에 '에이셉에서 찾음' 배지, '받은 것'에 신청서 번호·출고일.
+- pdd용: `app.asap.status.APPLIED_OR_LATER`, `status.is_applied(bundle_status)`.

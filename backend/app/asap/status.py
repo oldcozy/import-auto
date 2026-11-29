@@ -54,6 +54,15 @@ def rank(status: str) -> int:
     return ORDER.index(status) if status in ORDER else -1
 
 
+# 에이셉에 신청한 뒤의 묶음 상태(신고가 끝남). 구매 목록에서 '묶음 안 됨'·'세관용 정보 확인'에서 뺄 때 쓴다(pdd).
+APPLIED_OR_LATER = tuple(ORDER)
+
+
+def is_applied(bundle_status: str | None) -> bool:
+    """묶음 상태가 applied 이후(applied·arrived·payment_wait·shipping_paid·shipped·received)인지."""
+    return bundle_status in APPLIED_OR_LATER
+
+
 def tracked_bundles(session: Session, owner_id: int) -> list[models.Bundle]:
     return list(
         session.scalars(
@@ -91,11 +100,15 @@ def enqueue_for(session: Session, user: models.User) -> models.Job | None:
 
 
 def run_scheduled(session: Session) -> None:
-    """하루 3번: Aside 프로필이 있고 따라갈 묶음이 있는 계정마다 작업을 줄 세운다."""
+    """하루 3번: Aside 프로필이 있는 계정마다, 따라갈 묶음이 있으면 상태 읽기를,
+    확인 안 한 주문이 있으면 이미 신청한 주문 찾기(asap_match)를 줄 세운다(둘 다 중복 방지)."""
+    from app.asap import match
+
     users = session.scalars(select(models.User).where(models.User.active.is_(True))).all()
     for user in users:
         if user.aside_profile:
             enqueue_for(session, user)
+            match.enqueue_if_needed(session, user)
 
 
 schedule.register(KIND, TIMES, run_scheduled)
@@ -261,6 +274,7 @@ def shipment_out(bundle: models.Bundle, now: datetime | None = None) -> dict:
         "status": bundle.status,
         "asap_state": bundle.asap_state,
         "asap_request_no": bundle.asap_request_no,
+        "found_in_asap": bundle.found_in_asap,
         "order_count": len(bundle.orders),
         "item_count": sum(len(o.items) for o in bundle.orders),
         "arrived_count": bundle.arrived_count,
