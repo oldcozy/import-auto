@@ -1,9 +1,9 @@
 """처음 화면 할 일(에이셉 쪽). app/push_routes.py의 register_todo('asap', ...)로 등록한다.
 
-level: action(사람이 누를 것) / warn(확인할 것) / wait(기다리는 중). 글에는 묶음번호만 넣는다(개인정보 없음).
+level: action(사람이 누를 것) / warn(확인할 것) / wait(기다리는 중). 글에는 상자 이름('11월 29일 상자 · 물건 N개')만 넣는다(묶음번호·개인정보 없음).
 """
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app import models
@@ -11,6 +11,9 @@ from app.asap import service, status, upload
 from app.push_routes import register_todo
 
 EDITABLE = ("draft", "excel_made")
+# 홈 순서(2026-11-29 사용자, push_routes): 배송비 결제 10 → 창고 사진 20 → 결제 기다림 30(pdd) → 아직 안 보낸 것 40 → 받았나요? 50
+PRIORITY_READY = 35  # 신청 준비 끝(상자를 다 만들었으니 아직 안 보낸 것보다 먼저)
+PRIORITY_LOOSE = 40
 
 
 def asap_todo(session: Session, user: models.User) -> list[dict]:
@@ -25,21 +28,34 @@ def asap_todo(session: Session, user: models.User) -> list[dict]:
         if state is None or bundle.asap_request_no:
             continue
         url = f"/bundles/{bundle.id}"
-        name = f"묶음 {bundle.bundle_no}"
+        name = service.box_name(bundle)
         view = state["view"]
         if view == "ready":
-            items.append({"title": "시험 올리기가 잘 됐어요. 신청할까요?", "detail": name, "url": url, "level": "action"})
+            items.append(
+                {
+                    "title": "에이셉 신청 준비가 끝났어요. [신청하기]를 눌러요",
+                    "detail": name,
+                    "url": url,
+                    "level": "action",
+                    "priority": PRIORITY_READY,
+                    "button": "신청하러 가기",
+                }
+            )
         elif view in ("waiting", "running"):
             items.append(
-                {"title": "에이셉에 올리는 중이에요", "detail": f"{name} · 끝나면 알림이 와요", "url": url, "level": "wait"}
+                {"title": "에이셉에 신청서를 채우는 중이에요", "detail": f"{name} · 끝나면 알림이 와요", "url": url, "level": "wait"}
             )
         elif view == "needs_check":
-            items.append({"title": "에이셉에 신청됐는지 확인이 필요해요", "detail": name, "url": url, "level": "warn"})
+            items.append(
+                {"title": "에이셉에 신청됐는지 확인이 필요해요", "detail": f"{name} · 아들에게 알렸어요", "url": url, "level": "warn"}
+            )
         elif view in ("failed", "already_applied"):
-            items.append({"title": "에이셉 올리기가 멈췄어요", "detail": name, "url": url, "level": "warn"})
+            items.append(
+                {"title": "에이셉 신청서 채우기가 멈췄어요", "detail": name, "url": url, "level": "warn", "button": "상자 보기"}
+            )
 
-    loose = session.scalar(
-        select(func.count(models.Order.id)).where(
+    loose_orders = session.scalars(
+        select(models.Order).where(
             models.Order.owner_id == user.id,
             models.Order.purpose == "personal",
             models.Order.bundle_id.is_(None),
@@ -47,14 +63,18 @@ def asap_todo(session: Session, user: models.User) -> list[dict]:
             # 에이셉 신청 내역에서 아직 찾아보지 않은 주문(pdd common.needs_asap_match)은 이미 신청한 것일 수 있어 뺀다
             or_(models.Order.tracking_no == "", models.Order.asap_checked_at.is_not(None)),
         )
-    ) or 0
+    ).all()
+    loose = len(loose_orders)
+    loose_items = sum(len(o.items) for o in loose_orders) or loose
     if loose:
         items.append(
             {
-                "title": f"묶음에 안 든 결제 주문 {loose}건",
-                "detail": "한 번에 보낼 묶음으로 묶어서 보낼까요?",
+                "title": f"아직 안 보낸 물건 {loose_items}개",
+                "detail": "상자 하나로 모아 에이셉에 보낼까요?",
                 "url": "/bundles",
                 "level": "action",
+                "priority": PRIORITY_LOOSE,
+                "button": "상자 만들기",
             }
         )
 
@@ -69,6 +89,7 @@ def asap_todo(session: Session, user: models.User) -> list[dict]:
                 "detail": "받는 사람·주소·개인통관고유부호를 적어 주세요",
                 "url": "/asap/settings",
                 "level": "warn",
+                "button": "적으러 가기",
             }
         )
     return items

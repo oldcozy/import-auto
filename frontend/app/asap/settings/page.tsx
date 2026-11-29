@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
+import { useIsAdmin } from "../../../components/asap/useIsAdmin";
 import { asapApi, type AsapSettings, type AsapSettingsInput } from "../../../lib/api";
 
 type TextField = Exclude<keyof AsapSettingsInput, "personal_customs_no" | "auto_submit">;
@@ -55,6 +56,7 @@ export default function AsapSettingsPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [done, setDone] = useState(false);
+  const isAdmin = useIsAdmin(); // '자동으로 신청까지' 스위치는 관리자에게만
 
   function fill(s: AsapSettings) {
     setSaved(s);
@@ -89,7 +91,7 @@ export default function AsapSettingsPage() {
     if (
       on &&
       !window.confirm(
-        "에이셉 [신청하기]까지 한 번에 누를까요? 시험 올리기 뒤 승인하는 방식으로 몇 번 문제없이 올린 뒤에 켜 주세요.",
+        "에이셉 [신청하기]까지 한 번에 누를까요? 신청서 미리 채워 보기 뒤 승인하는 방식으로 몇 번 문제없이 올린 뒤에 켜 주세요.",
       )
     )
       return;
@@ -128,7 +130,7 @@ export default function AsapSettingsPage() {
   return (
     <main>
       <Link href="/bundles" className="back">
-        보낼 묶음
+        배송신청
       </Link>
       <div className="page-head">
         <h1>신청 정보</h1>
@@ -164,6 +166,7 @@ export default function AsapSettingsPage() {
 
           <section className="section">
             <h2>개인통관고유부호</h2>
+            <p className="hint">세관에 내는 개인 번호(P로 시작)예요.</p>
             {!editingNo ? (
               <div className="row">
                 <span className="mono">
@@ -203,8 +206,9 @@ export default function AsapSettingsPage() {
             )}
           </section>
 
+          {isAdmin && (
           <section className="section">
-            <h2>에이셉에 자동으로 올리기</h2>
+            <h2>에이셉에 자동으로 올리기(관리자)</h2>
             <label className="check-row">
               <input
                 type="checkbox"
@@ -215,12 +219,13 @@ export default function AsapSettingsPage() {
               <div>
                 <strong>에이셉 신청까지 자동으로(처음엔 끄고 쓰세요)</strong>
                 <p className="hint muted">
-                  끄면 먼저 시험 올리기(끝까지 채워 보고 확인만)를 하고, 앱에서 [에이셉에 신청하기]를 눌러야 신청해요.
+                  끄면 먼저 신청서 미리 채워 보기(끝까지 채워 보고 확인만)를 하고, 앱에서 [에이셉에 신청하기]를 눌러야 신청해요.
                   켜면 한 번에 [신청하기]까지 눌러요. 예치금 자동결제[배송비]는 어느 쪽이든 끄고 올려요.
                 </p>
               </div>
             </label>
           </section>
+          )}
 
           {error && (
             <p className="notice error" role="alert">

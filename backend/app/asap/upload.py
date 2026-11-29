@@ -93,16 +93,16 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
 def result_notice(bundle: models.Bundle, job: models.Job, status: str, result: dict) -> tuple[str, str]:
     """올리기 결과 알림(제목, 내용). 보낼 것이 없으면 ("", "")."""
     stage = result.get("stage")
-    name = f"묶음 {bundle.bundle_no}"
+    name = service.box_name(bundle)
     if status == "done" and stage == STAGE_READY:
-        return "시험 올리기가 잘 됐어요", f"{name}: 에이셉에 신청할까요? 눌러서 확인해 주세요."
+        return "에이셉 신청 준비가 끝났어요", f"{name}: [신청하기]를 눌러 주세요."
     if status == "done" and stage == STAGE_SUBMITTED:
         request_no = str(result.get("request_no") or "").strip()
         return "에이셉에 신청했어요", f"{name}" + (f" · 신청서 {request_no}" if request_no else "")
     if status == "needs_check":
         return "확인이 필요해요", f"{name}: 에이셉에 신청됐는지 몰라요. 관리자(아들)에게도 알렸어요."
     if status == "failed" and stage == STAGE_ALREADY:
-        return "이미 신청된 묶음이에요", f"{name}: 에이셉 신청 내역에 이미 있어서 올리지 않았어요."
+        return "이미 신청된 상자예요", f"{name}: 에이셉 신청 내역에 이미 있어서 올리지 않았어요."
     if status == "failed":
         reason = (job.message or "").strip()
         if result.get("need_admin"):

@@ -1,6 +1,7 @@
 "use client";
 
-// 배송신청: 모으는 중 ~ 에이셉 신청까지에 집중한다. 그 뒤(창고 도착·배송비·출고·받음)는 배송내역(/shipments)에서 본다.
+// 배송신청: 구매 목록의 물건을 상자 하나로 모아 에이셉에 신청한다. 그 뒤(창고 도착·배송비·출고·받음)는 배송내역(/shipments).
+// 화면 말은 docs/ui-guide.md '화면 말'(묶음 → 상자, 묶음번호는 관리자에게만).
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -24,11 +25,20 @@ const STATUS_TONE: Partial<Record<BundleStatus, string>> = {
 export default function BundlesPage() {
   const router = useRouter();
   const [bundles, setBundles] = useState<BundleSummary[] | null>(null);
+  const [available, setAvailable] = useState<{ order_count: number; item_count: number } | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    asapApi.bundles().then(setBundles, (e) => setError(e instanceof Error ? e.message : "묶음을 불러오지 못했어요."));
+    asapApi.bundles().then(setBundles, (e) => setError(e instanceof Error ? e.message : "상자를 불러오지 못했어요."));
+    asapApi.available().then(
+      (a) => {
+        setAvailable(a);
+        setIsAdmin(a.is_admin);
+      },
+      () => setAvailable(null),
+    );
   }, []);
 
   async function create(purpose: Purpose) {
@@ -38,7 +48,7 @@ export default function BundlesPage() {
       const bundle = await asapApi.createBundle(purpose);
       router.push(`/bundles/${bundle.id}`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "묶음을 만들지 못했어요.");
+      setError(e instanceof Error ? e.message : "상자를 만들지 못했어요.");
       setBusy(false);
     }
   }
@@ -54,11 +64,23 @@ export default function BundlesPage() {
           신청 정보
         </Link>
       </div>
-      <p className="muted">한 번에 보낼 묶음을 만들어 에이셉에 신청해요. 한 묶음이 신청서 한 장이에요.</p>
+      <p className="muted">구매 목록의 물건을 상자 하나로 모아 에이셉에 보내 달라고 신청해요.</p>
+      {available && (
+        <p>
+          {available.item_count > 0 ? (
+            <>
+              상자에 넣을 수 있는 물건 <strong>{available.item_count}개</strong>
+              <span className="muted"> (주문 {available.order_count}건)</span>
+            </>
+          ) : (
+            <span className="muted">상자에 넣을 물건이 아직 없어요. 구매 목록에 트래킹 넘버가 들어온 물건이 생기면 여기서 모아요.</span>
+          )}
+        </p>
+      )}
 
       <div className="actions">
         <button type="button" className="btn primary grow" disabled={busy} onClick={() => create("personal")}>
-          새 묶음 만들기(개인용)
+          새 상자 만들기
         </button>
       </div>
 
@@ -70,21 +92,27 @@ export default function BundlesPage() {
 
       <section className="section">
         {bundles === null && !error && <p className="muted">불러오는 중…</p>}
-        {bundles !== null && applying.length === 0 && <p className="muted">신청할 묶음이 없어요.</p>}
+        {bundles !== null && applying.length === 0 && <p className="muted">신청할 상자가 없어요. [새 상자 만들기]를 눌러 아직 안 보낸 물건을 모아요.</p>}
         <div className="stack">
           {applying.map((b) => (
             <Link key={b.id} href={`/bundles/${b.id}`} className="card link-card">
               <div className="row">
-                <strong className="mono">{b.bundle_no}</strong>
-                <span className={`badge ${b.purpose}`}>{PURPOSE_LABEL[b.purpose]}</span>
+                <strong>{b.box_name}</strong>
+                {b.purpose !== "personal" && <span className={`badge ${b.purpose}`}>{PURPOSE_LABEL[b.purpose]}</span>}
                 <span className={`badge ${STATUS_TONE[b.status] ?? ""}`}>{BUNDLE_STATUS_LABEL[b.status] ?? b.status}</span>
               </div>
               <span className="card-sub">
                 주문 {b.order_count}건 · ¥{b.total_cny} (약 {b.approx_usd}달러)
+                {isAdmin && (
+                  <>
+                    {" · "}
+                    <span className="mono">{b.bundle_no}</span>
+                  </>
+                )}
               </span>
               {b.tracking_problem_count > 0 && (
                 <div className="row">
-                  <span className="badge error">운송장 번호 없는 주문 {b.tracking_problem_count}건</span>
+                  <span className="badge error">트래킹 넘버 없는 주문 {b.tracking_problem_count}건</span>
                 </div>
               )}
               {b.status === "applied" && <span className="card-sub">신청했어요. 배송내역에서 따라가요.</span>}
@@ -97,7 +125,7 @@ export default function BundlesPage() {
         <section className="section">
           <Link href="/shipments" className="card link-card">
             <strong>배송내역에서 보기</strong>
-            <span className="card-sub">창고 도착 뒤의 묶음 {later.length}개(입고 사진·배송비·한국 운송장)</span>
+            <span className="card-sub">에이셉에 신청한 상자 {later.length}개(창고 사진·배송비·한국 트래킹 넘버)</span>
           </Link>
         </section>
       )}

@@ -237,7 +237,7 @@ def test_add_order_in_other_bundle_blocked(logged_in):
     assert add(logged_in, a["id"], o).status_code == 200
     r = add(logged_in, b["id"], o)
     assert r.status_code == 400
-    assert "다른 묶음" in r.json()["detail"]
+    assert "다른 상자" in r.json()["detail"]
     # 이미 들어 있는 묶음에 다시 넣는 건 괜찮다
     assert add(logged_in, a["id"], o).status_code == 200
 
@@ -341,15 +341,15 @@ def test_missing_tracking_can_be_added_but_blocks_excel(logged_in):
     errors = detail["check"]["errors"]
     no = b["bundle_no"]
     # 한 주문의 물건 두 줄이어도 한 번만
-    assert sum(e.startswith(f"묶음 {no} 주문 SAMPLE-0002: 운송장 번호가 없어요") for e in errors) == 1
+    assert sum(e.startswith("주문 SAMPLE-0002: 트래킹 넘버가 없어요") for e in errors) == 1
     # 주문번호가 없으면 첫 물건 이름으로
-    assert any(e.startswith(f"묶음 {no} 주문 Cotton T-shirt 1: 운송장 번호 형식") for e in errors)
+    assert any(e.startswith("주문 Cotton T-shirt 1: 트래킹 넘버 형식") for e in errors)
     assert detail["check"]["can_download"] is False
     assert logged_in.get("/api/bundles").json()[0]["tracking_problem_count"] == 2
 
     r = logged_in.post(f"/api/bundles/{b['id']}/excel")
     assert r.status_code == 400
-    assert any("미트레킹 입고대기" in p for p in r.json()["problems"])
+    assert any("트래킹 넘버가 없어요" in p for p in r.json()["problems"])
 
     logged_in.delete(f"/api/bundles/{b['id']}/orders/{missing}")
     logged_in.delete(f"/api/bundles/{b['id']}/orders/{bad}")

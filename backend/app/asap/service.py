@@ -1,6 +1,6 @@
 """묶음 API가 쓰는 변환과 계산. DB 표 → rules의 Bundle/Item/Recipient, 응답 모양 만들기."""
 
-import json
+from datetime import datetime
 from decimal import Decimal
 
 from app import models
@@ -170,7 +170,7 @@ def bundle_check(bundle: models.Bundle, settings: models.AsapSettings | None) ->
             errors.extend(check.errors)
             warnings.extend(check.warnings)
         elif not problems:
-            errors.append("묶음에 주문이 없어요. 아래에서 주문을 넣어 주세요.")
+            errors.append("상자에 주문이 없어요. 아래에서 주문을 넣어 주세요.")
 
     return {
         "errors": errors,
@@ -178,15 +178,6 @@ def bundle_check(bundle: models.Bundle, settings: models.AsapSettings | None) ->
         "missing": missing,
         "can_download": not errors and not missing and bundle.status in ("draft", "excel_made"),
     }
-
-
-def ai_unreviewed(row: models.OrderItem) -> bool:
-    """AI가 채우고 사람이 아직 확인하지 않은 세관용 칸(영문상품명·품목번호 등)이 있는가. 엑셀을 막지는 않는다."""
-    try:
-        value = json.loads(row.ai_filled or "[]")
-    except ValueError:
-        return False
-    return bool(value) if isinstance(value, list) else False
 
 
 def item_out(row: models.OrderItem) -> dict:
@@ -201,7 +192,6 @@ def item_out(row: models.OrderItem) -> dict:
         "color": row.color,
         "size": row.size,
         "image_url": row.image_url,
-        "ai_unreviewed": ai_unreviewed(row),
     }
 
 
@@ -221,11 +211,19 @@ def order_out(order: models.Order) -> dict:
     }
 
 
+def box_name(bundle: models.Bundle) -> str:
+    """화면 이름: '11월 29일 상자 · 물건 5개'. 묶음번호(261129-1, GR…)는 어머니 화면에 보이지 않는다(ui-guide '화면 말')."""
+    day = bundle.created_at or datetime.now()
+    count = sum(len(o.items) for o in bundle.orders)
+    return f"{day.month}월 {day.day}일 상자 · 물건 {count}개"
+
+
 def bundle_summary(bundle: models.Bundle) -> dict:
     total = bundle_total_cny(bundle)
     return {
         "id": bundle.id,
         "bundle_no": bundle.bundle_no,
+        "box_name": box_name(bundle),
         "purpose": bundle.purpose,
         "status": bundle.status,
         "ship_method": bundle.ship_method,
@@ -253,8 +251,6 @@ def bundle_detail(
         ship_method_auto=bundle.ship_method is None,
         last_ship_method=settings.last_ship_method if settings else None,
         check=bundle_check(bundle, settings),
-        # 세관용 정보를 AI가 채우고 아직 확인하지 않은 물건 수(알림만, 막지 않음)
-        unreviewed_item_count=sum(1 for o in bundle.orders for i in o.items if ai_unreviewed(i)),
     )
     return data
 

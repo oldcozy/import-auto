@@ -455,7 +455,6 @@ export type BundleItem = {
   color: string;
   size: string;
   image_url: string;
-  ai_unreviewed: boolean;
 };
 
 export type BundleOrder = {
@@ -475,7 +474,10 @@ export type BundleOrder = {
 
 export type BundleSummary = {
   id: number;
+  /** 묶음번호(261129-1). 관리자에게만 보인다 */
   bundle_no: string;
+  /** 화면 이름: '11월 29일 상자 · 물건 5개' */
+  box_name: string;
   purpose: Purpose;
   status: BundleStatus;
   ship_method: number | null;
@@ -514,8 +516,6 @@ export type BundleDetail = BundleSummary & {
   /** 관리자에게만 보이는 기술 설명(PC 꺼짐·프로필 없음 등). 어머니 계정이면 빈 목록 */
   is_admin: boolean;
   admin_notes: string[];
-  /** 세관용 정보(영문 이름·품목)를 자동으로 채우고 아직 확인하지 않은 물건 수. 막지는 않는다 */
-  unreviewed_item_count: number;
   agent_online: boolean;
   has_aside_profile: boolean;
   auto_submit: boolean;
@@ -542,19 +542,28 @@ export const SHIP_PORTS = [
 
 export const BUNDLE_STATUS_LABEL: Record<BundleStatus, string> = {
   draft: "모으는 중",
-  excel_made: "올릴 준비",
+  excel_made: "신청 준비 끝",
   applied: "에이셉 신청",
-  arrived: "창고 도착",
+  arrived: "중국 창고 도착",
   payment_wait: "배송비 결제 대기",
   shipping_paid: "배송비 냄",
   shipped: "한국으로 오는 중",
-  received: "받음",
+  received: "집에 받음",
 };
 
 /** 배송내역 한 묶음(에이셉에 신청한 뒤). 입고 사진·배송비·한국 운송장 */
 export type Shipment = {
   id: number;
   bundle_no: string;
+  /** 카드 제목: '골프 핸드백 외 6개'처럼 물건 이름(영문 이름이 있으면 그것) */
+  title: string;
+  /** 화면 이름: '11월 29일 상자 · 물건 5개' */
+  box_name: string;
+  /** [물건 보기]: 물건 이름과 사진 */
+  items: { name: string; image_url: string }[];
+  /** 물건 사진 주소(최대 12장)와 전체 장수 */
+  item_images: string[];
+  item_image_count: number;
   purpose: Purpose;
   status: BundleStatus;
   asap_state: string;
@@ -585,6 +594,7 @@ export type ShipmentList = {
   check_times: string[];
   agent_online: boolean;
   has_aside_profile: boolean;
+  is_admin: boolean;
 };
 
 /** 이미 에이셉에 신청한 주문 찾기(asap_match) */
@@ -616,6 +626,8 @@ export const asapApi = {
   saveSettings: (input: AsapSettingsInput) =>
     request<AsapSettings>("/api/asap/settings", { method: "PUT", body: JSON.stringify(input) }),
   bundles: () => request<BundleSummary[]>("/api/bundles"),
+  /** 상자에 넣을 수 있는(아직 안 보낸) 개인용 결제 주문·물건 수 */
+  available: () => request<{ order_count: number; item_count: number; is_admin: boolean }>("/api/asap/available"),
   createBundle: (purpose: Purpose) =>
     request<BundleSummary>("/api/bundles", { method: "POST", body: JSON.stringify({ purpose }) }),
   bundle: (id: number) => request<BundleDetail>(`/api/bundles/${id}`),

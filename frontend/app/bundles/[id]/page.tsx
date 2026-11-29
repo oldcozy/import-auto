@@ -1,16 +1,18 @@
 "use client";
 
-// 한 번에 보낼 묶음 하나. 화면 말: 연결기 → 'PC', Aside → '자동 도우미', 트래킹 번호 → '운송장 번호'
-// (docs/tasks/launch.md C-13). 코드 이름은 그대로 둔다.
+// 상자(묶음) 하나. 화면 말은 docs/ui-guide.md '화면 말': 묶음 → 상자, 연결기 → 'PC', Aside → '자동 도우미',
+// 트래킹 번호 → '트래킹 넘버'. 묶음번호·항구·직접 올리기는 관리자에게만 보인다. 코드 이름은 그대로 둔다.
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import ImageViewer from "../../../components/ImageViewer";
 import {
   asapApi,
   PURPOSE_LABEL,
   SHIP_PORTS,
   type BundleDetail,
+  type BundleItem,
   type BundleOrder,
   type BundleStatus,
   type UploadJob,
@@ -18,9 +20,9 @@ import {
 
 const STEPS: { status: BundleStatus; label: string }[] = [
   { status: "draft", label: "모으는 중" },
-  { status: "excel_made", label: "올릴 준비" },
+  { status: "excel_made", label: "신청 준비 끝" },
   { status: "applied", label: "에이셉 신청" },
-  { status: "arrived", label: "입고" },
+  { status: "arrived", label: "중국 창고 도착" },
   { status: "shipping_paid", label: "배송비" },
 ];
 
@@ -34,7 +36,7 @@ function blockReason(bundle: BundleDetail): string {
   if (bundle.purpose !== "personal") return "판매용은 아직 에이셉에 올릴 수 없어요.";
   if (bundle.order_count === 0) return "주문을 먼저 넣어 주세요.";
   if (bundle.tracking_problem_count > 0)
-    return `운송장 번호가 없거나 틀린 주문 ${bundle.tracking_problem_count}건을 먼저 고쳐 주세요.`;
+    return `트래킹 넘버가 없거나 틀린 주문 ${bundle.tracking_problem_count}건을 먼저 고쳐 주세요.`;
   if (check.missing.length > 0) return "신청 정보(받는 사람·통관번호)를 먼저 적어 주세요.";
   if (check.errors.length > 0) return "위 빨간 칸의 문제를 먼저 고쳐 주세요.";
   return "";
@@ -44,15 +46,15 @@ const UPLOAD_VIEW: Record<UploadJob["view"], { label: string; tone: string; help
   waiting: { label: "기다리는 중", tone: "", help: "PC가 일을 가져가기를 기다려요." },
   running: { label: "올리는 중", tone: "warn", help: "자동 도우미가 에이셉 화면에서 일하고 있어요." },
   ready: {
-    label: "시험 올리기 잘 됨",
+    label: "신청 준비 끝",
     tone: "ok",
-    help: "끝까지 채워 보고 확인만 했어요. 에이셉에는 아직 신청하지 않았어요.",
+    help: "신청서를 끝까지 채워 보고 확인만 했어요. 에이셉에는 아직 신청하지 않았어요.",
   },
   submitted: { label: "신청됨", tone: "ok", help: "" },
   already_applied: {
     label: "이미 신청됨",
     tone: "warn",
-    help: "에이셉 신청 내역에 이 묶음 운송장 번호가 있어요. 맞으면 아래 '더 보기(직접 올리기)'에서 [에이셉에 올렸어요]를 눌러요.",
+    help: "에이셉 신청 내역에 이 상자의 트래킹 넘버가 이미 있어요. 관리자(아들)에게 알렸어요.",
   },
   needs_check: {
     label: "확인 필요",
@@ -63,15 +65,15 @@ const UPLOAD_VIEW: Record<UploadJob["view"], { label: string; tone: string; help
   cancelled: { label: "멈춤(직접 멈춤)", tone: "", help: "" },
 };
 
-function UploadStatus({ job }: { job: UploadJob }) {
+function UploadStatus({ job, isAdmin }: { job: UploadJob; isAdmin: boolean }) {
   const view = UPLOAD_VIEW[job.view] ?? UPLOAD_VIEW.needs_check;
   return (
     <div className="card">
       <div className="row">
-        <strong>{job.submit ? "에이셉 신청" : "시험 올리기"}</strong>
+        <strong>{job.submit ? "에이셉 신청" : "신청서 미리 채워 보기"}</strong>
         <span className={`badge ${view.tone}`}>{view.label}</span>
       </div>
-      {job.request_no && (
+      {isAdmin && job.request_no && (
         <span className="card-sub">
           신청서 번호 <span className="mono">{job.request_no}</span>
         </span>
@@ -83,17 +85,40 @@ function UploadStatus({ job }: { job: UploadJob }) {
 }
 
 function TrackingLine({ order }: { order: BundleOrder }) {
-  if (order.tracking_problem === "missing") return <span className="badge error">운송장 번호 없음</span>;
+  if (order.tracking_problem === "missing") return <span className="badge error">트래킹 넘버 없음</span>;
   return (
     <span className="row">
-      {order.tracking_problem === "invalid" && <span className="badge error">운송장 번호 확인</span>}
+      {order.tracking_problem === "invalid" && <span className="badge error">트래킹 넘버 확인</span>}
       <span className="mono">{order.tracking_no}</span>
     </span>
   );
 }
 
+// 물건 한 줄: 사진 + 이름 + 영문 이름 + 품목(번호와 이름) + 단가·수량. 신청 전에 훑어보고 이상한 것만 고친다.
+function ItemLine({ item }: { item: BundleItem }) {
+  const empty = !item.name_en.trim() || item.hs_no === null;
+  return (
+    <div className="media">
+      {item.image_url && <ImageViewer images={[item.image_url]} alt={item.name_en || item.title || "물건 사진"} max={1} />}
+      <div className="body">
+        <span className="row">
+          <span className="title-line">{item.title || item.name_en || "이름 없음"}</span>
+          {empty && <span className="badge error">비었어요</span>}
+        </span>
+        <span className="muted">영문 이름: {item.name_en || "비었어요"}</span>
+        <span className="muted">
+          품목: {item.hs_no !== null ? `${item.hs_no}${item.hs_name ? ` ${item.hs_name}` : ""}` : "비었어요"}
+        </span>
+        <span className="muted">
+          ¥{item.unit_price_cny} × {item.qty}
+          {[item.color, item.size].filter(Boolean).length > 0 && ` · ${[item.color, item.size].filter(Boolean).join(" / ")}`}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 function OrderBody({ order }: { order: BundleOrder }) {
-  const unreviewed = order.items.filter((i) => i.ai_unreviewed).length;
   return (
     <>
       <div className="row">
@@ -103,15 +128,8 @@ function OrderBody({ order }: { order: BundleOrder }) {
         <span className="muted">¥{order.total_cny}</span>
       </div>
       <TrackingLine order={order} />
-      {unreviewed > 0 && (
-        <span className="row">
-          <span className="badge warn">세관용 정보 확인 {unreviewed}개</span>
-        </span>
-      )}
       {order.items.map((item) => (
-        <span key={item.id} className="card-sub title-line">
-          {item.name_en || item.title || "이름 없음"} · ¥{item.unit_price_cny} × {item.qty}
-        </span>
+        <ItemLine key={item.id} item={item} />
       ))}
     </>
   );
@@ -127,7 +145,7 @@ export default function BundleDetailPage() {
   const [picked, setPicked] = useState<number[]>([]);
 
   const load = useCallback(() => {
-    asapApi.bundle(id).then(setBundle, (e) => setError(message(e, "묶음을 불러오지 못했어요.")));
+    asapApi.bundle(id).then(setBundle, (e) => setError(message(e, "상자를 불러오지 못했어요.")));
   }, [id]);
 
   useEffect(load, [load]);
@@ -157,9 +175,9 @@ export default function BundleDetailPage() {
     return (
       <main>
         <Link href="/bundles" className="back">
-          보낼 묶음 목록
+          배송신청
         </Link>
-        <h1>한 번에 보낼 묶음</h1>
+        <h1>상자</h1>
         {error ? (
           <p className="notice error" role="alert">
             {error}
@@ -198,8 +216,8 @@ export default function BundleDetailPage() {
   const startUpload = () =>
     run(async () => {
       const what = bundle.auto_submit
-        ? "자동 도우미가 에이셉에 이 묶음을 올리고 [신청하기]까지 눌러요."
-        : "시험 올리기예요. 자동 도우미가 에이셉 화면을 끝까지 채워 보고 확인만 해요(신청은 안 해요).";
+        ? "자동 도우미가 에이셉에 이 상자를 올리고 [신청하기]까지 눌러요."
+        : "신청서 미리 채워 보기예요. 자동 도우미가 에이셉 신청서를 끝까지 채워 보고 확인만 해요(신청은 안 해요).";
       if (!window.confirm(`${what} 예치금 자동결제[배송비]는 끄고 올려요. 시작할까요?`)) return;
       return asapApi.upload(id);
     }, "올리기를 시작하지 못했어요.");
@@ -208,7 +226,7 @@ export default function BundleDetailPage() {
     run(async () => {
       if (
         !window.confirm(
-          "시험 올리기와 같은 내용으로 에이셉에 신청할까요? 자동 도우미가 모든 확인을 다시 하고 [신청하기]를 눌러요. 예치금 자동결제[배송비]는 끄고 올려요.",
+          "미리 채워 본 것과 같은 내용으로 에이셉에 신청할까요? 자동 도우미가 모든 확인을 다시 하고 [신청하기]를 눌러요. 예치금 자동결제[배송비]는 끄고 올려요.",
         )
       )
         return;
@@ -223,10 +241,10 @@ export default function BundleDetailPage() {
 
   const remove = () =>
     run(async () => {
-      if (!window.confirm("이 묶음을 지울까요? 들어 있던 주문은 구매 목록에 그대로 남아요.")) return;
+      if (!window.confirm("이 상자를 지울까요? 들어 있던 주문은 구매 목록에 그대로 남아요.")) return;
       await asapApi.deleteBundle(id);
       router.replace("/bundles");
-    }, "묶음을 지우지 못했어요.");
+    }, "상자를 지우지 못했어요.");
 
   // 주 버튼은 하나: 신청 승인 > 올리기(시험 또는 신청까지). 일하는 중에는 없다.
   const primary = !editable || working
@@ -237,8 +255,8 @@ export default function BundleDetailPage() {
           label: bundle.auto_submit
             ? "에이셉에 올리기(신청까지)"
             : uploadView === "ready"
-              ? "시험 올리기 다시 하기"
-              : "에이셉에 시험 올리기",
+              ? "신청서 다시 채워 보기"
+              : "신청서 미리 채워 보기",
           onClick: startUpload,
           disabled: busy || !!uploadBlock,
           hint: uploadBlock,
@@ -252,13 +270,21 @@ export default function BundleDetailPage() {
   return (
     <main>
       <Link href="/bundles" className="back">
-        보낼 묶음 목록
+        배송신청
       </Link>
       <div className="page-head">
-        <h1 className="mono">{bundle.bundle_no}</h1>
-        <span className={`badge ${bundle.purpose}`}>{PURPOSE_LABEL[bundle.purpose]}</span>
+        <h1>{bundle.box_name}</h1>
+        {bundle.purpose !== "personal" && <span className={`badge ${bundle.purpose}`}>{PURPOSE_LABEL[bundle.purpose]}</span>}
       </div>
-      <p className="muted">한 번에 보낼 묶음이에요. 에이셉 신청서 한 장이 돼요.</p>
+      <p className="muted">
+        이 상자에 든 물건을 에이셉에 보내 달라고 신청해요.
+        {bundle.is_admin && (
+          <>
+            {" "}
+            <span className="mono">{bundle.bundle_no}</span>
+          </>
+        )}
+      </p>
       <ol className="steps" aria-label="진행 단계">
         {STEPS.map((s, i) => (
           <li
@@ -273,7 +299,7 @@ export default function BundleDetailPage() {
       {!editable && (
         <Link href="/shipments" className="card link-card">
           <strong>배송내역에서 보기</strong>
-          <span className="card-sub">창고 도착·입고 사진·배송비·한국 운송장을 따라가요.</span>
+          <span className="card-sub">창고 도착·창고 사진·배송비·한국 트래킹 넘버를 따라가요.</span>
         </Link>
       )}
       <p>
@@ -310,14 +336,6 @@ export default function BundleDetailPage() {
           ))}
         </div>
       )}
-      {bundle.unreviewed_item_count > 0 && (
-        <div className="notice warn" role="note">
-          <p>
-            <strong>세관용 정보를 아직 확인하지 않은 물건 {bundle.unreviewed_item_count}개</strong>
-          </p>
-          <p>자동으로 채운 영문 이름·품목이에요. 주문을 눌러 맞는지 확인해 주세요.</p>
-        </div>
-      )}
       {check.warnings.length > 0 && (
         <div className="notice warn" role="note">
           <p>
@@ -332,12 +350,12 @@ export default function BundleDetailPage() {
       {/* 에이셉에 올리기(자동 도우미) */}
       <section className="section">
         <h2>에이셉에 올리기</h2>
-        {bundle.asap_request_no && (
+        {bundle.is_admin && bundle.asap_request_no && (
           <p>
             신청서 번호 <strong className="mono">{bundle.asap_request_no}</strong>
           </p>
         )}
-        {bundle.upload && <UploadStatus job={bundle.upload} />}
+        {bundle.upload && <UploadStatus job={bundle.upload} isAdmin={bundle.is_admin} />}
         {working && <p className="notice">화면을 닫아도 돼요. 끝나면 알림이 와요.</p>}
         {bundle.upload?.view === "waiting" && (
           <div className="actions">
@@ -349,21 +367,22 @@ export default function BundleDetailPage() {
         {editable && uploadView === "ready" && bundle.submit_block !== null && (
           <div className="notice warn" role="note">
             <p>
-              <strong>시험 올리기가 잘 됐어요. 이대로 신청할까요?</strong>
+              <strong>신청 준비가 끝났어요. 이대로 신청할까요?</strong>
             </p>
             {bundle.submit_block ? (
               <p>{bundle.submit_block}</p>
             ) : (
               <p>아래 [에이셉에 신청하기]를 누르면 자동 도우미가 모든 확인을 다시 하고 신청해요.</p>
             )}
+            <p>신청 전에 아래 &apos;들어간 주문&apos;에서 물건 이름과 품목을 한 번 훑어봐 주세요.</p>
           </div>
         )}
         {editable && !working && (
           <p className="muted">
             {bundle.auto_submit
               ? "자동 도우미가 에이셉에 올리고 [신청하기]까지 눌러요."
-              : "먼저 시험 올리기를 해요. 자동 도우미가 끝까지 채워 보고 확인만 하고, 신청은 앱에서 한 번 더 누른 뒤에 해요."}{" "}
-            예치금 자동결제[배송비]는 끄고 올려요.
+              : "먼저 신청서를 미리 채워 봐요. 자동 도우미가 끝까지 채워 보고 확인만 하고, 신청은 앱에서 한 번 더 누른 뒤에 해요."}{" "}
+            예치금 자동결제[배송비]는 끄고 올려요(창고 사진을 보고 나서 배송비를 내요).
           </p>
         )}
         {pcNote && editable && <p className="notice warn">{pcNote}</p>}
@@ -383,6 +402,11 @@ export default function BundleDetailPage() {
 
       <section className="section">
         <h2>들어간 주문</h2>
+        {bundle.orders.length > 0 && (
+          <p className="muted">
+            신청 전에 물건 이름과 품목을 한 번 훑어봐 주세요. 이상한 것만 [주문 고치기]에서 고치면 돼요.
+          </p>
+        )}
         {bundle.orders.length === 0 && <p className="muted">아직 없어요. 아래에서 골라 넣어 주세요.</p>}
         <div className="stack">
           {bundle.orders.map((order) => (
@@ -390,7 +414,7 @@ export default function BundleDetailPage() {
               <OrderBody order={order} />
               <div className="actions">
                 <Link href={`/orders/${order.id}`} className="btn ghost small">
-                  {order.tracking_problem ? "운송장 번호 적기" : "주문 고치기"}
+                  {order.tracking_problem ? "트래킹 넘버 적기" : "주문 고치기"}
                 </Link>
                 {editable && !working && (
                   <button
@@ -399,7 +423,7 @@ export default function BundleDetailPage() {
                     disabled={busy}
                     onClick={() => run(() => asapApi.removeOrder(id, order.id), "주문을 빼지 못했어요.")}
                   >
-                    묶음에서 빼기
+                    상자에서 빼기
                   </button>
                 )}
               </div>
@@ -411,8 +435,8 @@ export default function BundleDetailPage() {
       {editable && !working && (
         <section className="section">
           <h2>넣을 수 있는 주문</h2>
-          <p className="muted">같은 용도({PURPOSE_LABEL[bundle.purpose]})이고 아직 묶음에 안 든 주문이에요.</p>
-          {bundle.available_orders.length === 0 && <p className="muted">넣을 주문이 없어요.</p>}
+          <p className="muted">아직 안 보낸 주문이에요. 골라서 이 상자에 넣어요.</p>
+          {bundle.available_orders.length === 0 && <p className="muted">넣을 주문이 없어요. 구매 목록에 결제한 주문이 생기면 여기에 보여요.</p>}
           <div className="stack">
             {bundle.available_orders.map((order) => {
               const on = picked.includes(order.id);
@@ -440,9 +464,9 @@ export default function BundleDetailPage() {
         </section>
       )}
 
-      {editable && !working && (
+      {bundle.is_admin && editable && !working && (
         <section className="section">
-          <h2>항구</h2>
+          <h2>항구(관리자)</h2>
           <div className="field">
             <label htmlFor="port">운송방법</label>
             <select
@@ -456,27 +480,25 @@ export default function BundleDetailPage() {
                 )
               }
             >
-              <option value="">자동: 지난 묶음과 다른 항구({bundle.ship_method_name})</option>
+              <option value="">자동: 지난 상자와 다른 항구({bundle.ship_method_name})</option>
               {SHIP_PORTS.map((p) => (
                 <option key={p.value} value={p.value}>
                   {p.label}
                 </option>
               ))}
             </select>
-            <p className="hint">이번 묶음은 {bundle.ship_method_name}(으)로 보내요.</p>
+            <p className="hint">이번 상자는 {bundle.ship_method_name}(으)로 보내요.</p>
           </div>
         </section>
       )}
 
-      {/* 손으로 하는 길: 접어 둔다 */}
-      <section className="section">
+      {/* 손으로 하는 길: 관리자에게만, 접어 둔다 */}
+      {bundle.is_admin && (
+        <section className="section">
         <details className="more">
-          <summary>더 보기(직접 올리기)</summary>
+          <summary>더 보기(직접 올리기, 관리자)</summary>
           <div className="notice warn" role="note">
-            <p>
-              <strong>예치금 자동결제[배송비]는 꺼 주세요.</strong> 입고 사진을 보고 나서 배송비를 내요.
-            </p>
-            <p>1. [엑셀 받기]를 눌러 파일을 받아요.</p>
+            <p>1. [엑셀 받기]를 눌러 파일을 받아요(예치금 자동결제[배송비]는 꺼서 올려요).</p>
             <p>2. 에이셉 마이페이지 → 엑셀대량등록 → 배송대행신청에서 받은 파일을 올려요.</p>
             <p>3. 다 올렸으면 [에이셉에 올렸어요]를 눌러요.</p>
           </div>
@@ -507,15 +529,16 @@ export default function BundleDetailPage() {
           {bundle.status === "draft" && !working && (
             <div className="actions">
               <button type="button" className="btn danger small" disabled={busy} onClick={remove}>
-                묶음 지우기
+                상자 지우기
               </button>
             </div>
           )}
         </details>
-      </section>
+        </section>
+      )}
 
       {bundle.status === "applied" && (
-        <p className="muted">에이셉에 신청한 묶음이에요. 입고되면 사진을 확인하고 배송비를 내요.</p>
+        <p className="muted">에이셉에 신청한 상자예요. 창고에 도착하면 사진을 확인하고 배송비를 내요.</p>
       )}
 
       {primary && (

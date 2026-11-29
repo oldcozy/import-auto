@@ -330,7 +330,7 @@ def test_submit_blocked_when_changed_after_test(ready):
     _tested(client, b)
     client.put("/api/asap/settings", json={"phone": "010-9999-9999"})
     detail = client.get(f"/api/bundles/{b['id']}").json()
-    assert "시험 올리기부터 다시" in detail["submit_block"]
+    assert "미리 채워 보기부터 다시" in detail["submit_block"]
     assert client.post(f"/api/bundles/{b['id']}/submit").status_code == 400
     # 다시 시험 올리기는 된다
     assert detail["upload_block"] == ""
