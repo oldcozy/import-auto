@@ -140,6 +140,8 @@ class OrderItem(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), index=True)
     title: Mapped[str] = mapped_column(String(300), default="")  # 핀둬둬 상품명(원문)
+    # 어머니 화면에 보이는 짧은 한국어 이름(예: "골프 가방"). 도우미가 채운다(2026-11-29 사용자). 비면 영문·원문
+    name_ko: Mapped[str] = mapped_column(String(100), default="", server_default="")
     name_en: Mapped[str] = mapped_column(String(200), default="")  # O 영문상품명
     hs_no: Mapped[int | None] = mapped_column(default=None)  # Q 품목번호
     hs_name: Mapped[str] = mapped_column(String(100), default="")  # P 품목(HS)
@@ -226,6 +228,7 @@ class Candidate(Base):
     url: Mapped[str] = mapped_column(String(500))
     goods_id: Mapped[str] = mapped_column(String(50), default="", index=True)
     title: Mapped[str] = mapped_column(String(300), default="")
+    name_ko: Mapped[str] = mapped_column(String(100), default="", server_default="")  # 짧은 한국어 이름(도우미가 채움)
     image_url: Mapped[str] = mapped_column(String(500), default="")
     # 상품 사진 주소 목록(JSON, 최대 10장). 사진은 서버에 저장하지 않고 핀둬둬 주소만 둔다.
     images_json: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
