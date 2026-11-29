@@ -30,7 +30,8 @@ router = APIRouter(prefix="/api")
 Purpose = Literal["personal", "business"]
 CENT = Decimal("0.01")
 
-PURPOSE_LOCKED = "상자에 들어간 물건은 용도를 바꿀 수 없어요. 상자에서 먼저 빼 주세요."
+NO_TRACKING = "no_tracking"  # imports.NO_TRACKING_STATUS와 같다(배송 완료인데 트래킹을 끝내 못 읽은 주문)
+PURPOSE_LOCKED ="상자에 들어간 물건은 용도를 바꿀 수 없어요. 상자에서 먼저 빼 주세요."
 DELETE_LOCKED = "상자에 들어간 물건은 지울 수 없어요. 상자에서 먼저 빼 주세요."
 PAY_LOCKED = "결제 진행 중이거나 결과 확인이 필요한 주문은 고칠 수 없어요"
 # 결제(고르기 → 승인)에서 온 주문서 중 고치기·지우기를 막는 상태. Aside 결제 작업이 대조하는 내용이 바뀌지 않게 한다.
@@ -208,6 +209,8 @@ def _order_out(order: models.Order, paying: set[int] | frozenset = frozenset()) 
         "locked_reason": PAY_LOCKED if _pay_locked(order, paying) else "",
         # 결제를 누르지 않고 멈춘 고르기 주문(checkout.pay_retryable과 같은 규칙): [다시 결제하기]·[고르기로 되돌리기]
         "can_retry_pay": order.status == "failed" and order.source == "pick" and order.approved_total_cny is not None,
+        # 배송 완료인데 트래킹 넘버를 끝내 못 읽음(imports.NO_TRACKING_STATUS). 관리자 화면에 '트래킹 없음, 확인 필요'
+        "no_tracking": order.status == NO_TRACKING,
         "created_at": _iso(order.created_at),
         "updated_at": _iso(order.updated_at),
     }
@@ -267,11 +270,13 @@ def list_orders(
         query = query.where(models.Order.status == status)
     else:  # [고르기로 되돌리기]로 취소한 주문서는 목록에 보이지 않는다
         query = query.where(models.Order.status != "cancelled")
+        if not user.is_admin:  # 트래킹 없음(확인 필요)은 관리자에게만
+            query = query.where(models.Order.status != NO_TRACKING)
     if unbundled:
         # 묶음이 없는 주문만. 이미 신청한 주문은 asap_match가 찾아 묶음(applied 이후)에 넣으므로 여기서 빠진다
-        query = query.where(models.Order.bundle_id.is_(None))
-    if tracking == "missing":
-        query = query.where(models.Order.tracking_no == "")
+        query = query.where(models.Order.bundle_id.is_(None), models.Order.status != NO_TRACKING)
+    if tracking == "missing":  # 트래킹 없음(확인 필요)은 기다리는 것이 아니라서 뺀다
+        query = query.where(models.Order.tracking_no == "", models.Order.status != NO_TRACKING)
     query = query.order_by(models.Order.created_at.desc(), models.Order.id.desc())
     paying = paying_order_ids(session, user.id)
     rows = [_order_out(o, paying) for o in session.scalars(query)]
@@ -298,14 +303,17 @@ def order_counts(user: models.User = Depends(current_user), session: Session = D
     """거르기 단추 건수(목록 거르기와 같은 기준): 전체, 운송장 기다림, 영문 이름·품목 비었음(fill.needs_fields), 묶음 안 됨."""
     rows = session.scalars(
         select(models.Order)
-        .where(models.Order.owner_id == user.id, models.Order.status != "cancelled")
+        .where(
+            models.Order.owner_id == user.id,
+            models.Order.status.not_in(("cancelled",) if user.is_admin else ("cancelled", NO_TRACKING)),
+        )
         .options(*_load_options())
     ).all()
     return {
         "all": len(rows),
-        "tracking": sum(1 for o in rows if not o.tracking_no),
+        "tracking": sum(1 for o in rows if not o.tracking_no and o.status != NO_TRACKING),
         "missing": sum(1 for o in rows if fill.needs_fields(o)),
-        "unbundled": sum(1 for o in rows if o.bundle_id is None),
+        "unbundled": sum(1 for o in rows if o.bundle_id is None and o.status != NO_TRACKING),
     }
 
 

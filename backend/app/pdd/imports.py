@@ -124,6 +124,49 @@ def is_delivered(order: models.Order) -> bool:
     return bool(order.tracking_no and DELIVERED_RE.search(order.delivery_status or "")) or common.is_applied(order)
 
 
+# 결제했고 핀둬둬 배송은 끝났는데(已签收 등) 트래킹 넘버를 끝내 못 읽은 주문(2026-11-29 실제: 9월 주문 1건).
+# 에이셉에서 찾을 수 없어 '아직 안 보낸 것'에 계속 남으므로, 다시 읽어도 없고 결제 30일이 넘었으면 이 상태로 둔다.
+# status가 paid가 아니라서 아직 안 보낸 것·홈 할 일·상자 넣기(asap BUNDLEABLE_ORDER_STATUSES=paid)에서 빠지고,
+# 구매 목록에는 관리자에게만 '트래킹 없음, 확인 필요'로 보인다. 30일 전이면 다음 가져오기가 Track order를 다시 읽는다.
+NO_TRACKING_STATUS = "no_tracking"
+NO_TRACKING_DAYS = 30
+
+
+def _paid_day(order: models.Order):
+    day = fill.order_date(order.pdd_order_no)
+    if day is None:
+        when = order.approved_at or order.created_at
+        day = when.date() if when else None
+    return day
+
+
+def mark_no_tracking(session: Session, job: models.Job) -> int:
+    """이번 가져오기 작업에서 다시 읽었는데도(synced_at이 작업 시작 뒤) 트래킹이 빈 배송 완료 주문 중
+    결제 30일이 넘은 것을 no_tracking으로 바꾼다. 바꾼 수."""
+    started = job.claimed_at or job.created_at
+    if started is None:
+        return 0
+    limit = jobs.now().date() - timedelta(days=NO_TRACKING_DAYS)
+    rows = session.scalars(
+        select(models.Order).where(
+            models.Order.owner_id == job.owner_id,
+            models.Order.status == "paid",
+            models.Order.tracking_no == "",
+            models.Order.bundle_id.is_(None),
+            models.Order.synced_at >= started,
+        )
+    ).all()
+    changed = 0
+    for order in rows:
+        day = _paid_day(order)
+        if DELIVERED_RE.search(order.delivery_status or "") and day is not None and day < limit:
+            order.status = NO_TRACKING_STATUS
+            _add_note(order, "트래킹 없음, 확인 필요(배송 완료인데 핀둬둬에서 트래킹 넘버를 읽지 못함)")
+            changed += 1
+    session.flush()
+    return changed
+
+
 def _open_orders(session: Session, owner_id: int | None = None) -> list[models.Order]:
     """결제했고 핀둬둬 배송이 아직 안 끝난 주문(운송장 없음 포함)."""
     query = select(models.Order).where(models.Order.status == "paid").options(selectinload(models.Order.bundle))
@@ -229,7 +272,10 @@ def known_orders(session: Session, user: models.User) -> list[dict]:
         .order_by(models.Order.pdd_order_no.desc())
         .limit(MAX_KNOWN)
     ).all()
-    return [{"order_no": o.pdd_order_no, "track": not is_delivered(o)} for o in rows]
+    # 배송 완료인데 트래킹이 빈 주문은 track=true(다시 읽음). 끝내 못 읽어 no_tracking이 된 주문은 더 읽지 않는다.
+    return [
+        {"order_no": o.pdd_order_no, "track": o.status != NO_TRACKING_STATUS and not is_delivered(o)} for o in rows
+    ]
 
 
 @router.get("/pdd/import")
@@ -532,6 +578,7 @@ def handle_import_result(session: Session, job: models.Job, status: str, result:
     if status != "done":
         stopped(session, job, status, result, "가져오기", "/orders")
         return
+    mark_no_tracking(session, job)
     payload = jobs.loads(job.payload)
     before = payload.get("totals") if isinstance(payload.get("totals"), dict) else {}
     totals = {k: _count(before.get(k)) + _count(result.get(k)) for k in ("created", "filled", "tracking_new")}

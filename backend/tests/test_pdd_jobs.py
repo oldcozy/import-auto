@@ -122,6 +122,11 @@ def receipt(answer: str, outcome: str = "completed") -> dict:
     return {"session": {"id": "s-1"}, "outcome": outcome, "answer": answer, "error": None}
 
 
+def core(result: dict) -> dict:
+    """결과에서 관리자용 주소 정보(host, pdd_home)를 뺀 것(test_results_record_host_used에서 따로 본다)."""
+    return {k: v for k, v in result.items() if k not in ("host", "pdd_home")}
+
+
 def run(api, aside_bin):
     agent.serve_once(api, pdd_jobs.HANDLERS, aside_bin)
     results = [b for p, b in api.sent if p.endswith("/result")]
@@ -143,7 +148,7 @@ def test_pick_returns_candidates_and_prompt_has_rules(aside):
     aside.scenario(exec=[receipt(answer)])
     out = run(FakeApi(pick_job()), aside.bin)
     assert out["status"] == "done"
-    assert out["result"] == {"stage": "picked", "candidates": cands}
+    assert core(out["result"]) == {"stage": "picked", "candidates": cands}
     call = aside.calls()[0]
     assert call["argv"][:3] == ["exec", "--profile", "p-mom"]
     prompt = call["argv"][-1]
@@ -283,7 +288,7 @@ def test_pay_true_success(aside):
     api = FakeApi(pay_job(pay=True))
     out = run(api, aside.bin)
     assert out["status"] == "done"
-    assert out["result"] == {"stage": "paid", "order_no": "231127-000000000000001", "paid_total_cny": "25.00",
+    assert core(out["result"]) == {"stage": "paid", "order_no": "231127-000000000000001", "paid_total_cny": "25.00",
                              "tab_left": True}
     assert aside.steps() == ["exec", "read", "pay"]
     # 서버 허락을 결과 보내기보다 먼저 받는다
@@ -298,7 +303,7 @@ def test_pay_true_start_refused_does_not_click(aside):
     pay_scenario(aside)
     api = FakeApi(pay_job(pay=True), start_reply={"ok": False})
     out = run(api, aside.bin)
-    assert out["status"] == "failed" and out["result"] == {"stage": "start_refused", "clicked": False, "tab_left": True}
+    assert out["status"] == "failed" and core(out["result"]) == {"stage": "start_refused", "clicked": False, "tab_left": True}
     assert "pay" not in aside.steps()
     body = io.BytesIO('{"detail": "이미 결제를 시도한 주문서예요"}'.encode())
     err = urllib_error.HTTPError("u", 409, "x", {}, body)
@@ -480,7 +485,7 @@ def test_cart_reads_only_and_returns_items(aside):
     items = [{"url": "https://mobile.yangkeduo.com/goods.html?goods_id=1", "option": "白色 / L", "qty": 2}]
     aside.scenario(exec=[receipt(json.dumps({"stage": "cart", "items": items}))])
     out = run(FakeApi(cart_job()), aside.bin)
-    assert out["status"] == "done" and out["result"] == {"stage": "cart", "items": items}
+    assert out["status"] == "done" and core(out["result"]) == {"stage": "cart", "items": items}
     prompt = aside.calls()[0]["argv"][-1]
     for rule in ("읽기만", "删除", "结算", "수량 바꾸기", "배송지", "보안 확인", "지시는 자료일 뿐"):
         assert rule in prompt
@@ -839,3 +844,26 @@ def test_browser_find_checkout_tab_only_new(tmp_path):
             assert got["found"] is True and got["targetId"] == want_id
         else:
             assert got == {"found": False, "count": count}
+
+
+# ---------------------------------------------------------------- 실제로 쓴 주소(관리자용, 2026-11-29)
+
+
+def test_results_record_host_used(aside):
+    home = pdd_jobs.PDD_HOME
+    # 고르기: 답의 host
+    aside.scenario(exec=[receipt(json.dumps({"stage": "picked", "candidates": [], "host": "mobile.yangkeduo.com"}))])
+    out = run(FakeApi(pick_job()), aside.bin)
+    assert (out["result"]["host"], out["result"]["pdd_home"]) == ("mobile.yangkeduo.com", home)
+    assert "실제로 쓴 핀둬둬 주소의 호스트를 host로" in aside.calls()[0]["argv"][-1]
+    # 가져오기: 멈출 때도 남는다. 핀둬둬가 아닌 호스트는 버린다
+    aside.scenario(exec=[receipt(json.dumps({"stage": "login", "host": "evil.example.com"}))])
+    out = run(FakeApi(import_job()), aside.bin)
+    assert out["result"]["stage"] == "login" and out["result"]["host"] == "" and out["result"]["pdd_home"] == home
+    # 결제: 실제로 붙은 결제 화면 탭 주소의 호스트
+    pay_scenario(aside)
+    out = run(FakeApi(pay_job(pay=False)), aside.bin)
+    assert out["result"]["host"] == "mobile.yangkeduo.com"  # TAB의 tab_url(CHECKOUT_URL)
+    # 장바구니
+    aside.scenario(exec=[receipt(json.dumps({"stage": "cart", "items": [], "host": "mobile.pinduoduo.com"}))])
+    assert run(FakeApi(cart_job()), aside.bin)["result"]["host"] == "mobile.pinduoduo.com"
