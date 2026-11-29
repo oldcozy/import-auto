@@ -10,6 +10,7 @@
 import importlib.util
 import io
 import json
+import re
 import sys
 import urllib.error as urllib_error
 from pathlib import Path
@@ -618,3 +619,98 @@ def test_bad_checkout_url_falls_back_to_pattern(aside):
     run(FakeApi(pay_job(pay=False)), aside.bin)
     code = aside.calls()[1]["code"]
     assert "evil.example.com" not in code and '"checkoutUrl": ""' in code and "checkoutPattern" in code
+
+
+# ---------------------------------------------------------------- 두 도메인(pinduoduo.com, yangkeduo.com)
+
+
+def test_home_default_and_env():
+    assert pdd_jobs.DEFAULT_HOME == "https://mobile.pinduoduo.com"
+    assert pdd_jobs._home(None) == "https://mobile.pinduoduo.com"
+    assert pdd_jobs._home("https://mobile.yangkeduo.com/") == "https://mobile.yangkeduo.com"
+    for bad in ("http://mobile.yangkeduo.com", "https://mobile.pinduoduo.com.evil.com", "https://evil.example.com",
+                "https://mobile.yangkeduo.com/goods.html", "https://mobile.yangkeduo.com:444", ""):
+        assert pdd_jobs._home(bad) == "https://mobile.pinduoduo.com"
+    assert pdd_jobs._other_home("https://mobile.pinduoduo.com") == "https://mobile.yangkeduo.com"
+    assert pdd_jobs._other_home("https://mobile.yangkeduo.com") == "https://mobile.pinduoduo.com"
+
+
+def test_pdd_home_env_is_read_on_load(monkeypatch):
+    monkeypatch.setenv("PDD_HOME", "https://mobile.yangkeduo.com")
+    module = _load("pdd_jobs")
+    assert module.PDD_HOME == "https://mobile.yangkeduo.com" and module.PDD_OTHER_HOME == "https://mobile.pinduoduo.com"
+    assert "https://mobile.yangkeduo.com 의 장바구니" in module.cart_prompt()
+
+
+def test_url_check_takes_both_domains_only():
+    for ok in ("https://mobile.pinduoduo.com/goods.html?goods_id=1", "https://pinduoduo.com/x",
+               "https://mobile.yangkeduo.com/goods.html?goods_id=1", "https://yangkeduo.com/x"):
+        assert pdd_jobs.pdd_url_ok(ok) and pdd_jobs.checkout_url_ok(ok)
+    for bad in ("http://mobile.pinduoduo.com/x", "https://mobile.pinduoduo.com.evil.com/x", "https://evil.com/?pinduoduo.com",
+                "https://u@mobile.pinduoduo.com/x", "https://mobile.pinduoduo.com:8443/x", "https://m.pinduoduo.com/x", None):
+        assert not pdd_jobs.pdd_url_ok(bad)
+
+
+def test_checkout_pattern_widens_domain_only():
+    pattern = re.compile(pdd_jobs.CHECKOUT_PATTERN, re.I)
+    for ok in ("https://mobile.pinduoduo.com/order_checkout.html?goods_id=1",
+               "https://mobile.yangkeduo.com/order_checkout.html?goods_id=1", "https://pinduoduo.com/a/confirm"):
+        assert pattern.search(ok)
+    for bad in ("https://mobile.pinduoduo.com.evil.com/order_checkout.html", "http://mobile.pinduoduo.com/order_checkout.html",
+                "https://mobile.pinduoduo.com/goods.html?x=order_checkout", "https://evil.com/mobile.pinduoduo.com/checkout"):
+        assert not pattern.search(bad)
+
+
+@pytest.mark.parametrize("make_prompt", [
+    lambda: pdd_jobs.pick_prompt("흰 티셔츠", 5),
+    lambda: pdd_jobs.cart_prompt(),
+    lambda: pdd_jobs.import_prompt(30, []),
+    lambda: pdd_jobs.OPEN_PROMPT.format(url="u", option="o", qty=1, login_rule=pdd_jobs.login_rule()),
+])
+def test_every_prompt_has_two_domain_login_rule(make_prompt):
+    prompt = make_prompt()
+    assert "https://mobile.pinduoduo.com" in prompt and "https://mobile.yangkeduo.com" in prompt
+    assert "로그인된 쪽을 계속 쓰세요" in prompt and "두 도메인 모두 로그인 화면일 때만" in prompt
+    assert '{"stage": "login"}' in prompt and "직접 로그인하거나" in prompt
+
+
+def test_pay_opens_goods_on_home_domain_and_finds_pinduoduo_checkout(aside):
+    checkout = "https://mobile.pinduoduo.com/order_checkout.html?goods_id=1001&sku_id=1"
+    aside.scenario(exec=[receipt(json.dumps({"stage": "checkout_open", "url": checkout}))],
+                   read=[{"target_id": "T-1", "tab_url": checkout, "stage": "read", "readings": readings()}], pay=[PAID])
+    # 서버가 준 상품 주소가 yangkeduo여도 로그인해 둔 PDD_HOME(pinduoduo) 쪽으로 연다
+    out = run(FakeApi(pay_job(pay=False)), aside.bin)
+    assert out["status"] == "done" and out["result"]["stage"] == "ready"
+    prompt = aside.calls()[0]["argv"][-1]
+    assert "https://mobile.pinduoduo.com/goods.html?goods_id=1001" in prompt
+    assert json.dumps(checkout) in aside.calls()[1]["code"]  # exec가 적은 pinduoduo 결제 화면 주소를 그대로 쓴다
+
+
+def test_pay_payload_on_pinduoduo_is_accepted(aside):
+    pay_scenario(aside)
+    out = run(FakeApi(pay_job(pay=False, url="https://mobile.pinduoduo.com/goods.html?goods_id=1001")), aside.bin)
+    assert out["status"] == "done"
+    bad = run(FakeApi(pay_job(url="https://mobile.pinduoduo.com.evil.com/goods.html?goods_id=1001")), aside.bin)
+    assert bad["result"]["stage"] == "bad_payload"
+
+
+def test_pay_mismatch_still_blocks_on_pinduoduo(aside):
+    checkout = "https://mobile.pinduoduo.com/order_checkout.html?goods_id=1001"
+    aside.scenario(exec=[receipt(json.dumps({"stage": "checkout_open", "url": checkout}))],
+                   read=[{"target_id": "T-1", "tab_url": checkout, "stage": "read",
+                          "readings": readings(total=25.01)}], pay=[PAID])
+    api = FakeApi(pay_job(pay=True))
+    out = run(api, aside.bin)
+    assert out["status"] == "failed" and "pay" not in aside.steps() and starts(api) == []
+
+
+def test_images_open_on_home_domain_and_try_other_on_login(aside):
+    aside.scenario(images=[{"stage": "images", "results": {}, "failed": []}])
+    run(FakeApi(images_job()), aside.bin)
+    code = aside.calls()[0]["code"]
+    assert "https://mobile.pinduoduo.com/goods.html?goods_id=1" in code
+    assert "mobile.yangkeduo.com/goods.html" not in code  # 서버 주소(yangkeduo)를 PDD_HOME 쪽으로 바꿔 연다
+    assert '"otherHome": "https://mobile.yangkeduo.com"' in code
+    # 로그인 화면이면 다른 도메인으로 한 번 더 열어 본 뒤에만 멈춘다
+    assert code.index('if (g === "login")') < code.index("P.otherHome") < code.index("if (g) return { stage: g")
+    assert ".click(" not in code

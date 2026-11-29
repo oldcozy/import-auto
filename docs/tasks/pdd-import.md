@@ -30,7 +30,7 @@
   - payload에 넣는 것
     - 가져올 범위(기본 최근 30일)
     - 이미 있는 주문번호 목록: 트래킹이 비었거나 배송 중인 것만 Track order를 다시 읽게
-- Aside는 작업 주인 프로필로 `mobile.yangkeduo.com`을 **읽기만** 한다. `aside exec` 또는 `aside repl`을 쓴다. 정해진 화면만 읽으면 되는 곳은 repl이 낫다.
+- Aside는 작업 주인 프로필로 `PDD_HOME`(기본 `mobile.pinduoduo.com`, `mobile.yangkeduo.com`도 같은 곳)을 **읽기만** 한다. `aside exec` 또는 `aside repl`을 쓴다. 정해진 화면만 읽으면 되는 곳은 repl이 낫다.
   1. 주문 목록('내 주문')에서 결제한 주문을 읽는다. '결제 대기'와 취소된 주문은 뺀다.
      - 읽을 것: 주문번호, 상품명(원문), 옵션 글, 수량, 실제 결제 단가, 결제 총액, 服务费, 상품 링크·goods_id, 사진
   2. 주문마다 Track order(`goods_express.html`)를 읽는다: 택배사, 운송장 번호, 배송 상태 글.
