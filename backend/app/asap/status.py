@@ -290,13 +290,42 @@ def kr_tracking_url(carrier: str, number: str) -> str:
     return ""
 
 
+NAME_LIMIT = 24  # 카드 제목의 물건 이름 길이(넘치면 …)
+SHIPMENT_IMAGES = 12  # 카드에 넘기는 물건 사진 주소 수
+
+
+def item_name(item: models.OrderItem) -> str:
+    """물건 이름: 영문 이름(짧고 읽기 쉬움)이 있으면 그것, 없으면 핀둬둬 상품명(원문)."""
+    name = re.sub(r"\s+", " ", (item.name_en or item.title or "").strip())
+    return name if len(name) <= NAME_LIMIT else name[: NAME_LIMIT - 1].rstrip() + "…"
+
+
+def shipment_title(bundle: models.Bundle) -> str:
+    """카드 제목: '골프 핸드백 외 6개'처럼 첫 물건 이름 + 나머지 개수. 물건이 없으면 묶음번호."""
+    items = [i for o in sorted(bundle.orders, key=lambda o: o.id) for i in o.items]
+    names = [n for n in (item_name(i) for i in items) if n]
+    if not names:
+        return f"묶음 {bundle.bundle_no}"
+    return names[0] if len(items) == 1 else f"{names[0]} 외 {len(items) - 1}개"
+
+
+def shipment_images(bundle: models.Bundle) -> list[str]:
+    """물건 사진 주소(order_items.image_url, 같은 사진은 한 번)."""
+    urls = [i.image_url for o in sorted(bundle.orders, key=lambda o: o.id) for i in o.items]
+    return list(dict.fromkeys(u for u in urls if u and _URL.match(u)))
+
+
 def shipment_out(bundle: models.Bundle, now: datetime | None = None) -> dict:
     now = now or datetime.now()
     numbers = [n for n in (bundle.kr_tracking_no or "").split(",") if n]
     deadline = storage_deadline(bundle, now) if bundle.status == "payment_wait" else None
+    images = shipment_images(bundle)
     return {
         "id": bundle.id,
         "bundle_no": bundle.bundle_no,
+        "title": shipment_title(bundle),
+        "item_images": images[:SHIPMENT_IMAGES],
+        "item_image_count": len(images),
         "purpose": bundle.purpose,
         "status": bundle.status,
         "asap_state": bundle.asap_state,

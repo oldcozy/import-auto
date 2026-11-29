@@ -6,11 +6,13 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import ImageViewer from "../../../components/ImageViewer";
 import {
   asapApi,
   PURPOSE_LABEL,
   SHIP_PORTS,
   type BundleDetail,
+  type BundleItem,
   type BundleOrder,
   type BundleStatus,
   type UploadJob,
@@ -20,7 +22,7 @@ const STEPS: { status: BundleStatus; label: string }[] = [
   { status: "draft", label: "모으는 중" },
   { status: "excel_made", label: "올릴 준비" },
   { status: "applied", label: "에이셉 신청" },
-  { status: "arrived", label: "입고" },
+  { status: "arrived", label: "중국 창고 도착" },
   { status: "shipping_paid", label: "배송비" },
 ];
 
@@ -92,8 +94,31 @@ function TrackingLine({ order }: { order: BundleOrder }) {
   );
 }
 
+// 물건 한 줄: 사진 + 이름 + 영문 이름 + 품목(번호와 이름) + 단가·수량. 신청 전에 훑어보고 이상한 것만 고친다.
+function ItemLine({ item }: { item: BundleItem }) {
+  const empty = !item.name_en.trim() || item.hs_no === null;
+  return (
+    <div className="media">
+      {item.image_url && <ImageViewer images={[item.image_url]} alt={item.name_en || item.title || "물건 사진"} max={1} />}
+      <div className="body">
+        <span className="row">
+          <span className="title-line">{item.title || item.name_en || "이름 없음"}</span>
+          {empty && <span className="badge error">비었어요</span>}
+        </span>
+        <span className="muted">영문 이름: {item.name_en || "비었어요"}</span>
+        <span className="muted">
+          품목: {item.hs_no !== null ? `${item.hs_no}${item.hs_name ? ` ${item.hs_name}` : ""}` : "비었어요"}
+        </span>
+        <span className="muted">
+          ¥{item.unit_price_cny} × {item.qty}
+          {[item.color, item.size].filter(Boolean).length > 0 && ` · ${[item.color, item.size].filter(Boolean).join(" / ")}`}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 function OrderBody({ order }: { order: BundleOrder }) {
-  const unreviewed = order.items.filter((i) => i.ai_unreviewed).length;
   return (
     <>
       <div className="row">
@@ -103,15 +128,8 @@ function OrderBody({ order }: { order: BundleOrder }) {
         <span className="muted">¥{order.total_cny}</span>
       </div>
       <TrackingLine order={order} />
-      {unreviewed > 0 && (
-        <span className="row">
-          <span className="badge warn">세관용 정보 확인 {unreviewed}개</span>
-        </span>
-      )}
       {order.items.map((item) => (
-        <span key={item.id} className="card-sub title-line">
-          {item.name_en || item.title || "이름 없음"} · ¥{item.unit_price_cny} × {item.qty}
-        </span>
+        <ItemLine key={item.id} item={item} />
       ))}
     </>
   );
@@ -310,14 +328,6 @@ export default function BundleDetailPage() {
           ))}
         </div>
       )}
-      {bundle.unreviewed_item_count > 0 && (
-        <div className="notice warn" role="note">
-          <p>
-            <strong>세관용 정보를 아직 확인하지 않은 물건 {bundle.unreviewed_item_count}개</strong>
-          </p>
-          <p>자동으로 채운 영문 이름·품목이에요. 주문을 눌러 맞는지 확인해 주세요.</p>
-        </div>
-      )}
       {check.warnings.length > 0 && (
         <div className="notice warn" role="note">
           <p>
@@ -356,6 +366,7 @@ export default function BundleDetailPage() {
             ) : (
               <p>아래 [에이셉에 신청하기]를 누르면 자동 도우미가 모든 확인을 다시 하고 신청해요.</p>
             )}
+            <p>신청 전에 아래 &apos;들어간 주문&apos;에서 물건 이름과 품목을 한 번 훑어봐 주세요.</p>
           </div>
         )}
         {editable && !working && (
@@ -383,6 +394,11 @@ export default function BundleDetailPage() {
 
       <section className="section">
         <h2>들어간 주문</h2>
+        {bundle.orders.length > 0 && (
+          <p className="muted">
+            신청 전에 물건 이름과 품목을 한 번 훑어봐 주세요. 이상한 것만 [주문 고치기]에서 고치면 돼요.
+          </p>
+        )}
         {bundle.orders.length === 0 && <p className="muted">아직 없어요. 아래에서 골라 넣어 주세요.</p>}
         <div className="stack">
           {bundle.orders.map((order) => (

@@ -202,17 +202,17 @@ def test_missing_profile_tells_admin_once(client, user):
     no_personal_info(notes)
 
 
-# ---------------------------------------------------------------- 세관용 정보 미확인
+# ---------------------------------------------------------------- 자동으로 채운 영문 이름·품목(2026-11-29 사용자: 따로 확인하지 않음)
 
 
-def test_unreviewed_customs_info_warns_but_does_not_block(ready):
+def test_ai_filled_items_do_not_need_review(ready):
     client, b = ready
     with SessionLocal() as s:
         order = s.query(models.Order).filter_by(pdd_order_no="SAMPLE-0001").one()
         order.items[0].ai_filled = json.dumps(["name_en", "hs_no"])
         s.commit()
     detail = client.get(f"/api/bundles/{b['id']}").json()
-    assert detail["unreviewed_item_count"] == 1
-    assert detail["orders"][0]["items"][0]["ai_unreviewed"] is True
+    assert "unreviewed_item_count" not in detail
+    assert "ai_unreviewed" not in detail["orders"][0]["items"][0]
     assert detail["check"]["errors"] == [] and detail["check"]["can_download"] is True
     assert client.post(f"/api/bundles/{b['id']}/excel").status_code == 200

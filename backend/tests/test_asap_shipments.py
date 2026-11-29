@@ -304,3 +304,30 @@ def test_status_rules():
     assert status.status_for("출고준비") == "shipping_paid"
     assert status.status_for("출고완료") == "shipped"
     assert status.status_for("모르는 글") is None
+
+
+def test_shipment_card_title_and_item_images(shipping):
+    client, b = shipping
+    with SessionLocal() as s:
+        bundle = s.get(models.Bundle, b["id"])
+        order = bundle.orders[0]
+        order.items[0].name_en = "Golf handbag"
+        order.items[0].image_url = "https://img.example.com/a.jpg"
+        order.items.append(models.OrderItem(title="棉T恤 很长的名字" * 5, unit_price_cny=1, qty=1,
+                                            image_url="https://img.example.com/b.jpg"))
+        order.items.append(models.OrderItem(title="帽子", unit_price_cny=1, qty=1, image_url="https://img.example.com/a.jpg"))
+        order.items.append(models.OrderItem(title="袜子", unit_price_cny=1, qty=1, image_url="javascript:alert(1)"))
+        s.commit()
+    card = client.get("/api/shipments").json()["active"][0]
+    assert card["title"] == "Golf handbag 외 3개"
+    assert card["item_images"] == ["https://img.example.com/a.jpg", "https://img.example.com/b.jpg"]
+    assert card["item_image_count"] == 2
+    with SessionLocal() as s:
+        items = s.get(models.Bundle, b["id"]).orders[0].items
+        assert status.item_name(items[1]).endswith("…") and len(status.item_name(items[1])) == status.NAME_LIMIT
+
+
+def test_shipment_title_without_items():
+    bundle = models.Bundle(bundle_no="GR0000000009", orders=[])
+    assert status.shipment_title(bundle) == "묶음 GR0000000009"
+    assert status.shipment_images(bundle) == []
