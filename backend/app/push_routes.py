@@ -11,7 +11,7 @@ from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import models, notify
@@ -24,6 +24,7 @@ router = APIRouter(prefix="/api")
 
 # 처음 화면 할 일: 기능이 todo 함수를 등록한다. 함수(session, user) -> list[dict]
 #   dict: {"title": 한 줄, "detail": 작은 글(선택), "url": 누르면 갈 곳, "level": "action"|"wait"|"warn"}
+#   "priority": 같은 level 안 순서(작을수록 먼저, 없으면 100), "button": 카드 단추 글(선택, 예: "사진 보기")
 TodoFn = Callable[[Session, models.User], list[dict]]
 _todo_sources: dict[str, TodoFn] = {}
 
@@ -92,6 +93,20 @@ def push_test(user: models.User = Depends(current_user), session: Session = Depe
     return {"sent": sent}
 
 
+def shipping_summary(session: Session, user: models.User) -> dict:
+    """홈 '오는 중' 한 줄: 에이셉에 신청한 뒤 아직 받지 않은 상자 수."""
+    rows = session.execute(
+        select(models.Bundle.status, func.count())
+        .where(models.Bundle.owner_id == user.id)
+        .group_by(models.Bundle.status)
+    ).all()
+    counts = {status: n for status, n in rows}
+    return {
+        "in_china": sum(counts.get(s, 0) for s in ("applied", "arrived", "payment_wait", "shipping_paid")),
+        "to_korea": counts.get("shipped", 0),
+    }
+
+
 @router.get("/home")
 def home(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
     items: list[dict] = []
@@ -101,11 +116,14 @@ def home(user: models.User = Depends(current_user), session: Session = Depends(g
                 items.append({"source": name, **item})
         except Exception:  # 한 기능이 실패해도 처음 화면은 열린다
             items.append({"source": name, "title": "일부 정보를 불러오지 못했어요", "level": "warn", "url": "/"})
+    # 같은 level 안에서는 priority(작을수록 먼저)로 줄 세운다. 홈 순서(2026-11-29 사용자):
+    # 배송비 결제(10) → 창고 사진 확인(20) → 결제 기다리는 물건(30) → 아직 안 보낸 물건(40) → 받았나요?(50)
     order = {"action": 0, "warn": 1, "wait": 2}
-    items.sort(key=lambda i: order.get(i.get("level", "wait"), 3))
+    items.sort(key=lambda i: (order.get(i.get("level", "wait"), 3), i.get("priority", 100)))
     return {
         "user": {"display_name": user.display_name, "is_admin": user.is_admin},
         "items": items,
+        "shipping": shipping_summary(session, user),
         "agent": agent_state(),
         "has_profile": bool(user.aside_profile),
         "push_enabled": notify.enabled(),

@@ -87,6 +87,29 @@ def test_home_collects_todos(client, db):
             push_routes._todo_sources.pop(k, None)
 
 
+def test_home_orders_by_priority_and_counts_shipping(client, db):
+    mom = make_user("mom")
+    push_routes.register_todo(
+        "test_p",
+        lambda s, u: [
+            {"title": "받았나요", "level": "action", "priority": 50},
+            {"title": "배송비", "level": "action", "priority": 10},
+            {"title": "번호 없음", "level": "action"},
+        ],
+    )
+    for i, status in enumerate(["applied", "payment_wait", "shipped", "received", "draft"]):
+        db.add(models.Bundle(owner_id=mom.id, bundle_no=f"B{i}", status=status))
+    db.commit()
+    try:
+        login(client, "mom")
+        body = client.get("/api/home").json()
+        titles = [i["title"] for i in body["items"] if i["source"] == "test_p"]
+        assert titles == ["배송비", "받았나요", "번호 없음"]
+        assert body["shipping"] == {"in_china": 2, "to_korea": 1}
+    finally:
+        push_routes._todo_sources.pop("test_p", None)
+
+
 def test_cf_ip_used_only_when_trusted(client, monkeypatch):
     from app import auth
     from app.config import get_settings

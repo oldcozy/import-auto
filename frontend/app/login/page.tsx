@@ -36,10 +36,13 @@ export default function LoginPage() {
         <h1>로그인</h1>
         {setupRequired && (
           <div className="notice warn" role="note">
-            <p>아직 계정이 없어요. 서버 PC에서 계정을 먼저 만들어 주세요.</p>
-            <p>
-              <code>python -m app.users create --username 아이디 --display-name 이름 --admin</code>
-            </p>
+            <p>아직 계정이 없어요. 아들에게 계정을 받아 주세요.</p>
+            <details className="more">
+              <summary>관리자용</summary>
+              <p>
+                <code>python -m app.users create --username 아이디 --display-name 이름 --admin</code>
+              </p>
+            </details>
           </div>
         )}
         <form onSubmit={submit} className="form">
