@@ -151,7 +151,7 @@ def test_arrival_then_payment_then_shipped(shipping):
         read(b["id"], state_text="출고완료", kr_carrier="CJ대한통운", kr_tracking_nos=["000000000001", "000000000002"]),
     )
     row = bundle_row(b["id"])
-    assert row.status == "shipped" and row.shipped_at is not None
+    assert row.status == "shipped" and row.shipped_at is None  # 출고일을 못 읽으면 비워 둔다
     assert row.kr_tracking_no == "000000000001,000000000002"
     assert notify._sent_for_tests[-1]["title"] == "한국으로 출발했어요"
     assert "CJ대한통운 000000000001" in notify._sent_for_tests[-1]["body"]

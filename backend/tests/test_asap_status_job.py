@@ -110,6 +110,14 @@ function screenFor(url) {
   return { find: u.searchParams.get("find"), value, rows: [], imgs: [], links: [], tbody: true, ...(SCENARIO[value] || {}) };
 }
 const list = (items, fn) => ({ count: async () => items.length, nth: (i) => fn(items[i]) });
+// 줄: 글자(td 하나) 또는 {cells: [td의 innerHTML…]}(실제 목록 모양)
+const strip = (html) => html.replace(/<!--[\s\S]*?-->/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+const cellsOf = (row) => (typeof row === "string" ? [row] : row.cells);
+const textOf = (row) => cellsOf(row).map(strip).join("\t");
+const rowOf = (row) => ({
+  innerText: async () => textOf(row),
+  locator: () => list(cellsOf(row), (html) => ({ innerHTML: async () => html, innerText: async () => strip(html) })),
+});
 function makePage(url) {
   let here = url;
   current = screenFor(url);
@@ -117,9 +125,10 @@ function makePage(url) {
     if (sel === P.listBodySelector) {
       return {
         count: async () => (current.tbody ? 1 : 0),
-        innerText: async () => current.rows.join("\n"),
+        innerText: async () => current.rows.map(textOf).join("\n"),
         locator: (child) => {
-          if (child === ":scope > tr") return list(current.rows, (t) => ({ innerText: async () => t }));
+          if (child === ":scope > tr") return list(current.rows, rowOf);
+          if (child === "img") return list(current.imgs, (src) => ({ getAttribute: async () => src }));
           if (child === "img") return list(current.imgs, (src) => ({ getAttribute: async () => src }));
           return list(current.links, (l) => ({ getAttribute: async (a) => l[a] || null }));
         },
@@ -200,3 +209,15 @@ def test_js_rows_of_other_application_are_not_mine(tmp_path):
 def test_js_form_changed_or_list_missing(tmp_path):
     assert run_status_js(tmp_path, {GR: {"find": "it_name"}})["stage"] == "search_form_mismatch"
     assert run_status_js(tmp_path, {GR: {"tbody": False}})["stage"] == "list_missing"
+
+
+@needs_node
+def test_js_status_reads_ship_date_from_real_shape(tmp_path):
+    from tests.test_asap_match_job import real_rows
+
+    scenario = {GR: {"rows": real_rows(GR, TRACKING, "2026-11-09")}, "YT0000000000003": {"rows": []}}
+    out = run_status_js(tmp_path, scenario)
+    first = out["bundles"][0]
+    assert first["found"] is True and first["ship_date"] == "2026-11-09"
+    assert first["kr_tracking_nos"] == ["000000000011", "000000000012"]
+    assert out["bundles"][1] == {"bundle_id": 4, "found": False}

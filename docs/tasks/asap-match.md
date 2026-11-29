@@ -47,10 +47,16 @@
 - 서버(`backend/app/asap/match.py`)
   - 대상: 운송장 있음, 묶음 없음, `asap_checked_at` 비어 있음(pdd `common.needs_asap_match`와 같은 기준). 한 작업에 30건, 남으면 끝난 뒤 다음 작업을 줄 세움. 고른 주문은 작업 payload `order_ids`에 적고 그것만 반영한다.
   - 찾음: 같은 GR끼리 묶음(이미 그 GR 묶음이 있으면 거기에). 판매용 주문은 묶지 않고 확인 표시만 남긴다(섞지 않음).
-  - 상태: 단계 글 → `status.status_for`, 글이 없고 한국 운송장이 있으면 shipped, 둘 다 없으면 applied. shipped이면서 배송완료이거나 출고일이 7일 넘게 지났으면 received. 출고일을 못 읽으면 shipped로 두고 7일 뒤 '받았나요?'.
+  - 상태: 단계 글 → `status.status_for`, 글이 없고 한국 운송장이 있으면 shipped, 둘 다 없으면 applied. shipped이면서 배송완료이거나 출고일이 7일 넘게 지났으면 received. 출고일을 못 읽으면 shipped로 두고 shipped_at은 비워 둔다. '받았나요?'는 `status.receive_check_since`(출고일 → 찾은 묶음은 찾은 시각 → 신청 시각)부터 7일 뒤.
   - 끝난 뒤 pdd `imports.ready_to_bundle`이 True면 '묶어서 보낼까요?' 알림.
 - API: `GET /api/asap/match`(아직 확인 안 한 주문 수, 마지막 작업), `POST /api/asap/match/retry` `{order_ids?}`([다시 찾기]).
 - 일정: `asap_status` 하루 3번 때 확인 안 한 주문이 있으면 `asap_match`도 줄 세움(중복 방지).
 - 홈 할 일 '묶음에 안 든 결제 주문 N건'에서 아직 찾아보지 않은 주문은 뺀다.
 - 배송내역: `found_in_asap` 묶음에 '에이셉에서 찾음' 배지, '받은 것'에 신청서 번호·출고일.
 - pdd용: `app.asap.status.APPLIED_OR_LATER`, `status.is_applied(bundle_status)`.
+
+## 실제 목록 모양 (2026-11-29 메인이 집 PC에서 읽기만 해서 확인)
+- th: 신청서 / 내용 / 신청일/출고일 / 수취인. `tbody#nt_order_list_member` 안에서 한 신청서가 tr 여러 개를 쓴다.
+- 첫 tr은 td 하나: `[배송대행 ] GR… 출고완료 신청서조회 CJ대한통운 <운송장> <운송장> 통관번호 …`. 한국 택배사·운송장은 여기서 읽는다(빈칸으로 이어진 번호 모두, 통관번호는 잡지 않음).
+- 다음 tr들은 td 4개. [2] 신청일/출고일 칸 innerHTML은 `<!-- 신청일 --> 2026-11-07 09:40:52 <div style="border-top:1px dotted …"></div> 2026-11-09`. 점선 div 뒤 날짜가 출고일(출고 전이면 비어 있음).
+- 연결기 공용 JS `readGroups`·`shipDateOf`·`krOf`(scripts/asap_jobs.py)로 asap_match와 asap_status 둘 다 이 모양을 읽는다. asap_status도 출고일을 읽어 `shipped_at`에 실제 날짜를 넣는다.

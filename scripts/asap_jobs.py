@@ -113,6 +113,58 @@ async function go(url) {
   if (!page) await openTab(url);
   else await page.goto(url, { waitUntil: "domcontentloaded" });
 }
+// 신청 내역 목록 모양(2026-11-29 메인이 읽기만 해서 확인). th: 신청서 / 내용 / 신청일/출고일 / 수취인.
+// 한 신청서가 tr 여러 개를 쓴다. 첫 tr은 td 하나: '[배송대행 ] GR… 출고완료 신청서조회 CJ대한통운 <운송장> <운송장> 통관번호 …'.
+// 다음 tr들은 td 4개: [0] 창고 코드, [1] 품목·트레킹번호, [2] 신청일/출고일, [3] 수취인·무게·배송비. 마지막에 빈 tr.
+// [2]의 innerHTML: '<!-- 신청일 --> 2026-11-07 09:40:52 <div style="border-top:1px dotted …"></div> 2026-11-09'.
+// 점선 div 뒤의 날짜가 출고일이다(출고 전이면 비어 있음).
+function shipDateOf(html) {
+  const parts = String(html || "").split(/<div[^>]*>\s*<\/div>/i);
+  if (parts.length < 2) return "";
+  const m = parts[parts.length - 1].replace(/<!--[\s\S]*?-->/g, "").match(/20\d\d-\d\d-\d\d/);
+  return m ? m[0] : "";
+}
+async function readGroups(body) {
+  const rows = body.locator(":scope > tr");
+  const n = await rows.count();
+  const groups = [];
+  let cur = null;
+  for (let i = 0; i < n; i++) {
+    const r = rows.nth(i);
+    const text = await r.innerText();
+    const tds = r.locator(":scope > td");
+    const tdn = await tds.count();
+    const gr = (text.match(/\bGR\d{6,}\b/) || [])[0];
+    if (gr && tdn <= 1) { cur = { gr, header: text, texts: [], dates: [] }; groups.push(cur); continue; }
+    if (!cur || !text.trim()) continue;
+    cur.texts.push(text);
+    if (tdn >= 3) { const d = shipDateOf(await tds.nth(2).innerHTML()); if (d) cur.dates.push(d); }
+  }
+  for (const g of groups) g.ship_date = g.dates.sort().slice(-1)[0] || "";
+  return groups;
+}
+// 한국 택배사와 운송장(택배사 이름 뒤에 빈칸으로 이어진 번호들). 통관번호 같은 다른 번호는 잡지 않는다.
+function krOf(text) {
+  let carrier = "";
+  const nos = [];
+  for (const c of P.carriers || []) {
+    const re = new RegExp(c + "[^\\d\\n]{0,20}?(\\d{10,14}(?:\\s+\\d{10,14})*)(?!\\d)", "g");
+    let m;
+    while ((m = re.exec(text))) {
+      carrier = c;
+      for (const no of m[1].split(/\s+/)) if (!nos.includes(no)) nos.push(no);
+    }
+  }
+  return { kr_carrier: carrier, kr_tracking_nos: nos };
+}
+function stageOf(text) {
+  let stateText = "";
+  for (const w of P.stageWords || []) {
+    const re = new RegExp(w.split("").join("\\s*"));
+    if (re.test(text)) stateText = w;  // 뒤(늦은 단계)에 있는 것이 이긴다
+  }
+  return stateText;
+}
 """
 
 _HISTORY_JS = r"""
@@ -553,13 +605,12 @@ const out = await (async () => {
     const feeNear = text.match(/배송비[^\d\n]{0,20}([\d,]{3,})\s*(KRW|원)?/);
     const feeAny = text.match(/([\d,]{3,})\s*KRW/);
     const fee = feeNear ? feeNear[1] + (feeNear[2] || "원") : feeAny ? feeAny[0] : "";
-    let carrier = "";
-    const krNos = [];
-    for (const c of P.carriers) {
-      const re = new RegExp(c + "[^\\d\\n]{0,20}(\\d{10,14})", "g");
-      let m;
-      while ((m = re.exec(text))) { carrier = c; if (!krNos.includes(m[1])) krNos.push(m[1]); }
-    }
+    const kr = krOf(text);
+    const carrier = kr.kr_carrier;
+    const krNos = kr.kr_tracking_nos;
+    // 출고일: 이 묶음의 신청서(첫 tr)에 딸린 줄의 신청일/출고일 칸에서 점선 뒤 날짜
+    const groups = (await readGroups(body)).filter((g) => q.keys.some((k) => k && (g.header.includes(k) || g.texts.some((t) => t.includes(k)))));
+    const shipDate = groups.map((g) => g.ship_date).filter(Boolean).sort().slice(-1)[0] || "";
     const requestNos = [...new Set(text.match(/\bGR\d{6,}\b/g) || [])];
     // 입고 사진: 줄 안의 사진과 '입고사진' 링크 주소만 모은다(누르지 않는다)
     const photos = [];
@@ -583,6 +634,7 @@ const out = await (async () => {
     results.push({
       bundle_id: q.bundle_id, found: true, state_text: stateText, arrived_count: arrived, photos: photos.slice(0, 30),
       weight_text: weight, fee_text: fee, kr_carrier: carrier, kr_tracking_nos: krNos, request_nos: requestNos,
+      ship_date: shipDate,
     });
   }
   return { stage: "read", bundles: results };
@@ -638,6 +690,7 @@ _READ_KEYS = (
     "kr_carrier",
     "kr_tracking_nos",
     "request_nos",
+    "ship_date",
 )
 
 
@@ -700,37 +753,24 @@ const out = await (async () => {
     // 2026-11-27 메인 실제 확인: 결과가 없으면 목록 tbody가 비어 있다
     if (n === 0) { results.push({ tracking: q.tracking, found: false }); continue; }
     const all = await body.innerText();
-    const mineTexts = [];
-    for (let i = 0; i < n; i++) {
-      const t = await rows.nth(i).innerText();
-      if (t.includes(q.tracking)) mineTexts.push(t);
+    // 신청서별로 나눠 읽는다(첫 tr: GR·단계·한국 운송장, 다음 tr들: 품목·트레킹번호·신청일/출고일)
+    const groups = await readGroups(body);
+    const mine = groups.filter((g) => g.header.includes(q.tracking) || g.texts.some((t) => t.includes(q.tracking)));
+    if (mine.length) {
+      const g = mine[0];
+      results.push({
+        tracking: q.tracking, found: true, request_nos: [...new Set(mine.map((x) => x.gr))],
+        state_text: stageOf(g.header), ship_date: g.ship_date, ...krOf(g.header),
+      });
+      continue;
     }
     // 줄은 있는데 그 번호가 안 보이면 판단하지 않는다(다음에 다시 찾는다)
-    if (!mineTexts.length && !all.includes(q.tracking)) { results.push({ tracking: q.tracking, found: null }); continue; }
-    const grsOf = (t) => [...new Set(t.match(/\bGR\d{6,}\b/g) || [])];
-    const allGrs = grsOf(all);
-    let grs = grsOf(mineTexts.join("\n"));
-    if (!grs.length) grs = allGrs;  // 신청서 번호가 다른 줄(묶음 첫 줄)에만 있을 때
-    // 목록에 신청서가 하나뿐이면 목록 전체를, 아니면 그 번호가 있는 줄만 읽는다
-    const scope = allGrs.length <= 1 ? all : mineTexts.join("\n") || all;
-
-    let stateText = "";
-    for (const w of P.stageWords) {
-      const re = new RegExp(w.split("").join("\\s*"));
-      if (re.test(scope)) stateText = w;  // 뒤(늦은 단계)에 있는 것이 이긴다
-    }
-    const d = scope.match(/출\s*고\s*(?:일자?|완료일?|날짜)?[^\d\n]{0,12}(20\d\d)[.\-\/년]\s*(\d{1,2})[.\-\/월]\s*(\d{1,2})/);
-    const shipDate = d ? `${d[1]}-${d[2].padStart(2, "0")}-${d[3].padStart(2, "0")}` : "";
-    let carrier = "";
-    const krNos = [];
-    for (const c of P.carriers) {
-      const re = new RegExp(c + "[^\\d\\n]{0,20}(\\d{10,14})", "g");
-      let m;
-      while ((m = re.exec(scope))) { carrier = c; if (!krNos.includes(m[1])) krNos.push(m[1]); }
-    }
+    if (!all.includes(q.tracking)) { results.push({ tracking: q.tracking, found: null }); continue; }
+    // 알던 모양(신청서 첫 tr)이 아니면: 신청서가 하나뿐일 때만 목록 전체에서 읽는다. 출고일은 짐작하지 않는다.
+    const grs = [...new Set(all.match(/\bGR\d{6,}\b/g) || [])];
     results.push({
-      tracking: q.tracking, found: true, request_nos: grs, state_text: stateText, ship_date: shipDate,
-      kr_carrier: carrier, kr_tracking_nos: krNos,
+      tracking: q.tracking, found: true, request_nos: grs, state_text: grs.length === 1 ? stageOf(all) : "",
+      ship_date: "", ...(grs.length === 1 ? krOf(all) : { kr_carrier: "", kr_tracking_nos: [] }),
     });
   }
   return { stage: "read", results };
