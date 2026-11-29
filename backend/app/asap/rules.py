@@ -183,7 +183,7 @@ def check_tracking(bundle: Bundle) -> list[str]:
     for item in bundle.items:
         problem = tracking_problem(item.tracking_no)
         if problem:
-            text = f"묶음 {bundle.bundle_no} 주문 {order_name(item)}: {problem}"
+            text = f"주문 {order_name(item)}: {problem}"
             if text not in problems:
                 problems.append(text)
     return problems
@@ -201,7 +201,7 @@ def check_bundles(bundles: list[Bundle], usd_per_cny: Decimal) -> Check:
 
     seen: set[str] = set()
     for bundle in bundles:
-        label = f"묶음 {bundle.bundle_no}"
+        label = "이 상자"  # 화면에 묶음번호를 보이지 않는다
         if not str(bundle.bundle_no).strip():
             result.errors.append("묶음번호가 비어 있어요.")
         elif bundle.bundle_no in seen:
@@ -217,7 +217,7 @@ def check_bundles(bundles: list[Bundle], usd_per_cny: Decimal) -> Check:
 
         purposes = {item.purpose for item in bundle.items}
         if len(purposes) > 1:
-            result.errors.append(f"{label}: 개인용과 판매용이 섞여 있어요. 용도마다 묶음을 나눠 주세요.")
+            result.errors.append(f"{label}: 개인용과 판매용이 섞여 있어요. 용도마다 상자를 나눠 주세요.")
             continue
         if Purpose.BUSINESS in purposes:
             result.errors.append(

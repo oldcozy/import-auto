@@ -1,6 +1,7 @@
 "use client";
 
-// 배송내역: 에이셉에 신청한 뒤 창고 도착 → 입고 사진 → 배송비 → 출고 → 한국 운송장 → 받음.
+// 배송내역: 에이셉에 신청한 뒤 창고 도착 → 창고 사진 → 배송비 → 출고 → 한국 트래킹 넘버 → 받음.
+// 화면 말은 docs/ui-guide.md '화면 말'. '에이셉에서 찾음', 에이셉 상태 원문, 신청서 번호는 관리자에게만 보인다.
 // 상태는 자동 도우미가 에이셉 신청 내역을 읽기만 해서 하루 3번 가져온다. 배송비 결제는 사람이 에이셉에서 한다.
 
 import Link from "next/link";
@@ -49,20 +50,42 @@ function Steps({ status }: { status: BundleStatus }) {
   );
 }
 
-// 앱에서 올리지 않고 에이셉 신청 내역에서 찾아 만든 묶음
-function FoundBadge({ s }: { s: Shipment }) {
-  return s.found_in_asap ? <span className="badge">에이셉에서 찾음</span> : null;
+const ASAP_LIST_URL = "https://asap-china.com/mypage/service_list.php"; // 에이셉 신청 내역(배송비 결제는 사람이 여기서)
+
+// 앱에서 올리지 않고 에이셉 신청 내역에서 찾아 만든 상자(관리자에게만)
+function FoundBadge({ s, isAdmin }: { s: Shipment; isAdmin: boolean }) {
+  return isAdmin && s.found_in_asap ? <span className="badge">에이셉에서 찾음</span> : null;
 }
 
-// 카드 머리: 물건 이름(제목), 물건 사진 몇 장, 신청서 번호는 작은 글씨로
-function ShipmentHead({ s, badge }: { s: Shipment; badge: ReactNode }) {
+// [물건 보기]: 물건 사진과 이름만
+function Items({ s }: { s: Shipment }) {
+  if (s.items.length === 0) return null;
+  return (
+    <details className="more">
+      <summary>물건 보기({s.items.length}개)</summary>
+      <div className="stack">
+        {s.items.map((item, i) => (
+          <div key={i} className="media">
+            {item.image_url && <ImageViewer images={[item.image_url]} alt={item.name || "물건 사진"} max={1} />}
+            <div className="body">
+              <span className="title-wrap">{item.name || "이름 없음"}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
+// 카드 머리: 물건 이름(제목), 물건 사진 몇 장. 신청서 번호는 관리자에게만 작은 글씨로
+function ShipmentHead({ s, badge, isAdmin }: { s: Shipment; badge: ReactNode; isAdmin: boolean }) {
   const more = s.item_image_count - Math.min(THUMBS, s.item_images.length);
   return (
     <>
       <div className="row">
         <strong className="title-wrap">{s.title}</strong>
         {badge}
-        <FoundBadge s={s} />
+        <FoundBadge s={s} isAdmin={isAdmin} />
       </div>
       {s.item_images.length > 0 && (
         <div className="row">
@@ -71,7 +94,13 @@ function ShipmentHead({ s, badge }: { s: Shipment; badge: ReactNode }) {
         </div>
       )}
       <span className="card-sub">
-        물건 {s.item_count}개 · 신청서 <span className="mono">{s.asap_request_no || s.bundle_no}</span>
+        {s.box_name}
+        {isAdmin && (
+          <>
+            {" · 신청서 "}
+            <span className="mono">{s.asap_request_no || s.bundle_no}</span>
+          </>
+        )}
       </span>
     </>
   );
@@ -80,10 +109,12 @@ function ShipmentHead({ s, badge }: { s: Shipment; badge: ReactNode }) {
 function ShipmentCard({
   s,
   busy,
+  isAdmin,
   onReceived,
 }: {
   s: Shipment;
   busy: boolean;
+  isAdmin: boolean;
   onReceived: (id: number) => void;
 }) {
   return (
@@ -95,14 +126,15 @@ function ShipmentCard({
             {BUNDLE_STATUS_LABEL[s.status] ?? s.status}
           </span>
         }
+        isAdmin={isAdmin}
       />
       <Steps status={s.status} />
-      {(s.arrived_count > 0 || s.weight_text || s.asap_state) && (
+      {(s.arrived_count > 0 || s.weight_text || (isAdmin && s.asap_state)) && (
         <span className="card-sub">
           {[
             s.arrived_count > 0 && `중국 창고에 ${s.arrived_count}개 도착`,
             s.weight_text,
-            s.asap_state && `에이셉: ${s.asap_state}`,
+            isAdmin && s.asap_state && `에이셉: ${s.asap_state}`,
           ]
             .filter(Boolean)
             .join(" · ")}
@@ -125,14 +157,19 @@ function ShipmentCard({
             <strong>배송비 {s.shipping_fee_text || ""}를 에이셉에서 결제해 주세요.</strong>
           </p>
           {s.storage_deadline && <p>{shortDate(s.storage_deadline)}쯤 지나면 보관료가 붙어요.</p>}
-          <p>결제는 앱이 하지 않아요. 에이셉 신청 내역에서 직접 해 주세요.</p>
+          <p>
+            결제는 앱이 하지 않아요.{" "}
+            <a href={ASAP_LIST_URL} target="_blank" rel="noreferrer">
+              에이셉 열기 ›
+            </a>
+          </p>
         </div>
       )}
       {s.status !== "payment_wait" && s.shipping_fee_text && <span className="card-sub">배송비 {s.shipping_fee_text}</span>}
 
       {s.kr_tracking.length > 0 && (
         <span className="card-sub">
-          {s.kr_carrier || "한국 택배"}{" "}
+          한국 트래킹 넘버{s.kr_carrier && `(${s.kr_carrier})`}{" "}
           {s.kr_tracking.map((t) =>
             t.url ? (
               <a key={t.number} className="mono" href={t.url} target="_blank" rel="noreferrer">
@@ -153,10 +190,13 @@ function ShipmentCard({
             받았어요
           </button>
         )}
-        <Link href={`/bundles/${s.id}`} className="btn ghost small">
-          묶음 보기
-        </Link>
+        {isAdmin && (
+          <Link href={`/bundles/${s.id}`} className="btn ghost small">
+            상자 보기(관리자)
+          </Link>
+        )}
       </div>
+      <Items s={s} />
     </div>
   );
 }
@@ -192,7 +232,7 @@ export default function ShipmentsPage() {
   }
 
   const received = (id: number) => {
-    if (!window.confirm("이 묶음을 받았나요? '받은 것'으로 옮겨요.")) return;
+    if (!window.confirm("이 상자를 받았나요? '받은 것'으로 옮겨요.")) return;
     run(() => shipmentApi.received(id), "바꾸지 못했어요.");
   };
 
@@ -209,11 +249,8 @@ export default function ShipmentsPage() {
           지금 확인하기
         </button>
       </div>
-      <p className="muted">
-        에이셉에 신청한 물건이 우리 집에 올 때까지 어디쯤 왔는지 보여 줘요. 하루 3번(
-        {data?.check_times.join("·") ?? "09:00·13:00·18:00"}) 에이셉에서 확인해요.
-        {data?.status_job?.finished_at && ` 마지막 확인 ${timeOf(data.status_job.finished_at)}.`}
-      </p>
+      <p className="muted">에이셉에 신청한 물건이 우리 집에 올 때까지 어디쯤 왔는지 보여 줘요.</p>
+      {data?.status_job?.finished_at && <p className="muted">마지막 확인 {timeOf(data.status_job.finished_at)}</p>}
 
       {checking && (
         <p className="notice">
@@ -230,12 +267,12 @@ export default function ShipmentsPage() {
       {!data && !error && <p className="muted">불러오는 중…</p>}
       {data && data.active.length === 0 && (
         <p className="muted">
-          오는 중인 물건이 없어요. <Link href="/bundles">배송신청</Link>에서 묶음을 신청해요.
+          오는 중인 물건이 없어요. <Link href="/bundles">배송신청</Link>에서 상자를 신청해요.
         </p>
       )}
 
       <div className="stack">
-        {data?.active.map((s) => <ShipmentCard key={s.id} s={s} busy={busy} onReceived={received} />)}
+        {data?.active.map((s) => <ShipmentCard key={s.id} s={s} busy={busy} isAdmin={data.is_admin} onReceived={received} />)}
       </div>
 
       {data && data.received.length > 0 && (
@@ -245,7 +282,7 @@ export default function ShipmentsPage() {
             <div className="stack">
               {data.received.map((s) => (
                 <div key={s.id} className="card">
-                  <ShipmentHead s={s} badge={<span className="badge ok">집에 받음</span>} />
+                  <ShipmentHead s={s} badge={<span className="badge ok">집에 받음</span>} isAdmin={data.is_admin} />
                   {(s.shipped_at || s.received_at || s.shipping_fee_text) && (
                     <span className="card-sub">
                       {[

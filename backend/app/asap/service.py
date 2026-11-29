@@ -1,5 +1,6 @@
 """묶음 API가 쓰는 변환과 계산. DB 표 → rules의 Bundle/Item/Recipient, 응답 모양 만들기."""
 
+from datetime import datetime
 from decimal import Decimal
 
 from app import models
@@ -169,7 +170,7 @@ def bundle_check(bundle: models.Bundle, settings: models.AsapSettings | None) ->
             errors.extend(check.errors)
             warnings.extend(check.warnings)
         elif not problems:
-            errors.append("묶음에 주문이 없어요. 아래에서 주문을 넣어 주세요.")
+            errors.append("상자에 주문이 없어요. 아래에서 주문을 넣어 주세요.")
 
     return {
         "errors": errors,
@@ -210,11 +211,19 @@ def order_out(order: models.Order) -> dict:
     }
 
 
+def box_name(bundle: models.Bundle) -> str:
+    """화면 이름: '11월 29일 상자 · 물건 5개'. 묶음번호(261129-1, GR…)는 어머니 화면에 보이지 않는다(ui-guide '화면 말')."""
+    day = bundle.created_at or datetime.now()
+    count = sum(len(o.items) for o in bundle.orders)
+    return f"{day.month}월 {day.day}일 상자 · 물건 {count}개"
+
+
 def bundle_summary(bundle: models.Bundle) -> dict:
     total = bundle_total_cny(bundle)
     return {
         "id": bundle.id,
         "bundle_no": bundle.bundle_no,
+        "box_name": box_name(bundle),
         "purpose": bundle.purpose,
         "status": bundle.status,
         "ship_method": bundle.ship_method,

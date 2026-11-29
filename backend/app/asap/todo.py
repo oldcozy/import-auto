@@ -1,6 +1,6 @@
 """처음 화면 할 일(에이셉 쪽). app/push_routes.py의 register_todo('asap', ...)로 등록한다.
 
-level: action(사람이 누를 것) / warn(확인할 것) / wait(기다리는 중). 글에는 묶음번호만 넣는다(개인정보 없음).
+level: action(사람이 누를 것) / warn(확인할 것) / wait(기다리는 중). 글에는 상자 이름('11월 29일 상자 · 물건 N개')만 넣는다(묶음번호·개인정보 없음).
 """
 
 from sqlalchemy import func, or_, select
@@ -25,18 +25,18 @@ def asap_todo(session: Session, user: models.User) -> list[dict]:
         if state is None or bundle.asap_request_no:
             continue
         url = f"/bundles/{bundle.id}"
-        name = f"묶음 {bundle.bundle_no}"
+        name = service.box_name(bundle)
         view = state["view"]
         if view == "ready":
-            items.append({"title": "시험 올리기가 잘 됐어요. 신청할까요?", "detail": name, "url": url, "level": "action"})
+            items.append({"title": "에이셉 신청 준비가 끝났어요. [신청하기]를 눌러요", "detail": name, "url": url, "level": "action"})
         elif view in ("waiting", "running"):
             items.append(
-                {"title": "에이셉에 올리는 중이에요", "detail": f"{name} · 끝나면 알림이 와요", "url": url, "level": "wait"}
+                {"title": "에이셉에 신청서를 채우는 중이에요", "detail": f"{name} · 끝나면 알림이 와요", "url": url, "level": "wait"}
             )
         elif view == "needs_check":
             items.append({"title": "에이셉에 신청됐는지 확인이 필요해요", "detail": name, "url": url, "level": "warn"})
         elif view in ("failed", "already_applied"):
-            items.append({"title": "에이셉 올리기가 멈췄어요", "detail": name, "url": url, "level": "warn"})
+            items.append({"title": "에이셉 신청서 채우기가 멈췄어요", "detail": name, "url": url, "level": "warn"})
 
     loose = session.scalar(
         select(func.count(models.Order.id)).where(
@@ -51,8 +51,8 @@ def asap_todo(session: Session, user: models.User) -> list[dict]:
     if loose:
         items.append(
             {
-                "title": f"묶음에 안 든 결제 주문 {loose}건",
-                "detail": "한 번에 보낼 묶음으로 묶어서 보낼까요?",
+                "title": f"아직 안 보낸 물건이 있는 주문 {loose}건",
+                "detail": "상자 하나로 모아 에이셉에 보낼까요?",
                 "url": "/bundles",
                 "level": "action",
             }

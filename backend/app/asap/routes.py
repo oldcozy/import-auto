@@ -49,7 +49,7 @@ class _QuietValidationRoute(APIRoute):
 router = APIRouter(prefix="/api", route_class=_QuietValidationRoute)
 
 EDITABLE_STATUSES = ("draft", "excel_made")  # 이 상태에서만 주문·항구를 바꾼다
-LOCKED_MESSAGE = "에이셉에 이미 올린 묶음이라 바꿀 수 없어요."
+LOCKED_MESSAGE = "에이셉에 이미 올린 상자라 바꿀 수 없어요."
 NO_PROFILE_MESSAGE = "자동 도우미가 아직 준비되지 않았어요. 관리자(아들)에게 알렸어요."
 UPLOADING_MESSAGE = "에이셉에 올리는 중이라 바꿀 수 없어요. 올리기를 멈추거나 끝난 뒤에 바꿔 주세요."
 
@@ -175,7 +175,7 @@ def _get_bundle(session: Session, user: models.User, bundle_id: int) -> models.B
         .options(selectinload(models.Bundle.orders).selectinload(models.Order.items))
     )
     if bundle is None:
-        raise HTTPException(404, "묶음을 찾을 수 없어요.")
+        raise HTTPException(404, "상자를 찾을 수 없어요.")
     return bundle
 
 
@@ -214,13 +214,34 @@ def list_bundles(user: models.User = Depends(current_user), session: Session = D
     return [service.bundle_summary(b) for b in bundles]
 
 
+@router.get("/asap/available")
+def available_count(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    """배송신청 목록 위: 상자에 넣을 수 있는(아직 안 보낸) 개인용 결제 주문과 물건 수."""
+    orders = session.scalars(
+        select(models.Order)
+        .where(
+            models.Order.owner_id == user.id,
+            models.Order.purpose == Purpose.PERSONAL,
+            models.Order.bundle_id.is_(None),
+            models.Order.status.in_(service.BUNDLEABLE_ORDER_STATUSES),
+        )
+        .options(selectinload(models.Order.items))
+    ).all()
+    return {"order_count": len(orders), "item_count": sum(len(o.items) for o in orders), "is_admin": user.is_admin}
+
+
 @router.post("/bundles", status_code=201)
 def create_bundle(
     body: BundleIn, user: models.User = Depends(current_user), session: Session = Depends(get_session)
 ) -> dict:
     if body.purpose not in (Purpose.PERSONAL, Purpose.BUSINESS):
         raise HTTPException(400, "용도는 개인용이나 판매용이어야 해요.")
-    bundle = models.Bundle(owner_id=user.id, bundle_no=_next_bundle_no(session, user), purpose=body.purpose)
+    bundle = models.Bundle(
+        owner_id=user.id,
+        bundle_no=_next_bundle_no(session, user),
+        purpose=body.purpose,
+        created_at=datetime.now().replace(microsecond=0),  # 화면 이름 '11월 29일 상자'의 날짜(서버 시각)
+    )
     session.add(bundle)
     session.commit()
     session.expire_all()
@@ -256,7 +277,7 @@ def _upload_block(
     if bundle.purpose != "personal":
         return service.BUSINESS_NOT_READY
     if bundle.status not in EDITABLE_STATUSES or bundle.asap_request_no:
-        return "이미 에이셉에 올린 묶음이에요."
+        return "이미 에이셉에 올린 상자예요."
     if latest and latest.status in ("queued", "running"):
         return "올리기가 이미 진행 중이에요."
     if upload.unknown_submit(latest):
@@ -372,7 +393,7 @@ def delete_bundle(
 ) -> dict:
     bundle = _get_bundle(session, user, bundle_id)
     if bundle.status != "draft":
-        raise HTTPException(400, "엑셀을 받기 전(모으는 중)인 묶음만 지울 수 있어요.")
+        raise HTTPException(400, "엑셀을 받기 전(모으는 중)인 상자만 지울 수 있어요.")
     if upload.active_job(session, bundle):
         raise HTTPException(400, UPLOADING_MESSAGE)
     for order in bundle.orders:
@@ -403,9 +424,9 @@ def add_orders(
         if order.bundle_id == bundle.id:
             continue
         if order.bundle_id is not None:
-            raise HTTPException(400, f"주문 {service.order_label(order)}은 이미 다른 묶음에 들어 있어요.")
+            raise HTTPException(400, f"주문 {service.order_label(order)}은 이미 다른 상자에 들어 있어요.")
         if order.purpose != bundle.purpose:
-            raise HTTPException(400, "용도가 다른 주문은 넣을 수 없어요. 개인용과 판매용은 묶음을 나눠 주세요.")
+            raise HTTPException(400, "용도가 다른 주문은 넣을 수 없어요. 개인용과 판매용은 상자를 나눠 주세요.")
         if order.status not in service.BUNDLEABLE_ORDER_STATUSES:
             raise HTTPException(400, f"주문 {service.order_label(order)}은 아직 결제한 주문이 아니에요.")
         order.bundle_id = bundle.id
@@ -427,7 +448,7 @@ def remove_order(
     _require_editable(bundle, session)
     order = next((o for o in bundle.orders if o.id == order_id), None)
     if order is None:
-        raise HTTPException(404, "이 묶음에 그 주문이 없어요.")
+        raise HTTPException(404, "이 상자에 그 주문이 없어요.")
     order.bundle_id = None
     _mark_changed(bundle)
     session.commit()
@@ -513,15 +534,15 @@ def _submit_block(
     if bundle.purpose != "personal":
         return service.BUSINESS_NOT_READY
     if bundle.status not in EDITABLE_STATUSES or bundle.asap_request_no:
-        return "이미 에이셉에 올린 묶음이에요."
+        return "이미 에이셉에 올린 상자예요."
     if not user.aside_profile:
         return NO_PROFILE_MESSAGE
     try:
         result, _ = service.build_excel(bundle, settings)
     except ExcelError:
-        return "시험 올리기 뒤 묶음이 바뀌어 엑셀을 만들 수 없어요. 고친 뒤 시험 올리기부터 다시 해 주세요."
+        return "미리 채워 본 뒤 상자가 바뀌어 엑셀을 만들 수 없어요. 고친 뒤 신청서 미리 채워 보기부터 다시 해 주세요."
     if upload.fingerprint(result.content) != jobs.loads(latest.payload).get("sha256"):
-        return "시험 올리기 뒤 묶음이나 신청 정보가 바뀌었어요. 시험 올리기부터 다시 해 주세요."
+        return "미리 채워 본 뒤 상자나 신청 정보가 바뀌었어요. 신청서 미리 채워 보기부터 다시 해 주세요."
     return ""
 
 
@@ -559,9 +580,9 @@ def agent_excel(bundle_id: int, job: int, session: Session = Depends(get_session
     try:
         result, _ = service.build_excel(bundle, settings)
     except ExcelError:
-        raise HTTPException(409, "승인한 뒤 묶음이 바뀌어 엑셀을 만들 수 없어요. 앱에서 다시 올려 주세요.") from None
+        raise HTTPException(409, "승인한 뒤 상자가 바뀌어 엑셀을 만들 수 없어요. 앱에서 다시 올려 주세요.") from None
     if upload.fingerprint(result.content) != jobs.loads(row.payload).get("sha256"):
-        raise HTTPException(409, "승인한 뒤 묶음이나 신청 정보가 바뀌었어요. 앱에서 다시 올려 주세요.")
+        raise HTTPException(409, "승인한 뒤 상자나 신청 정보가 바뀌었어요. 앱에서 다시 올려 주세요.")
     return Response(content=result.content, media_type="application/vnd.ms-excel")
 
 
@@ -647,6 +668,7 @@ def list_shipments(user: models.User = Depends(current_user), session: Session =
         "check_times": status.TIMES,
         "agent_online": agent["online"],
         "has_aside_profile": bool(user.aside_profile),
+        "is_admin": user.is_admin,
     }
 
 
@@ -659,7 +681,7 @@ def refresh_shipments(user: models.User = Depends(current_user), session: Sessio
         raise HTTPException(400, NO_PROFILE_MESSAGE)
     job = status.enqueue_for(session, user)
     if job is None:
-        raise HTTPException(400, "에이셉에 신청한 묶음이 없어요.")
+        raise HTTPException(400, "에이셉에 신청한 상자가 없어요.")
     session.commit()
     return list_shipments(user, session)
 
@@ -667,7 +689,7 @@ def refresh_shipments(user: models.User = Depends(current_user), session: Sessio
 def _get_shipment(session: Session, user: models.User, bundle_id: int) -> models.Bundle:
     bundle = _get_bundle(session, user, bundle_id)
     if bundle.status not in (*status.TRACKED, "received"):
-        raise HTTPException(400, "에이셉에 신청한 묶음이 아니에요.")
+        raise HTTPException(400, "에이셉에 신청한 상자가 아니에요.")
     return bundle
 
 
@@ -692,7 +714,7 @@ def undo_received(
     """되돌리기: 받은 것을 다시 '오는 중'으로."""
     bundle = _get_shipment(session, user, bundle_id)
     if bundle.status != "received":
-        raise HTTPException(400, "받은 것으로 표시한 묶음이 아니에요.")
+        raise HTTPException(400, "받은 것으로 표시한 상자가 아니에요.")
     bundle.status = "shipped"
     bundle.received_at = None
     session.commit()

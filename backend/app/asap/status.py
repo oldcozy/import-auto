@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 
 from app import models, notify, schedule
 from app.agent import jobs
+from app.asap.service import box_name
 
 KIND = "asap_status"
 TIMES = ["09:00", "13:00", "18:00"]
@@ -224,7 +225,7 @@ def _md(day: datetime) -> str:
 
 
 def change_notice(bundle: models.Bundle, new: str, now: datetime) -> tuple[str, str]:
-    name = f"묶음 {bundle.bundle_no}"
+    name = box_name(bundle)
     if new == "arrived":
         return "창고에 도착했어요", f"{name}: 입고 사진을 확인해 주세요."
     if new == "payment_wait":
@@ -305,7 +306,7 @@ def shipment_title(bundle: models.Bundle) -> str:
     items = [i for o in sorted(bundle.orders, key=lambda o: o.id) for i in o.items]
     names = [n for n in (item_name(i) for i in items) if n]
     if not names:
-        return f"묶음 {bundle.bundle_no}"
+        return box_name(bundle)
     return names[0] if len(items) == 1 else f"{names[0]} 외 {len(items) - 1}개"
 
 
@@ -324,6 +325,13 @@ def shipment_out(bundle: models.Bundle, now: datetime | None = None) -> dict:
         "id": bundle.id,
         "bundle_no": bundle.bundle_no,
         "title": shipment_title(bundle),
+        "box_name": box_name(bundle),
+        # [물건 보기]: 물건 이름과 사진만(어머니 화면)
+        "items": [
+            {"name": item_name(i), "image_url": i.image_url if _URL.match(i.image_url or "") else ""}
+            for o in sorted(bundle.orders, key=lambda o: o.id)
+            for i in o.items
+        ][:50],
         "item_images": images[:SHIPMENT_IMAGES],
         "item_image_count": len(images),
         "purpose": bundle.purpose,
@@ -372,7 +380,7 @@ def shipment_todo(session: Session, user: models.User, now: datetime | None = No
     now = now or datetime.now()
     items = []
     for b in tracked_bundles(session, user.id):
-        name = f"묶음 {b.bundle_no}"
+        name = box_name(b)
         if b.status == "arrived":
             items.append(
                 {"title": "창고에 도착했어요. 입고 사진을 확인해 주세요", "detail": name, "url": "/shipments", "level": "action"}
