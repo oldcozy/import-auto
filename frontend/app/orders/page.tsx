@@ -133,6 +133,19 @@ export default function OrdersPage() {
         </div>
       )}
       <ImportPanel onFinished={refresh} onState={handleImportState} />
+      {/* 트래킹 넘버를 아직 못 받은 물건은 첫 화면에 한 줄로 드러낸다(0건이면 숨김). 누르면 그 거르기로 */}
+      {counts && counts.tracking > 0 && filterKey !== "tracking" && (
+        <button
+          type="button"
+          className="btn ghost small"
+          onClick={() => {
+            setOrders(null);
+            setFilterKey("tracking");
+          }}
+        >
+          트래킹 넘버를 기다리는 물건 {counts.tracking}개 보기
+        </button>
+      )}
 
       <div className="chips" role="group" aria-label="걸러 보기">
         {shownFilters.map((f) => (
