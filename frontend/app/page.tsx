@@ -9,16 +9,17 @@ import { api, type HomeItem, type HomeState } from "../lib/api";
 // 위에서부터 인사·할 일 수 → 막힘 알림 → 지금 할 일(서버가 순서를 정함) → 도우미가 하는 중(접힘) → 오는 중 → 고르기 → 알림 켜기. 로그아웃은 맨 위 오른쪽(AppBar, 2026-11-29 사용자).
 // 기능별 할 일은 각 담당이 /api/home에 등록한다.
 
-function TodoCard({ item }: { item: HomeItem }) {
+// 맨 위(가장 먼저 할) 카드만 주 단추. '할 일' 배지는 제목 앞에 붙이지 않는다(디자인 점검: 모든 카드에 같은 배지라 뜻이 없음).
+function TodoCard({ item, first }: { item: HomeItem; first: boolean }) {
   const warn = item.level === "warn";
   return (
     <Link href={item.url ?? "/"} className="card link-card">
       <div className="row">
-        <span className={warn ? "badge warn" : "badge business"}>{warn ? "살펴봐 주세요" : "할 일"}</span>
+        {warn && <span className="badge warn">살펴봐 주세요</span>}
         <strong>{item.title}</strong>
       </div>
       {item.detail && <span className="card-sub">{item.detail}</span>}
-      {item.button && <span className="btn small">{item.button}</span>}
+      {item.button && <span className={first ? "btn primary small" : "btn small"}>{item.button}</span>}
     </Link>
   );
 }
@@ -64,7 +65,7 @@ export default function Home() {
           <h2>지금 할 일</h2>
           <div className="stack">
             {todos.map((item, i) => (
-              <TodoCard key={`${item.source}-${i}`} item={item} />
+              <TodoCard key={`${item.source}-${i}`} item={item} first={i === 0} />
             ))}
           </div>
         </section>

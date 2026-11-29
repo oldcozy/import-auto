@@ -3,7 +3,7 @@
   --bg: #f6f6f4;
   --surface: #ffffff;
   --text: #1d1d1b;
-  --muted: #6b6b66;
+  --muted: #57574f; /* 흐린 글씨도 어머니가 읽을 수 있게 진하게(2026-11-29 디자인 점검) */
   --line: #e3e2dd;
   --accent: #d2491f; /* 핀둬둬 주황보다 차분한 색 */
   --accent-text: #ffffff;
@@ -68,9 +68,11 @@ code { font-size: 0.85em; overflow-wrap: anywhere; }
 }
 .tab {
   flex: 1; min-width: 0; min-height: 56px; white-space: nowrap; letter-spacing: -0.02em; display: flex; align-items: center; justify-content: center;
-  text-decoration: none; color: var(--muted); font-size: 0.88rem;
+  text-decoration: none; color: var(--muted); font-size: 0.95rem;
+  border-top: 3px solid transparent;
 }
-.tab.active { color: var(--accent); font-weight: 700; }
+/* 지금 탭은 글씨색만이 아니라 위 막대와 배경으로도 구별한다 */
+.tab.active { color: var(--accent); font-weight: 700; border-top-color: var(--accent); background: var(--bg); }
 
 /* 카드와 목록 */
 .card {
@@ -84,7 +86,7 @@ code { font-size: 0.85em; overflow-wrap: anywhere; }
 .muted { color: var(--muted); }
 .badge {
   display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.8rem;
-  border: 1px solid var(--line); color: var(--muted);
+  border: 1px solid var(--line); color: var(--text);
 }
 .badge.personal { border-color: var(--ok); color: var(--ok); }
 .badge.business { border-color: var(--accent); color: var(--accent); }
@@ -146,7 +148,14 @@ textarea { min-height: 96px; }
 
 /* 덜 쓰는 칸 접어 두기: <details className="more"><summary>더 적기</summary>...</details> */
 .more { margin-top: 14px; }
-.more > summary { cursor: pointer; color: var(--muted); min-height: 40px; display: flex; align-items: center; }
+.more > summary {
+  cursor: pointer; color: var(--text); min-height: var(--tap); display: flex; align-items: center; gap: 8px;
+  list-style: none; font-weight: 600;
+}
+.more > summary::-webkit-details-marker { display: none; }
+/* 누르면 펼쳐지는 곳인지 보이게 화살표를 단다 */
+.more > summary::before { content: "▸"; color: var(--accent); transition: transform 0.15s; }
+.more[open] > summary::before { transform: rotate(90deg); }
 
 /* 화면 아래에 붙는 버튼 줄(아래 탭 바로 위). 쓰는 화면은 맨 아래에 여백이 자동으로 생긴다 */
 .sticky-actions {
