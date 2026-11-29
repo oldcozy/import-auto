@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     agent_token: str = ""
     # 150달러 면세 한도 알림에 쓰는 환율(1위안당 달러). 정확한 값이 아니라 알림용이다.
     usd_per_cny: float = 0.14
+    # 원화 환산(화면에 "약 ○원"으로만 보임, 1위안당 원). 0이면 숨김
+    krw_per_cny: float = 190.0
     # 휴대폰 앱 알림(웹 푸시) VAPID 키. python -m app.notify keys 로 만든다. 비어 있으면 알림을 보내지 않는다.
     vapid_public_key: str = ""
     vapid_private_key: str = ""
