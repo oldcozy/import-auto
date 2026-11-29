@@ -715,3 +715,67 @@ def test_images_open_on_home_domain_and_try_other_on_login(aside):
     # 로그인 화면이면 다른 도메인으로 한 번 더 열어 본 뒤에만 멈춘다
     assert code.index('if (g === "login")') < code.index("P.otherHome") < code.index("if (g) return { stage: g")
     assert ".click(" not in code
+
+
+# ---------------------------------------------------------------- 옵션 대조(2026-11-29 첫 결제 직전 시험)
+# 저장된 옵션 'One white one for the left hand / 22'가 결제 화면에는 'Colour: … Size: 22'로 따로 보였다.
+
+REAL_CHECKOUT = (
+    "Confirm order 威海 ... Golf Club Grip Colour: One white one for the left hand Size: 22 "
+    "With Coupon ¥ 16 . 3 Pay Now"
+)
+OPTION_CASES = [
+    # (결제 화면 글, 저장된 옵션, 제목 앞부분, 맞음?)
+    (REAL_CHECKOUT, "One white one for the left hand / 22", "Golf Club", True),
+    (REAL_CHECKOUT, "one  WHITE one for the left hand/22", "", True),  # 공백·대소문자·'/' 앞뒤 공백 없어도
+    ("颜色：白色 尺码：L ¥12.5", "白色 / L", "", True),  # 중국어 이름표, 띄어 쓰지 않은 글
+    ("颜色:白色尺码:L ¥12.5", "白色 / L", "", True),
+    (REAL_CHECKOUT.replace("Size: 22", "Size: 23"), "One white one for the left hand / 22", "Golf Club", False),
+    (REAL_CHECKOUT.replace("Size: 22", "Size: 122"), "One white one for the left hand / 22", "", False),
+    (REAL_CHECKOUT.replace("One white one for the left hand", "One black one for the right hand"),
+     "One white one for the left hand / 22", "", False),  # 색상이 다르면 멈춤
+    ("Golf Club Grip Colour: Black Size: 23 " + "x" * 500 + " Other item White 22", "White / 22", "Golf Club", False),
+    ("아무 글", "", "", True),  # 옵션 없는 상품
+]
+
+
+@pytest.mark.parametrize("text, option, head, ok", OPTION_CASES)
+def test_option_found_splits_parts_and_ignores_labels(text, option, head, ok):
+    assert pdd_jobs.option_found(text, option, head) is ok
+
+
+def test_option_mismatch_still_blocks_pay(aside):
+    # 다른 안전장치는 그대로: option_found=false면 결제 화면을 읽은 뒤 멈추고 누르지 않는다
+    pay_scenario(aside, read={"stage": "read", "readings": readings(option_found=False)})
+    api = FakeApi(pay_job(pay=True))
+    out = run(api, aside.bin)
+    assert out["status"] == "failed" and "pay" not in aside.steps() and starts(api) == []
+    assert "색상·사이즈가 달라요" in out["message"]
+
+
+def test_checkout_script_uses_option_parts_rule(aside):
+    pay_scenario(aside)
+    run(FakeApi(pay_job(pay=False)), aside.bin)
+    code = aside.calls()[1]["code"]
+    assert "optionFound(text, P.expect.option, P.expect.title_head)" in code
+    assert f"at + {pdd_jobs.OPTION_WINDOW})" in code
+
+
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+NODE = shutil.which("node")
+
+
+@pytest.mark.skipif(NODE is None, reason="node가 없어요")
+def test_browser_option_found_matches_python(tmp_path):
+    """브라우저 안 optionFound()(실제 결제 화면에서 도는 코드)가 Python option_found와 같은 답을 내는지 node로 돌려 본다."""
+    js = pdd_jobs._COMMON_JS
+    fn = js[js.index("function normOpt"): js.index("async function markPayButtons")]
+    cases = [[t, o, h] for t, o, h, _ in OPTION_CASES]
+    script = fn + f"\nconsole.log(JSON.stringify({json.dumps(cases, ensure_ascii=False)}.map(c => optionFound(...c))));\n"
+    path = tmp_path / "option.mjs"
+    path.write_text(script, encoding="utf-8")
+    proc = subprocess.run([NODE, str(path)], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout.strip()) == [ok for *_, ok in OPTION_CASES]

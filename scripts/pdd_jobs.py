@@ -345,6 +345,25 @@ function numbers(re, text) {
   for (const m of text.matchAll(re)) { const v = Number(m[m.length - 1]); if (Number.isFinite(v)) out.push(v); }
   return out;
 }
+// 옵션 대조(option_found와 같은 규칙, scripts/pdd_jobs.py option_found). 저장된 옵션 'A / B'를 '/'로 나눠
+// 부분마다 결제 화면 글에 있어야 맞음. 'Colour:'·'Size:'·'颜色'·'尺码' 같은 이름표는 있어도 없어도 된다.
+// 공백·대소문자는 맞춰 보고, 영문·숫자로 끝나는 부분은 앞뒤가 영문·숫자가 아니어야 한다(22를 골랐는데 23·122면 다름).
+// 상품 제목 앞부분이 보이면 그 뒤 가까운 범위(같은 상품 블록)에서만 찾는다.
+function normOpt(s) { return String(s || "").toLowerCase().replace(/\s+/g, " ").trim(); }
+function optionFound(text, option, titleHead) {
+  const parts = String(option || "").split("/").map(normOpt).filter(Boolean);
+  if (!parts.length) return true;
+  let scope = normOpt(text);
+  const head = normOpt(titleHead);
+  const at = head ? scope.indexOf(head) : -1;
+  if (at >= 0) scope = scope.slice(at, at + 400);  // OPTION_WINDOW(scripts/pdd_jobs.py)와 같게
+  return parts.every((p) => {
+    const esc = p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pre = /^[a-z0-9]/.test(p) ? "(?<![a-z0-9])" : "";
+    const post = /[a-z0-9]$/.test(p) ? "(?![a-z0-9])" : "";
+    return new RegExp(pre + esc + post).test(scope);
+  });
+}
 async function markPayButtons() {
   return await page.evaluate((texts) => {
     document.querySelectorAll("[data-import-auto-pay]").forEach((e) => e.removeAttribute("data-import-auto-pay"));
@@ -376,7 +395,7 @@ async function readCheckout() {
   return {
     url_has_goods_id: page.url().includes(P.expect.goods_id),
     title_found: P.expect.title_head.length > 0 && text.includes(P.expect.title_head),
-    option_found: P.expect.option === "" || text.includes(P.expect.option),
+    option_found: optionFound(text, P.expect.option, P.expect.title_head),
     qty_values: qty,
     amounts: numbers(/[¥￥]\s*(\d+(?:\.\d{1,2})?)/g, text),
     total: totals.length ? Math.max(...totals) : null,
@@ -532,6 +551,34 @@ def pay_expect(payload: dict) -> dict | None:
         "duty_free_usd": float(duty_free or 0),
         "markers": list(ADDRESS_MARKERS),
     }
+
+
+OPTION_WINDOW = 400  # 상품 제목 앞부분 뒤로 옵션을 찾는 글자 수(같은 상품 블록). 브라우저 optionFound()와 같게
+
+
+def option_found(text: str, option: str, title_head: str = "") -> bool:
+    """브라우저 안 optionFound()와 같은 규칙(2026-11-29 첫 결제 직전 시험: 'A / B'가 'Colour: A Size: B'로 보였다).
+
+    저장된 옵션을 '/'로 나눠 부분마다 결제 화면 글에 있어야 맞음. 이름표(Colour:, Size:, 颜色, 尺码)는 상관없다.
+    공백·대소문자는 맞춰 보고, 영문·숫자로 끝나는 부분은 앞뒤가 영문·숫자가 아니어야 한다(22 ≠ 23, 122).
+    상품 제목 앞부분이 보이면 그 뒤 OPTION_WINDOW 글자 안에서만 찾는다."""
+    def norm(s: str) -> str:
+        return " ".join(str(s or "").lower().split())
+
+    parts = [p for p in (norm(x) for x in str(option or "").split("/")) if p]
+    if not parts:
+        return True
+    scope = norm(text)
+    head = norm(title_head)
+    at = scope.find(head) if head else -1
+    if at >= 0:
+        scope = scope[at : at + OPTION_WINDOW]
+    for part in parts:
+        pre = r"(?<![a-z0-9])" if re.match(r"[a-z0-9]", part) else ""
+        post = r"(?![a-z0-9])" if re.search(r"[a-z0-9]$", part) else ""
+        if not re.search(pre + re.escape(part) + post, scope):
+            return False
+    return True
 
 
 def compare(expect: dict, r: dict) -> list[str]:
