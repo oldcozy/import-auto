@@ -3,7 +3,7 @@
 - 가져오기 뒤 찾아볼 주문이 있으면 asap_match를 한 번만 줄 세운다(진행 중이면 그것을 쓴다).
 - 에이셉에 신청한 묶음(applied 이후)에 든 주문은 '묶음 안 됨'·'영문 이름·품목 확인' 건수·거르기와 홈 할 일에서 빠진다.
 - 카드에 '신청함(GR…)'·'받음'을 보일 값을 준다.
-- 찾아보지 않은 주문이 있으면 '상자에 넣어 보낼까요?'를 보내지 않는다.
+- 찾아보지 않은 주문이 있으면 '상자에 모아 보낼까요?'를 보내지 않는다.
 """
 
 import json
@@ -97,7 +97,7 @@ def test_import_with_new_orders_queues_asap_match_once(ready, sent):
         finish_import(ready, job, result={"stage": "imported", **r.json()})
     # 두 번 가져와도 진행 중인 찾기 하나
     assert match_jobs() == [(owner_id(), "queued", {})]
-    assert "상자에 넣어 보낼까요?" not in sent  # 이미 신청한 것일 수 있어 찾기 전에는 묻지 않는다
+    assert "상자에 모아 보낼까요?" not in sent  # 이미 신청한 것일 수 있어 찾기 전에는 묻지 않는다
 
 
 def test_no_asap_match_when_nothing_new_or_all_checked(ready, sent):
@@ -113,7 +113,7 @@ def test_no_asap_match_when_nothing_new_or_all_checked(ready, sent):
     ready.post("/api/pdd/import")
     finish_import(ready, claim_import(ready), result={"stage": "imported", "created": 1, "tracking_new": 1})
     assert match_jobs() == []  # 모두 찾아봤으면 줄 세우지 않는다
-    assert "상자에 넣어 보낼까요?" in sent
+    assert "상자에 모아 보낼까요?" in sent
 
 
 def test_failed_import_does_not_queue(ready, sent):

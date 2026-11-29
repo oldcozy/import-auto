@@ -116,7 +116,7 @@ def test_notifications_new_tracking_and_bundle_suggestion(logged_in, sent):
         imports.auto_import(s)
         s.commit()
     # 연결기가 운송장을 채웠다고 치고(합치기는 receive_import에서), 결과를 보낸다.
-    # 에이셉 신청 내역에서 이미 찾아본 주문이어야 '상자에 넣어 보낼까요?'를 보낸다(test_pdd_asap_match.py)
+    # 에이셉 신청 내역에서 이미 찾아본 주문이어야 '상자에 모아 보낼까요?'를 보낸다(test_pdd_asap_match.py)
     with SessionLocal() as s:
         o = s.get(models.Order, order_id)
         o.tracking_no = "SF0000000009"
@@ -124,7 +124,7 @@ def test_notifications_new_tracking_and_bundle_suggestion(logged_in, sent):
         s.commit()
     run_import_job(logged_in, {"stage": "imported", "created": 0, "tracking_new": 1})
     titles = [x["title"] for x in sent]
-    assert titles == ["트래킹 넘버 1건이 들어왔어요", "상자에 넣어 보낼까요?"]
+    assert titles == ["트래킹 넘버 1건이 들어왔어요", "상자에 모아 보낼까요?"]
     assert sent[1]["url"] == "/bundles"
 
 

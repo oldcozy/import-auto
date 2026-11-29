@@ -550,7 +550,8 @@ def handle_import_result(session: Session, job: models.Job, status: str, result:
         # 찾기 뒤에 돈다(연결기는 오래된 작업부터 하나씩 한다). 채울 물건은 작업을 시작할 때 고른다(못 찾은 주문만).
         fill.enqueue_if_needed(session, owner)
     if tracking and ready_to_bundle(session, job.owner_id):
-        common.tell(session, job.owner_id, "상자에 넣어 보낼까요?", "산 물건에 트래킹 넘버가 다 들어왔어요.", "/bundles")
+        # asap match.py의 같은 알림과 같은 말(docs/ui-guide.md 화면 말)
+        common.tell(session, job.owner_id, "상자에 모아 보낼까요?", "산 물건에 트래킹 넘버가 다 들어왔어요.", "/bundles")
 
 
 def _unbundled_paid(session: Session, owner_id: int) -> list[models.Order]:
@@ -567,9 +568,9 @@ def has_unmatched(session: Session, owner_id: int) -> bool:
 
 
 def ready_to_bundle(session: Session, owner_id: int) -> bool:
-    """결제한 주문 중 아직 묶지 않은 것이 있고, 그 주문 모두에 운송장 번호가 있고, 모두 에이셉에서 찾아봤는가.
+    """결제한 주문 중 아직 상자에 넣지 않은 것이 있고, 그 주문 모두에 트래킹 넘버가 있고, 모두 에이셉에서 찾아봤는가.
 
-    찾아보지 않은 주문은 이미 에이셉에 신청한 것일 수 있어 '묶어서 보낼까요?'를 보내지 않는다.
+    찾아보지 않은 주문은 이미 에이셉에 신청한 것일 수 있어 '상자에 모아 보낼까요?'를 보내지 않는다.
     asap_match가 끝난 뒤 asap 쪽이 이 함수로 다시 확인해 알릴 수 있다."""
     rows = _unbundled_paid(session, owner_id)
     return bool(rows) and all(o.tracking_no and o.asap_checked_at is not None for o in rows)

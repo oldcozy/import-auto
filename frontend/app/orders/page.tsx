@@ -3,25 +3,26 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import ImportPanel from "../../components/pdd/ImportPanel";
-import { PURPOSE_LABEL, pddApi, type Order, type OrderCounts, type OrderFilter } from "../../lib/api";
+import { PURPOSE_LABEL, pddApi, type ImportState, type Order, type OrderCounts, type OrderFilter } from "../../lib/api";
 
 type FilterKey = "all" | "tracking" | "missing" | "unbundled";
 
 const FILTERS: { key: FilterKey; label: string; filter: OrderFilter }[] = [
   { key: "all", label: "전체", filter: {} },
-  { key: "tracking", label: "운송장 기다림", filter: { tracking: "missing" } },
+  { key: "tracking", label: "트래킹 넘버 기다림", filter: { tracking: "missing" } },
   { key: "missing", label: "영문 이름·품목 비었음", filter: { missing: "fields" } },
-  { key: "unbundled", label: "묶음 안 됨", filter: { unbundled: true } },
+  { key: "unbundled", label: "아직 안 보낸 것", filter: { unbundled: true } },
 ];
 
 /** 한 번에 보이는 주문 수. 더 있으면 [더 보기]로 이어 붙인다 */
 const PAGE_SIZE = 30;
 
+// 빈 목록 문구는 다음에 할 일을 알려 준다(docs/tasks/flow-check.md)
 const EMPTY_TEXT: Record<FilterKey, string> = {
-  all: "아직 주문이 없어요. [핀둬둬에서 가져오기]를 눌러 시작해요.",
-  missing: "영문 이름·품목이 빈 주문이 없어요.",
-  tracking: "운송장 번호를 기다리는 주문이 없어요.",
-  unbundled: "묶음에 안 넣은 주문이 없어요.",
+  all: "아직 산 물건이 없어요. [고르기]에서 고르거나 핀둬둬에서 사면 여기에 저절로 모여요.",
+  missing: "영문 이름·품목이 빈 물건이 없어요.",
+  tracking: "트래킹 넘버를 기다리는 물건이 없어요.",
+  unbundled: "아직 안 보낸 물건이 없어요. 보낸 물건은 [배송내역]에서 봐요.",
 };
 
 /** 카드 제목: 영문상품명이 있으면 그것, 없으면 원문. 물건이 여럿이면 '외 N개'. */
@@ -31,13 +32,14 @@ function orderTitle(order: Order): string {
   return order.items.length > 1 ? `${name} 외 ${order.items.length - 1}개` : name;
 }
 
-/** 묶음 배지: 받은 주문은 '받음', 에이셉에 신청한 주문은 '신청함(GR…)', 그 전은 '묶음 번호'. */
-function bundleBadge(order: Order): { text: string; className: string } | null {
+/** 상자 배지: 받은 물건은 '받음', 에이셉에 신청한 물건은 '신청함'(GR 번호는 관리자만), 그 전은 '상자에 넣음'. */
+function bundleBadge(order: Order, isAdmin: boolean): { text: string; className: string } | null {
   if (order.bundle_status === "received") return { text: "받음", className: "badge ok" };
   if (order.applied) {
-    return { text: `신청함(${order.asap_request_no || order.bundle_no || ""})`, className: "badge ok" };
+    const no = isAdmin && order.asap_request_no ? `(${order.asap_request_no})` : "";
+    return { text: `신청함${no}`, className: "badge ok" };
   }
-  return order.bundle_no ? { text: `묶음 ${order.bundle_no}`, className: "badge" } : null;
+  return order.bundle_id ? { text: "상자에 넣음", className: "badge" } : null;
 }
 
 function itemCount(order: Order): number {
@@ -53,6 +55,7 @@ export default function OrdersPage() {
   const [loadingMore, setLoadingMore] = useState(false);
 
   const [reload, setReload] = useState(0);
+  const [isAdmin, setIsAdmin] = useState(false);
 
   // 처음 화면 할 일에서 /orders?filter=missing 처럼 들어오면 그 거르기로 연다
   useEffect(() => {
@@ -63,6 +66,8 @@ export default function OrdersPage() {
     }
   }, []);
   const refresh = useCallback(() => setReload((n) => n + 1), []);
+  // ImportPanel이 상태를 읽을 때마다 부른다. 바뀌지 않는 함수여야 ImportPanel이 다시 읽기를 반복하지 않는다
+  const handleImportState = useCallback((s: ImportState) => setIsAdmin(s.is_admin), []);
 
   useEffect(() => {
     let alive = true;
@@ -117,7 +122,15 @@ export default function OrdersPage() {
   return (
     <main>
       <h1>구매 목록</h1>
-      <ImportPanel onFinished={refresh} />
+      <p className="muted">핀둬둬에서 산 물건이 저절로 모여요. 다 모이면 [배송신청]에서 상자로 묶어 보내요.</p>
+      {counts && counts.unbundled > 0 && (
+        <div className="actions">
+          <Link href="/bundles" className="btn primary grow">
+            배송신청으로 가기(아직 안 보낸 것 {counts.unbundled}건)
+          </Link>
+        </div>
+      )}
+      <ImportPanel onFinished={refresh} onState={handleImportState} />
 
       <div className="chips" role="group" aria-label="걸러 보기">
         {shownFilters.map((f) => (
@@ -148,7 +161,7 @@ export default function OrdersPage() {
       <div className="stack">
         {orders?.map((order) => {
           const image = order.items.find((i) => i.image_url)?.image_url;
-          const bundle = bundleBadge(order);
+          const bundle = bundleBadge(order, isAdmin);
           return (
             <Link key={order.id} href={`/orders/${order.id}`} className="card link-card">
               <div className="media">
@@ -162,19 +175,13 @@ export default function OrdersPage() {
                   <span className="card-sub">
                     물건 {itemCount(order)}개 · ¥{order.total_cny}
                   </span>
-                  <span className="card-sub">
-                    {order.tracking_late ? (
-                      <span className="badge error">운송장이 아직 없어요(5일 지남)</span>
-                    ) : order.tracking_missing ? (
-                      <span className="badge warn">운송장 기다림</span>
-                    ) : (
-                      <span className="mono">{order.tracking_no}</span>
-                    )}
-                  </span>
-                  {order.delivery_status && <span className="card-sub">배송: {order.delivery_status}</span>}
+                  {/* 트래킹 넘버는 상세 화면에만. 5일이 지나도 없으면 알린다 */}
                   <div className="card-sub row">
-                    <span className={`badge ${order.purpose}`}>{PURPOSE_LABEL[order.purpose]}</span>
+                    {order.purpose === "business" && (
+                      <span className={`badge ${order.purpose}`}>{PURPOSE_LABEL[order.purpose]}</span>
+                    )}
                     {bundle && <span className={bundle.className}>{bundle.text}</span>}
+                    {order.tracking_late && <span className="badge error">트래킹 넘버가 아직 없어요(5일 지남)</span>}
                     {order.locked_reason && <span className="badge warn">결제 중·확인 필요</span>}
                     {order.needs_fields && <span className="badge warn">영문 이름·품목이 비었어요</span>}
                   </div>

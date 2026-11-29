@@ -328,7 +328,11 @@ async function settle(ms) {
 }
 async function guard() {
   const text = await page.locator("body").innerText().catch(() => "");
-  const captcha = await page.locator('iframe[src*="captcha" i], [class*="captcha" i], [class*="slider-verify" i]').count();
+  // 실제 Aside 선택자 제약(.claude/agent-rules.md): 쉼표 목록 대신 하나씩 센다
+  let captcha = 0;
+  for (const sel of ['iframe[src*="captcha" i]', '[class*="captcha" i]', '[class*="slider-verify" i]']) {
+    captcha += await page.locator(sel).count().catch(() => 0);
+  }
   if (captcha || /安全验证|拖动滑块|滑块验证|security check|verify you are human/i.test(text)) return "security";
   if (/短信验证|验证码|支付密码|card verification|sms code/i.test(text)) return "security";
   const pw = await page.locator('input[type="password"]').count();
@@ -360,8 +364,10 @@ async function markPayButtons() {
 async function readCheckout() {
   const text = await page.locator("body").innerText().catch(() => "");
   const qty = numbers(/(?:[x×]\s*|数量\D{0,4}|共\s*)(\d{1,3})/gi, text);
-  for (const v of await page.locator('input[type="number"], input[type="tel"]').evaluateAll((els) => els.map((e) => Number(e.value)))) {
-    if (Number.isInteger(v) && v > 0 && v < 1000) qty.push(v);
+  for (const sel of ['input[type="number"]', 'input[type="tel"]']) {  // 쉼표 목록 대신 하나씩(실제 Aside 제약)
+    for (const v of await page.locator(sel).evaluateAll((els) => els.map((e) => Number(e.value))).catch(() => [])) {
+      if (Number.isInteger(v) && v > 0 && v < 1000) qty.push(v);
+    }
   }
   const totals = numbers(/(?:实付款|实付|合计|总计|应付|需付款|order total|total)[^\d¥￥]{0,12}[¥￥]?\s*(\d+(?:\.\d{1,2})?)/gi, text);
   const markers = {};

@@ -218,7 +218,10 @@ def test_todo_items(ready, sent):
     assert (waiting["url"], waiting["level"]) == ("/orders?filter=tracking", "wait")  # 저절로 채워져 할 일이 아님
     # 홈 순서·카드 단추(push_routes): 결제 기다리는 물건 30
     assert (levels["결제를 기다리는 물건 2개"]["priority"], levels["결제를 기다리는 물건 2개"]["button"]) == (30, "결제하러 가기")
-    assert levels["영문 이름·품목이 빈 물건 1개"]["button"] == "채우러 가기"
+    # 가져오기 뒤 영문 이름·품목 채우기(pdd_fill)가 줄 서 있으면 '빈 물건' 할 일은 숨긴다(채우는 중)
+    assert not any(t.startswith("영문 이름·품목이 빈") for t in levels)
+    finish(ready, claim(ready, "pdd_fill"), "done", {"items": []})
+    assert {i["title"]: i for i in todo(ready)}["영문 이름·품목이 빈 물건 1개"]["button"] == "채우러 가기"
     for item in todo(ready):
         assert set(item) <= {"title", "detail", "url", "level", "priority", "button"}
         assert item["level"] in ("action", "warn", "wait")
