@@ -413,7 +413,8 @@ def test_excel_success(logged_in):
     detail = logged_in.get(f"/api/bundles/{b['id']}").json()
     assert detail["status"] == "excel_made"
     assert detail["effective_ship_method"] == 29
-    assert logged_in.get("/api/asap/settings").json()["last_ship_method"] == 29
+    # 엑셀을 받기만 해서는 '지난 신청 항구'가 바뀌지 않는다(신청이 끝났을 때만)
+    assert logged_in.get("/api/asap/settings").json()["last_ship_method"] is None
     # 엑셀 받은 뒤 상세 응답에도 통관번호 원문은 없다
     assert FAKE_CUSTOMS_NO not in logged_in.get(f"/api/bundles/{b['id']}").text
 
@@ -465,14 +466,18 @@ def test_ports_alternate(logged_in):
     ra = logged_in.post(f"/api/bundles/{a['id']}/excel")
     assert cell(sheet_of(ra.content), 2, "H") == 29
 
-    assert logged_in.get(f"/api/bundles/{b['id']}").json()["effective_ship_method"] == 31
+    # a는 엑셀만 받았고 신청 전이라 b의 기준이 되지 않는다
+    assert logged_in.get(f"/api/bundles/{b['id']}").json()["effective_ship_method"] == 29
+    # a를 신청하면(applied) b는 그 반대 항구
+    assert logged_in.put(f"/api/bundles/{a['id']}", json={"status": "applied"}).status_code == 200
+    detail_b = logged_in.get(f"/api/bundles/{b['id']}").json()
+    assert detail_b["effective_ship_method"] == 31 and detail_b["previous_ship_method_name"] == "해운인천"
     rb = logged_in.post(f"/api/bundles/{b['id']}/excel")
     assert cell(sheet_of(rb.content), 2, "H") == 31
-    assert logged_in.get("/api/asap/settings").json()["last_ship_method"] == 31
 
-    # 같은 묶음을 다시 받아도 항구는 그대로다
-    ra2 = logged_in.post(f"/api/bundles/{a['id']}/excel")
-    assert cell(sheet_of(ra2.content), 2, "H") == 29
+    # 엑셀을 받은 상자는 항구가 고정된다(b를 받아도 a는 그대로)
+    with SessionLocal() as s:
+        assert s.get(models.Bundle, a["id"]).ship_method == 29
 
 
 def test_chosen_port_is_used(logged_in):

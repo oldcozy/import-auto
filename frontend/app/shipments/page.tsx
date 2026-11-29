@@ -9,7 +9,8 @@ import { type ReactNode, useCallback, useEffect, useState } from "react";
 import ImageViewer from "../../components/ImageViewer";
 import { BUNDLE_STATUS_LABEL, shipmentApi, type BundleStatus, type Shipment, type ShipmentList } from "../../lib/api";
 
-const STEPS = ["신청", "중국 창고 도착", "배송비", "한국으로 출발", "집에 받음"];
+// 칩이 좁아 짧게 쓰고, 두 낱말은 줄바꿈 안 되는 빈칸(\u00a0)으로 잇는다('중국 창/고 도착'처럼 끊기지 않게)
+const STEPS = ["신청", "창고\u00a0도착", "배송비", "출발", "받음"];
 const THUMBS = 4; // 카드에 보이는 물건 사진 수(나머지는 +N)
 // 지금 하고 있는 단계(이전은 끝남). received는 모두 끝남.
 const CURRENT: Partial<Record<BundleStatus, number>> = {
@@ -27,10 +28,13 @@ function shortDate(iso: string | null): string {
   return `${d.getMonth() + 1}월 ${d.getDate()}일`;
 }
 
+/** "11월 28일 12:30" 또는 오늘이면 "오늘 12:30"(구매 목록과 같은 모양) */
 function timeOf(iso: string | null): string {
   if (!iso) return "";
   const d = new Date(iso);
-  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (d.toDateString() === new Date().toDateString()) return `오늘 ${hm}`;
+  return `${d.getMonth() + 1}월 ${d.getDate()}일 ${hm}`;
 }
 
 function Steps({ status }: { status: BundleStatus }) {
@@ -94,7 +98,7 @@ function ShipmentHead({ s, badge, isAdmin }: { s: Shipment; badge: ReactNode; is
         </div>
       )}
       <span className="card-sub">
-        {s.box_name}
+        {s.box_name} · 약 {s.approx_krw}원
         {isAdmin && (
           <>
             {" · 신청서 "}
@@ -294,16 +298,22 @@ export default function ShipmentsPage() {
                         .join(" · ")}
                     </span>
                   )}
-                  <div className="actions">
-                    <button
-                      type="button"
-                      className="btn ghost small"
-                      disabled={busy}
-                      onClick={() => run(() => shipmentApi.undoReceived(s.id), "되돌리지 못했어요.")}
-                    >
-                      아직 안 받았어요(되돌리기)
-                    </button>
-                  </div>
+                  {/* 2026-11-29 실수로 눌려 상자 3개가 되돌아갔다: 관리자에게만, 확인 창 */}
+                  {data.is_admin && (
+                    <div className="actions">
+                      <button
+                        type="button"
+                        className="btn ghost small"
+                        disabled={busy}
+                        onClick={() => {
+                          if (!window.confirm("이 상자를 '아직 안 받음'으로 되돌릴까요?")) return;
+                          run(() => shipmentApi.undoReceived(s.id), "되돌리지 못했어요.");
+                        }}
+                      >
+                        아직 안 받았어요(되돌리기)
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

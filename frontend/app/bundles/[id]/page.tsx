@@ -18,11 +18,12 @@ import {
   type UploadJob,
 } from "../../../lib/api";
 
+// 칩이 좁아 짧게 쓰고, 두 낱말은 줄바꿈 안 되는 빈칸(\u00a0)으로 잇는다(배송내역 단계 칩과 같은 방식)
 const STEPS: { status: BundleStatus; label: string }[] = [
-  { status: "draft", label: "모으는 중" },
-  { status: "excel_made", label: "신청 준비 끝" },
-  { status: "applied", label: "에이셉 신청" },
-  { status: "arrived", label: "중국 창고 도착" },
+  { status: "draft", label: "모으는\u00a0중" },
+  { status: "excel_made", label: "준비\u00a0끝" },
+  { status: "applied", label: "신청" },
+  { status: "arrived", label: "창고\u00a0도착" },
   { status: "shipping_paid", label: "배송비" },
 ];
 
@@ -102,7 +103,7 @@ function ItemLine({ item }: { item: BundleItem }) {
       {item.image_url && <ImageViewer images={[item.image_url]} alt={item.name_en || item.title || "물건 사진"} max={1} />}
       <div className="body">
         <span className="row">
-          <span className="title-line">{item.title || item.name_en || "이름 없음"}</span>
+          <span className="title-line">{item.name_ko || item.name_en || item.title || "이름 없음"}</span>
           {empty && <span className="badge error">비었어요</span>}
         </span>
         <span className="muted">영문 이름: {item.name_en || "비었어요"}</span>
@@ -110,7 +111,7 @@ function ItemLine({ item }: { item: BundleItem }) {
           품목: {item.hs_no !== null ? `${item.hs_no}${item.hs_name ? ` ${item.hs_name}` : ""}` : "비었어요"}
         </span>
         <span className="muted">
-          ¥{item.unit_price_cny} × {item.qty}
+          약 {item.unit_price_krw}원 × {item.qty}개
           {[item.color, item.size].filter(Boolean).length > 0 && ` · ${[item.color, item.size].filter(Boolean).join(" / ")}`}
         </span>
       </div>
@@ -125,7 +126,7 @@ function OrderBody({ order }: { order: BundleOrder }) {
         <strong className={order.pdd_order_no ? "mono" : undefined}>
           {order.pdd_order_no || `주문 #${order.id}`}
         </strong>
-        <span className="muted">¥{order.total_cny}</span>
+        <span className="muted">약 {order.approx_krw}원</span>
       </div>
       <TrackingLine order={order} />
       {order.items.map((item) => (
@@ -174,8 +175,8 @@ export default function BundleDetailPage() {
   if (!bundle) {
     return (
       <main>
-        <Link href="/bundles" className="back">
-          배송신청
+        <Link href="/bundles" className="btn ghost small">
+          ‹ 배송신청
         </Link>
         <h1>상자</h1>
         {error ? (
@@ -269,8 +270,8 @@ export default function BundleDetailPage() {
 
   return (
     <main>
-      <Link href="/bundles" className="back">
-        배송신청
+      <Link href="/bundles" className="btn ghost small">
+        ‹ 배송신청
       </Link>
       <div className="page-head">
         <h1>{bundle.box_name}</h1>
@@ -303,8 +304,7 @@ export default function BundleDetailPage() {
         </Link>
       )}
       <p>
-        주문 {bundle.order_count}건 · <strong>¥{bundle.total_cny}</strong>{" "}
-        <span className="muted">(약 {bundle.approx_usd}달러)</span>
+        물건 {bundle.item_count}개 · <strong>약 {bundle.approx_krw}원</strong>
       </p>
 
       {error && (
@@ -466,7 +466,7 @@ export default function BundleDetailPage() {
 
       {bundle.is_admin && editable && !working && (
         <section className="section">
-          <h2>항구(관리자)</h2>
+          <h2>항구 선택</h2>
           <div className="field">
             <label htmlFor="port">운송방법</label>
             <select
@@ -480,14 +480,21 @@ export default function BundleDetailPage() {
                 )
               }
             >
-              <option value="">자동: 지난 상자와 다른 항구({bundle.ship_method_name})</option>
+              <option value="">
+                {bundle.previous_ship_method_name
+                  ? `자동(지난 신청과 다른 항구: ${bundle.auto_ship_method_name})`
+                  : `자동(${bundle.auto_ship_method_name})`}
+              </option>
               {SHIP_PORTS.map((p) => (
                 <option key={p.value} value={p.value}>
                   {p.label}
                 </option>
               ))}
             </select>
-            <p className="hint">이번 상자는 {bundle.ship_method_name}(으)로 보내요.</p>
+            <p className="hint">
+              이번 상자는 {bundle.ship_method_name}(으)로 보내요.
+              {bundle.previous_ship_method_name && ` 지난 신청은 ${bundle.previous_ship_method_name}이었어요.`}
+            </p>
           </div>
         </section>
       )}
@@ -526,14 +533,18 @@ export default function BundleDetailPage() {
               </button>
             </div>
           )}
-          {bundle.status === "draft" && !working && (
-            <div className="actions">
-              <button type="button" className="btn danger small" disabled={busy} onClick={remove}>
-                상자 지우기
-              </button>
-            </div>
-          )}
         </details>
+        </section>
+      )}
+
+      {/* 신청 전 상자는 누구나 지울 수 있다(확인 창). 일하는 중에는 숨긴다 */}
+      {editable && !working && !bundle.asap_request_no && (
+        <section className="section">
+          <div className="actions">
+            <button type="button" className="btn danger small" disabled={busy} onClick={remove}>
+              상자 지우기
+            </button>
+          </div>
         </section>
       )}
 

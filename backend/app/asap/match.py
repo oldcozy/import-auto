@@ -130,6 +130,7 @@ def _new_bundle(session: Session, owner_id: int, found: dict, now: datetime) -> 
         asap_state=found["state_text"],
         kr_carrier=found["kr_carrier"],
         kr_tracking_no=",".join(kr),
+        ship_method=found["ship_method"],  # 수취인 칸의 항구(모르면 비움)
         asap_synced_at=now,
         created_at=now,  # 찾은 시각(서버 시각). 출고일을 모를 때 '받았나요?' 기준(status.receive_check_since)
     )
@@ -159,6 +160,7 @@ def _clean_found(raw) -> dict | None:
         "ship_date": str(raw.get("ship_date") or "")[:10],
         "kr_carrier": str(raw.get("kr_carrier") or "").strip()[:50],
         "kr_tracking_nos": list(dict.fromkeys(kr))[:5],
+        "ship_method": status.ship_method_of(raw.get("ship_method")),
     }
 
 

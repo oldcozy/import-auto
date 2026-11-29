@@ -26,7 +26,7 @@ from app.agent.routes import agent_state, require_agent
 from app import notify
 from app.asap import match, service, status, todo, upload
 from app.asap.excel import ExcelError
-from app.asap.rules import SHIP_INCHEON, SHIP_PYEONGTAEK, Purpose, check_personal_customs_no
+from app.asap.rules import SHIP_INCHEON, SHIP_METHODS, SHIP_PYEONGTAEK, Purpose, check_personal_customs_no
 from app.auth import current_user
 from app.db import get_session
 
@@ -227,7 +227,13 @@ def available_count(user: models.User = Depends(current_user), session: Session 
         )
         .options(selectinload(models.Order.items))
     ).all()
-    return {"order_count": len(orders), "item_count": sum(len(o.items) for o in orders), "is_admin": user.is_admin}
+    return {
+        "order_count": len(orders),
+        "item_count": sum(len(o.items) for o in orders),
+        "is_admin": user.is_admin,
+        # 받는 사람 정보(신청 정보)가 비었으면 배송신청 위에 '먼저 적어 주세요'
+        "settings_missing": todo.settings_missing(session.get(models.AsapSettings, user.id)),
+    }
 
 
 @router.post("/bundles", status_code=201)
@@ -265,7 +271,8 @@ def _detail(session: Session, user: models.User, bundle_id: int) -> dict:
         .options(selectinload(models.Order.items))
         .order_by(models.Order.id.desc())
     ).all()
-    data = service.bundle_detail(bundle, settings, list(available))
+    previous = service.previous_ship_method(session, user.id, settings, exclude_id=bundle.id)
+    data = service.bundle_detail(bundle, settings, list(available), previous)
     data.update(_upload_info(session, user, bundle, settings, data["check"]))
     return data
 
@@ -334,7 +341,7 @@ def _upload_info(
         "upload": view,
         "upload_block": block,
         # 시험 올리기(ready) 뒤 [에이셉에 신청하기]를 누를 수 없는 이유. 시험이 없으면 None.
-        "submit_block": _submit_block(user, bundle, settings, latest) if view and view["view"] == "ready" else None,
+        "submit_block": _submit_block(user, bundle, settings, latest, session) if view and view["view"] == "ready" else None,
         "agent_online": agent["online"],
         "has_aside_profile": bool(user.aside_profile),
         "auto_submit": bool(settings.auto_submit) if settings else False,
@@ -392,8 +399,8 @@ def delete_bundle(
     bundle_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)
 ) -> dict:
     bundle = _get_bundle(session, user, bundle_id)
-    if bundle.status != "draft":
-        raise HTTPException(400, "엑셀을 받기 전(모으는 중)인 상자만 지울 수 있어요.")
+    if bundle.status not in EDITABLE_STATUSES or bundle.asap_request_no:
+        raise HTTPException(400, "에이셉에 신청하기 전인 상자만 지울 수 있어요.")
     if upload.active_job(session, bundle):
         raise HTTPException(400, UPLOADING_MESSAGE)
     for order in bundle.orders:
@@ -465,15 +472,16 @@ def download_excel(
         return _excel_error([service.BUSINESS_NOT_READY])
 
     settings = session.get(models.AsapSettings, user.id)
+    previous = service.previous_ship_method(session, user.id, settings, exclude_id=bundle.id)
     try:
-        result, method = service.build_excel(bundle, settings)
+        result, method = service.build_excel(bundle, settings, previous)
     except ExcelError as e:
         return _excel_error(e.problems)
     if settings is None:  # build가 수취인 검사로 막으므로 여기 오지 않는다
         raise HTTPException(400, "신청 정보를 먼저 적어 주세요.")
-    # 이 묶음의 항구를 고정해 두어 다시 받아도 같은 항구가 되게 하고, 다음 묶음은 다른 항구가 기본이 되게 한다.
+    # 이 상자의 항구를 고정해 두어 다시 받아도 같은 항구가 되게 한다.
+    # 다음 상자의 기본 항구는 실제로 신청된 상자로 정한다(service.previous_ship_method). 여기서는 바꾸지 않는다.
     bundle.ship_method = method
-    settings.last_ship_method = method
     if bundle.status == "draft":
         bundle.status = "excel_made"
     session.commit()
@@ -508,14 +516,15 @@ def approve_upload(
     block = _upload_block(session, user, bundle, check, latest)
     if block:
         raise HTTPException(400, block)
+    previous = service.previous_ship_method(session, user.id, settings, exclude_id=bundle.id)
     try:
-        result, method = service.build_excel(bundle, settings)
+        result, method = service.build_excel(bundle, settings, previous)
     except ExcelError as e:
         return _excel_error(e.problems)
     assert settings is not None  # build_excel이 수취인·통관번호 검사로 막는다
-    # 엑셀 받기와 같이 항구를 고정한다(올리는 동안 다른 묶음 때문에 엑셀이 바뀌지 않게).
+    # 엑셀 받기와 같이 항구를 고정한다(올리는 동안 다른 상자 때문에 엑셀이 바뀌지 않게).
+    # last_ship_method는 신청이 끝났을 때(upload.handle_result) 바꾼다.
     bundle.ship_method = method
-    settings.last_ship_method = method
     if bundle.status == "draft":
         bundle.status = "excel_made"
     upload_payload = upload.make_payload(bundle, result.content, settings.auto_submit)
@@ -524,8 +533,31 @@ def approve_upload(
     return _detail(session, user, bundle_id)
 
 
+def _changed_since_test(session: Session, bundle: models.Bundle, latest: models.Job) -> str:
+    """미리 채워 본 뒤 무엇이 바뀌었는지 한 줄(항구·물건 수·트래킹 넘버). 모르면 빈 글자."""
+    payload = jobs.loads(latest.payload)
+    changes = []
+    before = payload.get("ship_method")
+    settings = session.get(models.AsapSettings, bundle.owner_id)
+    previous = service.previous_ship_method(session, bundle.owner_id, settings, exclude_id=bundle.id)
+    now_method = service.effective_ship_method(bundle, previous)
+    if isinstance(before, int) and before != now_method:
+        name = lambda m: SHIP_METHODS.get(m, str(m))  # noqa: E731
+        changes.append(f"항구가 바뀌었어요({name(before)} → {name(now_method)})")
+    count = sum(len(o.items) for o in bundle.orders)
+    if isinstance(payload.get("item_count"), int) and payload["item_count"] != count:
+        changes.append(f"물건 수가 바뀌었어요({payload['item_count']}개 → {count}개)")
+    if "tracking_nos" in payload and sorted(payload["tracking_nos"]) != sorted(upload.tracking_numbers(bundle)):
+        changes.append("트래킹 넘버가 바뀌었어요")
+    return ", ".join(changes)
+
+
 def _submit_block(
-    user: models.User, bundle: models.Bundle, settings: models.AsapSettings | None, latest: models.Job | None
+    user: models.User,
+    bundle: models.Bundle,
+    settings: models.AsapSettings | None,
+    latest: models.Job | None,
+    session: Session | None = None,
 ) -> str:
     """시험 올리기 뒤 신청 승인을 막는 이유. 없으면 빈 글자."""
     state = upload.job_state(latest)
@@ -537,12 +569,17 @@ def _submit_block(
         return "이미 에이셉에 올린 상자예요."
     if not user.aside_profile:
         return NO_PROFILE_MESSAGE
+    previous = (
+        service.previous_ship_method(session, user.id, settings, exclude_id=bundle.id) if session is not None else None
+    )
+    what = _changed_since_test(session, bundle, latest) if session is not None else ""
     try:
-        result, _ = service.build_excel(bundle, settings)
+        result, _ = service.build_excel(bundle, settings, previous)
     except ExcelError:
         return "미리 채워 본 뒤 상자가 바뀌어 엑셀을 만들 수 없어요. 고친 뒤 신청서 미리 채워 보기부터 다시 해 주세요."
     if upload.fingerprint(result.content) != jobs.loads(latest.payload).get("sha256"):
-        return "미리 채워 본 뒤 상자나 신청 정보가 바뀌었어요. 신청서 미리 채워 보기부터 다시 해 주세요."
+        reason = what or "상자나 받는 사람 정보가 바뀌었어요"
+        return f"미리 채워 본 뒤 {reason}. 신청서 미리 채워 보기부터 다시 해 주세요."
     return ""
 
 
@@ -555,7 +592,7 @@ def approve_submit(
     bundle = _get_bundle(session, user, bundle_id)
     settings = session.get(models.AsapSettings, user.id)
     latest = upload.latest_job(session, bundle)
-    block = _submit_block(user, bundle, settings, latest)
+    block = _submit_block(user, bundle, settings, latest, session)
     if block:
         raise HTTPException(400, block)
     assert latest is not None
@@ -577,8 +614,9 @@ def agent_excel(bundle_id: int, job: int, session: Session = Depends(get_session
     if bundle is None or bundle.owner_id != row.owner_id:
         raise HTTPException(404, "묶음이 없어요")
     settings = session.get(models.AsapSettings, row.owner_id)
+    previous = service.previous_ship_method(session, row.owner_id, settings, exclude_id=bundle.id)
     try:
-        result, _ = service.build_excel(bundle, settings)
+        result, _ = service.build_excel(bundle, settings, previous)
     except ExcelError:
         raise HTTPException(409, "승인한 뒤 상자가 바뀌어 엑셀을 만들 수 없어요. 앱에서 다시 올려 주세요.") from None
     if upload.fingerprint(result.content) != jobs.loads(row.payload).get("sha256"):
