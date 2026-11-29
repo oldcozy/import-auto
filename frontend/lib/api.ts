@@ -588,7 +588,7 @@ export const SHIP_PORTS = [
 export const BUNDLE_STATUS_LABEL: Record<BundleStatus, string> = {
   draft: "모으는 중",
   excel_made: "신청 준비 끝",
-  applied: "에이셉 신청",
+  applied: "신청함",
   arrived: "중국 창고 도착",
   payment_wait: "배송비 결제 대기",
   shipping_paid: "배송비 냄",

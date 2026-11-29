@@ -60,13 +60,17 @@ export default function BundlesPage() {
   const applying = bundles?.filter((b) => APPLY_STATUSES.includes(b.status)) ?? [];
   // 비어 있는 모으는 중 상자가 있으면 새로 만들지 않고 그것을 연다(빈 상자가 계속 생기지 않게)
   const emptyDraft = bundles?.find((b) => b.status === "draft" && b.order_count === 0) ?? null;
-  const later = bundles?.filter((b) => !APPLY_STATUSES.includes(b.status)) ?? [];
+  // 배송내역 카드: 신청한 뒤 아직 안 받은 상자(오는 중)와 받은 상자를 따로 센다
+  const coming = bundles?.filter((b) => b.status !== "draft" && b.status !== "excel_made" && b.status !== "received").length ?? 0;
+  const receivedCount = bundles?.filter((b) => b.status === "received").length ?? 0;
+  // 넣을 물건이 없으면 새 상자를 만들 수 없게 흐리게 한다(모르면 막지 않음)
+  const nothingToAdd = available !== null && available.item_count === 0;
 
   return (
     <main>
       <div className="page-head">
         <h1>배송신청</h1>
-        <Link href="/asap/settings" className="btn ghost small">
+        <Link href="/asap/settings" className="btn small">
           신청 정보
         </Link>
       </div>
@@ -101,7 +105,12 @@ export default function BundlesPage() {
             모으는 중인 상자 열기
           </Link>
         ) : (
-          <button type="button" className="btn primary grow" disabled={busy} onClick={() => create("personal")}>
+          <button
+            type="button"
+            className="btn primary grow"
+            disabled={busy || nothingToAdd}
+            onClick={() => create("personal")}
+          >
             새 상자 만들기
           </button>
         )}
@@ -115,7 +124,11 @@ export default function BundlesPage() {
 
       <section className="section">
         {bundles === null && !error && <p className="muted">불러오는 중…</p>}
-        {bundles !== null && applying.length === 0 && <p className="muted">신청할 상자가 없어요. [새 상자 만들기]를 눌러 아직 안 보낸 물건을 모아요.</p>}
+        {bundles !== null && applying.length === 0 && (
+          <p className="muted">
+            {nothingToAdd ? "신청할 상자가 없어요." : "신청할 상자가 없어요. [새 상자 만들기]를 눌러 아직 안 보낸 물건을 모아요."}
+          </p>
+        )}
         <div className="stack">
           {applying.map((b) => (
             <Link key={b.id} href={`/bundles/${b.id}`} className="card link-card">
@@ -144,11 +157,13 @@ export default function BundlesPage() {
         </div>
       </section>
 
-      {later.length > 0 && (
+      {(coming > 0 || receivedCount > 0) && (
         <section className="section">
           <Link href="/shipments" className="card link-card">
             <strong>배송내역에서 보기</strong>
-            <span className="card-sub">에이셉에 신청한 상자 {later.length}개(창고 사진·배송비·한국 트래킹 넘버)</span>
+            <span className="card-sub">
+              {[coming > 0 && `오는 중 ${coming}개`, receivedCount > 0 && `받은 상자 ${receivedCount}개`].filter(Boolean).join(" · ")}
+            </span>
           </Link>
         </section>
       )}

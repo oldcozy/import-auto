@@ -1,0 +1,14 @@
+/* 에이셉 화면 전용 모양. globals.css(.steps, .thumbs) 위에 얹는다. 공용으로 옮길 때는 메인이 globals.css로 옮긴다. */
+
+/* 단계 칩: 끝난 단계는 칠하고, 지금 기다리는 단계는 테두리만 굵게 + '기다리는 중' */
+.steps > li.done { background: var(--ok); border-color: var(--ok); color: var(--surface); font-weight: 700; }
+.steps > li.waiting { border: 2px solid var(--accent); color: var(--accent); font-weight: 700; padding: 5px 1px; }
+.steps > li .sub { display: block; font-size: 0.7rem; font-weight: 400; }
+
+/* 물건 사진 +N: 마지막(네 번째) 사진 위에 겹친다. 누르면 그 사진이 크게 열린다(pointer-events: none) */
+.photos { position: relative; display: inline-block; max-width: 100%; }
+.more {
+  position: absolute; top: 0; right: 0; width: 72px; height: 72px; border-radius: 8px;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.5); color: #fff; font-weight: 700; font-size: 1.1rem; pointer-events: none;
+}

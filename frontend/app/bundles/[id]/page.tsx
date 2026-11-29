@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import ImageViewer from "../../../components/ImageViewer";
+import Steps from "../../../components/asap/Steps";
 import {
   asapApi,
   PURPOSE_LABEL,
@@ -17,15 +18,6 @@ import {
   type BundleStatus,
   type UploadJob,
 } from "../../../lib/api";
-
-// 칩이 좁아 짧게 쓰고, 두 낱말은 줄바꿈 안 되는 빈칸(\u00a0)으로 잇는다(배송내역 단계 칩과 같은 방식)
-const STEPS: { status: BundleStatus; label: string }[] = [
-  { status: "draft", label: "모으는\u00a0중" },
-  { status: "excel_made", label: "준비\u00a0끝" },
-  { status: "applied", label: "신청" },
-  { status: "arrived", label: "창고\u00a0도착" },
-  { status: "shipping_paid", label: "배송비" },
-];
 
 function message(e: unknown, fallback: string) {
   return e instanceof Error ? e.message : fallback;
@@ -51,9 +43,9 @@ const UPLOAD_VIEW: Record<UploadJob["view"], { label: string; tone: string; help
     tone: "ok",
     help: "신청서를 끝까지 채워 보고 확인만 했어요. 에이셉에는 아직 신청하지 않았어요.",
   },
-  submitted: { label: "신청됨", tone: "ok", help: "" },
+  submitted: { label: "신청함", tone: "ok", help: "에이셉에 신청했어요. 창고에 도착하면 배송내역에서 알려 드려요." },
   already_applied: {
-    label: "이미 신청됨",
+    label: "이미 신청함",
     tone: "warn",
     help: "에이셉 신청 내역에 이 상자의 트래킹 넘버가 이미 있어요. 관리자(아들)에게 알렸어요.",
   },
@@ -67,16 +59,17 @@ const UPLOAD_VIEW: Record<UploadJob["view"], { label: string; tone: string; help
     tone: "error",
     help: "신청은 되지 않았어요. 고친 뒤 신청서 미리 채워 보기부터 다시 할 수 있어요.",
   },
-  failed: { label: "멈춤", tone: "error", help: "" },
-  cancelled: { label: "멈춤(직접 멈춤)", tone: "", help: "" },
+  failed: { label: "멈춤", tone: "error", help: "중간에 멈췄어요. 관리자(아들)에게 알렸어요." },
+  cancelled: { label: "멈춤(직접 멈춤)", tone: "", help: "올리기를 멈췄어요. 다시 할 수 있어요." },
 };
 
+// 어머니에게는 상태에 맞는 고정 문구(view.help)만 보인다. 작업 결과 원문(job.message: GR 번호·에이셉 오류 줄 등)은 관리자에게만.
 function UploadStatus({ job, isAdmin }: { job: UploadJob; isAdmin: boolean }) {
   const view = UPLOAD_VIEW[job.view] ?? UPLOAD_VIEW.needs_check;
   return (
     <div className="card">
       <div className="row">
-        <strong>{job.submit ? "에이셉 신청" : "신청서 미리 채워 보기"}</strong>
+        <strong>{job.submit ? "신청" : "신청서 미리 채워 보기"}</strong>
         <span className={`badge ${view.tone}`}>{view.label}</span>
       </div>
       {isAdmin && job.request_no && (
@@ -84,8 +77,8 @@ function UploadStatus({ job, isAdmin }: { job: UploadJob; isAdmin: boolean }) {
           신청서 번호 <span className="mono">{job.request_no}</span>
         </span>
       )}
-      {job.message && <span className="card-sub">{job.message}</span>}
       {view.help && <span className="card-sub">{view.help}</span>}
+      {isAdmin && job.message && <span className="card-sub">관리자용: {job.message}</span>}
       {isAdmin && job.admin_detail && <span className="card-sub mono">관리자용: {job.admin_detail}</span>}
     </div>
   );
@@ -181,7 +174,7 @@ export default function BundleDetailPage() {
   if (!bundle) {
     return (
       <main>
-        <Link href="/bundles" className="btn ghost small">
+        <Link href="/bundles" className="btn small">
           ‹ 배송신청
         </Link>
         <h1>상자</h1>
@@ -198,7 +191,6 @@ export default function BundleDetailPage() {
 
   const editable = bundle.status === "draft" || bundle.status === "excel_made";
   const { check } = bundle;
-  const stepIndex = STEPS.findIndex((s) => s.status === bundle.status);
   const reason = blockReason(bundle);
   const working = uploadView === "waiting" || uploadView === "running";
   const canSubmit = editable && uploadView === "ready" && bundle.submit_block === "";
@@ -288,7 +280,7 @@ export default function BundleDetailPage() {
 
   return (
     <main>
-      <Link href="/bundles" className="btn ghost small">
+      <Link href="/bundles" className="btn small">
         ‹ 배송신청
       </Link>
       <div className="page-head">
@@ -304,17 +296,7 @@ export default function BundleDetailPage() {
           </>
         )}
       </p>
-      <ol className="steps" aria-label="진행 단계">
-        {STEPS.map((s, i) => (
-          <li
-            key={s.status}
-            className={i < stepIndex ? "done" : i === stepIndex ? "current" : undefined}
-            aria-current={i === stepIndex ? "step" : undefined}
-          >
-            {s.label}
-          </li>
-        ))}
-      </ol>
+      <Steps status={bundle.status} />
       {!editable && (
         <Link href="/shipments" className="card link-card">
           <strong>배송내역에서 보기</strong>
@@ -365,9 +347,9 @@ export default function BundleDetailPage() {
         </div>
       )}
 
-      {/* 에이셉에 올리기(자동 도우미) */}
+      {/* 에이셉에 올리기(자동 도우미). 신청 뒤에는 제목을 '신청'으로 */}
       <section className="section">
-        <h2>에이셉에 올리기</h2>
+        <h2>{editable ? "에이셉에 올리기" : "신청"}</h2>
         {bundle.is_admin && bundle.asap_request_no && (
           <p>
             신청서 번호 <strong className="mono">{bundle.asap_request_no}</strong>
@@ -427,7 +409,7 @@ export default function BundleDetailPage() {
 
       <section className="section">
         <h2>들어간 주문</h2>
-        {bundle.orders.length > 0 && (
+        {editable && bundle.orders.length > 0 && (
           <p className="muted">
             신청 전에 물건 이름과 품목을 한 번 훑어봐 주세요. 이상한 것만 [주문 고치기]에서 고치면 돼요.
           </p>
@@ -439,7 +421,7 @@ export default function BundleDetailPage() {
               <OrderBody order={order} />
               <div className="actions">
                 <Link href={`/orders/${order.id}`} className="btn ghost small">
-                  {order.tracking_problem ? "트래킹 넘버 적기" : "주문 고치기"}
+                  {!editable ? "주문 보기" : order.tracking_problem ? "트래킹 넘버 적기" : "주문 고치기"}
                 </Link>
                 {editable && !working && (
                   <button

@@ -129,7 +129,7 @@ export default function AsapSettingsPage() {
 
   return (
     <main>
-      <Link href="/bundles" className="btn ghost small">
+      <Link href="/bundles" className="btn small">
         ‹ 배송신청
       </Link>
       <div className="page-head">
