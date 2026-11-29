@@ -142,7 +142,7 @@ async function readGroups(body) {
   let cur = null;
   for (let i = 0; i < n; i++) {
     const r = rows.nth(i);
-    const text = await r.innerText();
+    const text = await textWithInputs(r);
     const tds = r.locator(":scope > td");
     const tdn = await tds.count();
     const gr = (text.match(/\bGR\d{6,}\b/) || [])[0];
@@ -173,6 +173,25 @@ function krOf(text) {
   }
   return { kr_carrier: carrier, kr_tracking_nos: nos };
 }
+// 줄(또는 목록) 안 입력칸 값. 입고대기 신청서는 트래킹 넘버가 input value에만 있다(2026-11-29 메인 실제 확인).
+async function inputValues(loc) {
+  const inputs = loc.locator("input");
+  const n = await inputs.count();
+  const vals = [];
+  for (let i = 0; i < n; i++) {
+    const el = inputs.nth(i);
+    let v = "";
+    try { v = await el.inputValue(); } catch (e) { v = (await el.getAttribute("value").catch(() => "")) || ""; }
+    if (v) vals.push(v);
+  }
+  return vals.join(" ");
+}
+// 화면 글 + 입력칸 값
+async function textWithInputs(loc) {
+  const t = await loc.innerText();
+  const v = await inputValues(loc);
+  return v ? t + "\n" + v : t;
+}
 function stageOf(text) {
   let stateText = "";
   for (const w of P.stageWords || []) {
@@ -185,38 +204,54 @@ function stageOf(text) {
 
 _HISTORY_JS = r"""
 // step: history
+// P.attempts번까지 찾는다. [신청하기] 직후에는 에이셉 등록이 늦을 수 있어 못 찾은 번호만 P.waitMs 뒤 다시 찾는다.
 const out = await (async () => {
   const found = [];
-  const none = [];
   const requestNos = [];
-  for (const q of P.searches) {
-    await go(q.url);
-    await settle(15000);
-    const g = await guard();
-    if (g) return { stage: g };
-    // 열린 화면이 그 번호를 트래킹 번호로 찾은 화면인지 확인한다(아니면 화면이 바뀐 것)
-    const find = page.locator('form[name="search"] select[name="find"]');
-    const value = page.locator('form[name="search"] input[name="value"]');
-    if ((await find.count()) !== 1 || (await value.count()) !== 1)
-      return { stage: "search_form_mismatch", reason: "fields_missing" };
-    if ((await find.inputValue()) !== P.find) return { stage: "search_form_mismatch", reason: "find" };
-    if ((await value.inputValue()) !== q.tracking) return { stage: "search_form_mismatch", reason: "value" };
+  let pending = P.searches.slice();
+  let none = [];
+  for (let attempt = 0; attempt < P.attempts && pending.length; attempt++) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, P.waitMs));
+    const last = attempt === P.attempts - 1;
+    const still = [];
+    none = [];
+    for (const q of pending) {
+      await go(q.url);
+      await settle(15000);
+      const g = await guard();
+      if (g) return { stage: g };
+      // 열린 화면이 그 번호를 트래킹 번호로 찾은 화면인지 확인한다(아니면 화면이 바뀐 것)
+      const find = page.locator('form[name="search"] select[name="find"]');
+      const value = page.locator('form[name="search"] input[name="value"]');
+      if ((await find.count()) !== 1 || (await value.count()) !== 1)
+        return { stage: "search_form_mismatch", reason: "fields_missing" };
+      if ((await find.inputValue()) !== P.find) return { stage: "search_form_mismatch", reason: "find" };
+      if ((await value.inputValue()) !== q.tracking) return { stage: "search_form_mismatch", reason: "value" };
 
-    const text = await page.locator("body").innerText();
-    if (text.includes(q.tracking)) {
-      // 창고 메모 괄호가 뒤에 붙을 수 있어 포함 여부로 본다
-      found.push(q.tracking);
-      for (const m of text.match(/\bGR\d{6,}\b/g) || []) if (!requestNos.includes(m)) requestNos.push(m);
-      continue;
+      // 목록 안 입력칸 값도 함께 본다(2026-11-29 실제: 입고대기 신청서는 트래킹 넘버가 input value에만 있다).
+      // 검색칸(form[name="search"])은 목록 밖이라 섞이지 않는다.
+      const listBody = page.locator(P.listBodySelector);
+      const listValues = (await listBody.count()) === 1 ? await inputValues(listBody) : "";
+      const text = (await page.locator("body").innerText()) + "\n" + listValues;
+      if (text.includes(q.tracking)) {
+        // 창고 메모 괄호가 뒤에 붙을 수 있어 포함 여부로 본다
+        found.push(q.tracking);
+        for (const m of text.match(/\bGR\d{6,}\b/g) || []) if (!requestNos.includes(m)) requestNos.push(m);
+        continue;
+      }
+      // 2026-11-27 메인 실제 확인: 결과가 없으면 안내 글 없이 목록 tbody#nt_order_list_member가 비어 있다.
+      const emptyList = (await listBody.count()) === 1 && (await listBody.locator(":scope > *").count()) === 0;
+      const emptyMark = (await page.locator(P.noResultSelectors).count()) > 0;
+      const emptyText = P.noResultPatterns.some((p) => new RegExp(p).test(text));
+      if (!emptyList && !emptyMark && !emptyText) {
+        if (last) return { stage: "no_result_unconfirmed", tracking: q.tracking };
+        still.push(q);
+        continue;
+      }
+      still.push(q);
+      none.push(q.tracking);
     }
-    // 2026-11-27 메인 실제 확인: 결과가 없으면 안내 글 없이 목록 tbody#nt_order_list_member가 비어 있다.
-    // 결과가 있으면 그 안에 tr이 바로 채워져 있었다(나중에 채워지지 않음).
-    const listBody = page.locator(P.listBodySelector);
-    const emptyList = (await listBody.count()) === 1 && (await listBody.locator(":scope > *").count()) === 0;
-    const emptyMark = (await page.locator(P.noResultSelectors).count()) > 0;
-    const emptyText = P.noResultPatterns.some((p) => new RegExp(p).test(text));
-    if (!emptyList && !emptyMark && !emptyText) return { stage: "no_result_unconfirmed", tracking: q.tracking };
-    none.push(q.tracking);
+    pending = still;
   }
   return { stage: "searched", found, none, request_nos: requestNos };
 })();
@@ -378,7 +413,7 @@ def search_url(tracking_no: str, today: date | None = None, find: str = SEARCH_F
     return f"{BASE_URL}{LIST_PATH}?{query}"
 
 
-def history_script(tracking: list[str], today: date | None = None) -> str:
+def history_script(tracking: list[str], today: date | None = None, attempts: int = 1, wait_ms: int = 0) -> str:
     return _script(
         _HISTORY_JS,
         {
@@ -387,6 +422,8 @@ def history_script(tracking: list[str], today: date | None = None) -> str:
             "noResultPatterns": NO_RESULT_PATTERNS,
             "noResultSelectors": NO_RESULT_SELECTORS,
             "listBodySelector": LIST_BODY_SELECTOR,
+            "attempts": attempts,
+            "waitMs": wait_ms,
         },
     )
 
@@ -459,8 +496,14 @@ def _stop_for_guard(stage: str) -> Outcome | None:
     return None
 
 
-def _history(ctx, tracking: list[str]) -> dict:
-    return parse(ctx.aside_repl(history_script(tracking), timeout_s=60 + 30 * len(tracking)))
+# [신청하기] 직후 다시 찾기: 에이셉 등록이 늦을 수 있어 못 찾은 번호만 몇 초 간격으로 더 찾는다(읽기만).
+AFTER_SUBMIT_ATTEMPTS = 4
+AFTER_SUBMIT_WAIT_MS = 5000
+
+
+def _history(ctx, tracking: list[str], attempts: int = 1, wait_ms: int = 0) -> dict:
+    timeout = 60 + 30 * len(tracking) * attempts + (attempts - 1) * wait_ms // 1000
+    return parse(ctx.aside_repl(history_script(tracking, attempts=attempts, wait_ms=wait_ms), timeout_s=timeout))
 
 
 def _state_problems(state: dict, file_name: str) -> list[str]:
@@ -654,7 +697,7 @@ def _after_submit(ctx, tracking: list[str], form: dict) -> Outcome:
             {"stage": "asap_rejected", "errors": errors, "diagnosis": diag, "need_admin": True,
              "admin_detail": "에이셉 오류안내: " + " / ".join(errors)},
         )
-    after = _history(ctx, tracking)
+    after = _history(ctx, tracking, attempts=AFTER_SUBMIT_ATTEMPTS, wait_ms=AFTER_SUBMIT_WAIT_MS)
     found = after.get("found") or []
     request_nos = list(dict.fromkeys([*(form.get("request_nos") or []), *(after.get("request_nos") or [])]))
     request_nos = [n for n in request_nos if REQUEST_NO.fullmatch(n)]
@@ -713,7 +756,7 @@ const out = await (async () => {
     if ((await body.count()) !== 1) return { stage: "list_missing" };
     const rows = body.locator(":scope > tr");
     const n = await rows.count();
-    const text = n ? await body.innerText() : "";
+    const text = n ? await textWithInputs(body) : "";
     // 찾은 줄에 그 신청서 번호나 운송장 번호가 보여야 이 묶음으로 본다
     const mine = n > 0 && q.keys.some((k) => k && text.includes(k));
     if (!mine) { results.push({ bundle_id: q.bundle_id, found: false }); continue; }
@@ -888,7 +931,7 @@ const out = await (async () => {
     const n = await rows.count();
     // 2026-11-27 메인 실제 확인: 결과가 없으면 목록 tbody가 비어 있다
     if (n === 0) { results.push({ tracking: q.tracking, found: false }); continue; }
-    const all = await body.innerText();
+    const all = await textWithInputs(body);
     // 신청서별로 나눠 읽는다(첫 tr: GR·단계·한국 운송장, 다음 tr들: 품목·트레킹번호·신청일/출고일)
     const groups = await readGroups(body);
     const mine = groups.filter((g) => g.header.includes(q.tracking) || g.texts.some((t) => t.includes(q.tracking)));
