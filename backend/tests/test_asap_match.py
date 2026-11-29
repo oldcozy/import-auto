@@ -177,6 +177,7 @@ def test_old_shipment_goes_to_received(ready):
     ]))
     bundles = bundle_rows()
     assert [x.status for x in bundles] == ["received", "received", "shipped"]
+    assert bundles[2].shipped_at is None
     assert bundles[0].shipped_at.date().isoformat() == old and bundles[0].received_at is not None
     # 배송내역 '받은 것'에 보인다
     data = client.get("/api/shipments").json()
@@ -361,3 +362,53 @@ def test_status_from_rules():
     assert match.status_from("출고완료", [], datetime(2026, 11, 22).date(), today) == "shipped"  # 딱 7일
     assert match.status_from("출고완료", [], datetime(2026, 11, 21).date(), today) == "received"
     assert match.status_from("배송완료", [], None, today) == "received"
+
+
+# ---------------------------------------------------------------- 출고일(2026-11-29 실제 실행에서 못 읽었던 것)
+
+
+def test_real_ship_date_makes_received_with_that_date(ready):
+    client = ready
+    a = make_order(pdd_order_no="A", tracking_no="SF0000000000001")
+    job_id, _ = start(client)
+    send(client, job_id, result([found([a], "GR261107000002", ship_date="2026-11-09")]))
+    [bundle] = bundle_rows()
+    if datetime.now() - datetime(2026, 11, 9) > timedelta(days=7):
+        assert bundle.status == "received"
+    assert bundle.shipped_at == datetime(2026, 11, 9)
+
+
+def test_unknown_ship_date_leaves_shipped_at_empty(ready):
+    client = ready
+    a = make_order(pdd_order_no="A", tracking_no="SF0000000000001")
+    job_id, _ = start(client)
+    send(client, job_id, result([found([a], GR1, ship_date="")]))
+    [bundle] = bundle_rows()
+    assert bundle.status == "shipped"
+    assert bundle.shipped_at is None and bundle.arrived_at is None  # 지금 시각을 실제 날짜처럼 넣지 않는다
+    assert client.get("/api/shipments").json()["active"][0]["shipped_at"] is None
+    # '받았나요?'는 찾은 시각부터 7일 뒤
+    with SessionLocal() as s:
+        user = s.query(models.User).filter_by(username="mom").one()
+        b = s.get(models.Bundle, bundle.id)
+        assert status.receive_check_since(b) == b.created_at
+        soon = [i["title"] for i in status.shipment_todo(s, user, b.created_at + timedelta(days=2))]
+        later = [i["title"] for i in status.shipment_todo(s, user, b.created_at + timedelta(days=8))]
+    assert "한국으로 오는 중이에요" in soon and "물건을 받았나요?" in later
+
+
+def test_status_read_sets_real_ship_date_only(ready):
+    with SessionLocal() as s:
+        owner = s.query(models.User).filter_by(username="mom").one()
+        b = models.Bundle(owner_id=owner.id, bundle_no="261101-1", status="applied", asap_request_no=GR1,
+                          applied_at=datetime(2026, 11, 1))
+        s.add(b)
+        s.flush()
+        now = datetime(2026, 11, 20)
+        assert status.apply_read(s, b, status.clean_read({"found": True, "state_text": "출고완료"}), now) == "shipped"
+        assert b.shipped_at is None  # 출고일을 못 읽으면 비워 둔다
+        assert status.receive_check_since(b) == datetime(2026, 11, 1)  # 앱에서 올린 묶음은 신청한 시각
+        status.apply_read(s, b, status.clean_read({"found": True, "state_text": "출고완료", "ship_date": "2026-11-09"}), now)
+        assert b.shipped_at == datetime(2026, 11, 9)
+        status.apply_read(s, b, status.clean_read({"found": True, "state_text": "출고완료", "ship_date": "11/09"}), now)
+        assert b.shipped_at == datetime(2026, 11, 9)  # 모양이 다르면 무시

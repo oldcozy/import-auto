@@ -131,11 +131,12 @@ def _new_bundle(session: Session, owner_id: int, found: dict, now: datetime) -> 
         kr_carrier=found["kr_carrier"],
         kr_tracking_no=",".join(kr),
         asap_synced_at=now,
+        created_at=now,  # 찾은 시각(서버 시각). 출고일을 모를 때 '받았나요?' 기준(status.receive_check_since)
     )
     if status.rank(new) >= status.rank("arrived"):
-        bundle.arrived_at = shipped_at or now
+        bundle.arrived_at = shipped_at  # 입고 시각은 모른다. 출고일이 있으면 그 이전이므로 출고일로 둔다.
     if status.rank(new) >= status.rank("shipped"):
-        bundle.shipped_at = shipped_at or now
+        bundle.shipped_at = shipped_at  # 출고일을 못 읽었으면 비워 둔다(지금 시각은 실제 출고일처럼 보인다)
     if new == "received":
         bundle.received_at = now
     session.add(bundle)

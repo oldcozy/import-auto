@@ -8,7 +8,7 @@
 
 import json
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -148,7 +148,23 @@ def clean_read(raw: dict) -> dict:
         "kr_carrier": _text(raw.get("kr_carrier"), 50),
         "kr_tracking_nos": list(dict.fromkeys(numbers))[:5],
         "request_nos": list(dict.fromkeys(request_nos))[:5],
+        "ship_date": ship_date_of(raw.get("ship_date")),
     }
+
+
+def ship_date_of(value) -> date | None:
+    """연결기가 읽은 출고일(YYYY-MM-DD). 모양이 다르면 None."""
+    text = str(value or "").strip()
+    if not re.fullmatch(r"20\d\d-\d\d-\d\d", text):
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
+def day_start(day: date) -> datetime:
+    return datetime.combine(day, datetime.min.time())
 
 
 def apply_read(session: Session, bundle: models.Bundle, read: dict, now: datetime) -> str | None:
@@ -172,6 +188,8 @@ def apply_read(session: Session, bundle: models.Bundle, read: dict, now: datetim
         bundle.kr_tracking_no = ",".join(read["kr_tracking_nos"])
     if read["request_nos"] and not bundle.asap_request_no:
         bundle.asap_request_no = ",".join(read["request_nos"])
+    if read.get("ship_date"):
+        bundle.shipped_at = day_start(read["ship_date"])  # 에이셉 화면의 실제 출고일
 
     new = status_for(read["state_text"])
     if new is None and read["kr_tracking_nos"]:
@@ -181,9 +199,18 @@ def apply_read(session: Session, bundle: models.Bundle, read: dict, now: datetim
     bundle.status = new
     if rank(new) >= rank("arrived") and bundle.arrived_at is None:
         bundle.arrived_at = now
-    if new == "shipped" and bundle.shipped_at is None:
-        bundle.shipped_at = now
+    # 출고일을 못 읽었으면 shipped_at은 비워 둔다(지금 시각을 넣으면 실제 출고일처럼 보인다).
+    # '받았나요?'는 receive_check_since()로 판단한다.
     return new
+
+
+def receive_check_since(bundle: models.Bundle) -> datetime | None:
+    """'받았나요?'를 물을 기준 시각: 실제 출고일, 없으면 에이셉에서 찾은 시각(찾은 묶음), 없으면 신청한 시각."""
+    if bundle.shipped_at:
+        return bundle.shipped_at
+    if bundle.found_in_asap and bundle.created_at:
+        return bundle.created_at
+    return bundle.applied_at
 
 
 def storage_deadline(bundle: models.Bundle, now: datetime | None = None) -> datetime:
@@ -333,7 +360,8 @@ def shipment_todo(session: Session, user: models.User, now: datetime | None = No
                 }
             )
         elif b.status == "shipped":
-            if b.shipped_at and now - b.shipped_at >= timedelta(days=RECEIVE_CHECK_DAYS):
+            since = receive_check_since(b)
+            if since and now - since >= timedelta(days=RECEIVE_CHECK_DAYS):
                 items.append({"title": "물건을 받았나요?", "detail": f"{name} · 받았으면 [받았어요]", "url": "/shipments", "level": "action"})
             else:
                 items.append({"title": "한국으로 오는 중이에요", "detail": name, "url": "/shipments", "level": "wait"})

@@ -188,7 +188,7 @@ def test_js_reads_request_state_and_ship_date(tmp_path):
     assert out["stage"] == "read"
     first, second = out["results"]
     assert first["found"] is True and first["request_nos"] == [GR1]
-    assert first["state_text"] == "출고완료" and first["ship_date"] == "2026-11-08"
+    assert first["state_text"] == "출고완료" and first["ship_date"] == ""  # 출고일은 신청일/출고일 칸에서만 읽는다
     assert first["kr_carrier"] == "CJ대한통운" and first["kr_tracking_nos"] == ["000000000001"]
     assert second == {"tracking": "YT0000000000003", "found": False}
 
@@ -213,3 +213,58 @@ def test_js_stage_word_with_spaces(tmp_path):
     out = run_match_js(tmp_path, {"SF0000000000001": {"rows": rows}}, ["SF0000000000001"])
     first = out["results"][0]
     assert first["state_text"] == "미트레킹 입고대기" and first["ship_date"] == "" and first["kr_tracking_nos"] == []
+
+
+# 실제 신청 내역 모양(2026-11-29 메인이 읽기만 해서 확인). 한 신청서가 tr 여러 개를 쓴다.
+# 첫 tr: td 하나(GR·단계·한국 택배사와 운송장 여러 개·통관번호), 다음 tr: td 4개(창고 코드 / 품목·트레킹번호 /
+# 신청일·점선 div·출고일 / 수취인·무게·배송비), 마지막 빈 tr. 값은 모두 가짜.
+def real_rows(gr: str, tracking: list[str], ship: str, state: str = "출고완료", kr=("000000000011", "000000000012")) -> list:
+    head = f"[배송대행 ] {gr} {state} 신청서조회 " + (f"CJ대한통운 {' '.join(kr)} " if kr else "") + "통관번호 P000000000000"
+    rows = [{"cells": [head]}]
+    for i, t in enumerate(tracking):
+        rows.append({"cells": [
+            "웨이하이 SH0000001 복사",
+            f"품목 {i + 1} golf bag {t}(已验11.8大件2)",
+            f'<!-- 신청일 --> 2026-11-07 09:40:52 <div style="border-top:1px dotted #ccc"></div> {ship} ',
+            "받는분(가짜) 3.2kg 27,450KRW",
+        ]})
+    rows.append({"cells": [""]})
+    return rows
+
+
+@needs_node
+def test_js_real_list_shape(tmp_path):
+    rows = real_rows("GR261107000001", ["SF0000000000009"], "2026-11-01") + real_rows(
+        "GR261107000002", ["SF0000000000001", "SF0000000000002"], "2026-11-09"
+    )
+    out = run_match_js(tmp_path, {"SF0000000000001": {"rows": rows}}, ["SF0000000000001"])
+    first = out["results"][0]
+    assert first["found"] is True
+    assert first["request_nos"] == ["GR261107000002"]  # 그 번호가 있는 신청서만
+    assert first["state_text"] == "출고완료"
+    assert first["ship_date"] == "2026-11-09"  # 점선 div 뒤 날짜(신청일 2026-11-07이 아님)
+    assert first["kr_carrier"] == "CJ대한통운"
+    assert first["kr_tracking_nos"] == ["000000000011", "000000000012"]  # 통관번호는 잡지 않는다
+    assert "P000000000000" not in json.dumps(out)
+
+
+@needs_node
+def test_js_real_list_not_shipped_yet(tmp_path):
+    rows = real_rows("GR261107000003", ["SF0000000000001"], "", state="입고완료", kr=())
+    out = run_match_js(tmp_path, {"SF0000000000001": {"rows": rows}}, ["SF0000000000001"])
+    first = out["results"][0]
+    assert first["request_nos"] == ["GR261107000003"] and first["state_text"] == "입고완료"
+    assert first["ship_date"] == "" and first["kr_tracking_nos"] == [] and first["kr_carrier"] == ""
+
+
+def test_real_shape_result_passes_ship_date(fake):
+    read = {"stage": "read", "results": [
+        found("SF0000000000001", "GR261107000002", ship_date="2026-11-09", kr_tracking_nos=["000000000011", "000000000012"]),
+        found("JT0000000000002", "GR261107000002", ship_date="2026-11-09"),
+        {"tracking": "YT0000000000003", "found": False},
+    ]}
+    body = run(fake, {"match": [read]})
+    r = body["result"]
+    assert [f["ship_date"] for f in r["found"]] == ["2026-11-09", "2026-11-09"]
+    assert r["found"][0]["kr_tracking_nos"] == ["000000000011", "000000000012"]
+    assert "신청서 1개" in body["message"]
