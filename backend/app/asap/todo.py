@@ -49,7 +49,7 @@ def asap_todo(session: Session, user: models.User) -> list[dict]:
             items.append(
                 {"title": "에이셉에 신청됐는지 확인이 필요해요", "detail": f"{name} · 아들에게 알렸어요", "url": url, "level": "warn"}
             )
-        elif view in ("failed", "already_applied"):
+        elif view in ("failed", "already_applied", "rejected"):
             items.append(
                 {"title": "에이셉 신청서 채우기가 멈췄어요", "detail": name, "url": url, "level": "warn", "button": "상자 보기"}
             )

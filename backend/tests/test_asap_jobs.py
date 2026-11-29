@@ -508,3 +508,33 @@ def test_form_script_records_after_click():
     code = asap_jobs.form_script(FILE_BYTES, FILE_NAME, submit=True)
     assert "framenavigated" in code and "went_action" in code and "text_head" in code
     assert params_of(code)["actionPath"] == "/elpisaction/action_ship.php"
+
+
+REJECTED_TEXT = (
+    "배송대행 엑셀등록\n오류안내\n3행 품목번호[General] 입력오류\n4행 품목번호[General] 입력오류\n"
+    "5행 받는분 P123456789012 입력오류\n확인 후 신청해주세요.\n받는분 홍길동 010-1234-5678"
+)
+
+
+def test_asap_rejection_is_failed_with_error_lines(fake):
+    clicked = {**CLICKED, "request_nos": [], "path": "/service/service_03_excel.php", "text_head": REJECTED_TEXT}
+    body = fake.run({"history": [NOT_FOUND], "form": [clicked]}, job=make_job(submit=True))
+    assert body["status"] == "failed"  # 확인 필요가 아니라 실패(등록 안 된 것이 확실)
+    r = body["result"]
+    assert r["stage"] == "asap_rejected" and r["need_admin"] is True
+    assert r["errors"][:2] == ["3행 품목번호[General] 입력오류", "4행 품목번호[General] 입력오류"]
+    assert len(r["errors"]) == 3
+    dumped = json.dumps(body, ensure_ascii=False)
+    for secret in ("P123456789012", "홍길동", "010-1234-5678"):
+        assert secret not in dumped
+    assert body["message"] == asap_jobs.REJECTED_MESSAGE
+    assert "오류안내" in r["admin_detail"]
+    assert fake.steps() == ["history", "form"]  # 거절이면 신청 내역을 다시 찾지 않는다
+
+
+def test_rejected_lines_limits_and_ignores_normal_pages():
+    assert asap_jobs.rejected_lines("신청이 완료되었습니다") == []
+    many = "오류안내\n" + "\n".join(f"{n}행 품목번호[General] 입력오류" for n in range(3, 20))
+    assert len(asap_jobs.rejected_lines(many)) == 10
+    one_line = "오류안내 3행 품목번호[General] 입력오류 4행 품목번호[General] 입력오류 확인 후 신청해주세요."
+    assert asap_jobs.rejected_lines(one_line) == ["오류안내 3행 품목번호[General] 입력오류", "4행 품목번호[General] 입력오류"]

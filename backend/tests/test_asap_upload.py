@@ -428,3 +428,21 @@ def test_confirm_not_in_asap_is_admin_only_and_allows_retry(ready):
     assert client.post(f"/api/bundles/{b['id']}/upload").status_code == 200
     # 확인 필요가 아니면 누를 수 없다
     assert client.post(f"/api/bundles/{b['id']}/upload/not-in-asap").status_code == 400
+
+
+def test_asap_rejected_shows_and_allows_retry(ready):
+    client, b = ready
+    client.put("/api/asap/settings", json={"auto_submit": True})
+    client.post(f"/api/bundles/{b['id']}/upload")
+    job = claim(client)
+    send(client, job["id"], "failed",
+         {"stage": "asap_rejected", "errors": ["3행 품목번호[General] 입력오류"], "need_admin": True,
+          "admin_detail": "에이셉 오류안내: 3행 품목번호[General] 입력오류"},
+         "에이셉이 신청서를 받지 않았어요. 아들에게 알렸어요.")
+    detail = client.get(f"/api/bundles/{b['id']}").json()
+    assert detail["upload"]["view"] == "rejected"
+    assert detail["upload"]["admin_detail"] == ""  # 어머니에게는 오류 줄을 보이지 않는다
+    assert detail["upload_block"] == ""  # 바로 다시 할 수 있다
+    assert len(jobs_of(b["id"])) == 1  # 자동으로 다시 하지 않는다
+    _make_admin()
+    assert "General" in client.get(f"/api/bundles/{b['id']}").json()["upload"]["admin_detail"]

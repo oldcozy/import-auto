@@ -398,7 +398,7 @@ def test_excel_success(logged_in):
     assert sheet.nrows == 5
     for row in rows:
         assert cell(sheet, row, "B") == b["bundle_no"]
-        assert cell(sheet, row, "H") == 29
+        assert cell(sheet, row, "H") == "29"
         assert cell(sheet, row, "AN") == FAKE_CUSTOMS_NO
         assert cell(sheet, row, "AF") == "홍길동"
         assert cell(sheet, row, "AH") == "01234"
@@ -406,9 +406,9 @@ def test_excel_success(logged_in):
     assert [cell(sheet, row, "U") for row in rows] == ["SF0000000001", "SF0000000001", "YT0000000002"]
     assert [cell(sheet, row, "V") for row in rows] == ["000000-000000001", "000000-000000001", "000000-000000002"]
     # 중국 내 배송비는 첫 물건 줄에만
-    assert [cell(sheet, row, "AB") for row in rows] == [5, 0, 0]
+    assert [cell(sheet, row, "AB") for row in rows] == ["5.00", "0.00", "0.00"]
     assert [cell(sheet, row, "O") for row in rows] == ["Cotton T-shirt 1", "Cotton T-shirt 2", "Cotton T-shirt 1"]
-    assert cell(sheet, 2, "R") == 25.5
+    assert cell(sheet, 2, "R") == "25.50"
 
     detail = logged_in.get(f"/api/bundles/{b['id']}").json()
     assert detail["status"] == "excel_made"
@@ -464,7 +464,7 @@ def test_ports_alternate(logged_in):
 
     assert logged_in.get(f"/api/bundles/{a['id']}").json()["effective_ship_method"] == 29
     ra = logged_in.post(f"/api/bundles/{a['id']}/excel")
-    assert cell(sheet_of(ra.content), 2, "H") == 29
+    assert cell(sheet_of(ra.content), 2, "H") == "29"
 
     # a는 엑셀만 받았고 신청 전이라 b의 기준이 되지 않는다
     assert logged_in.get(f"/api/bundles/{b['id']}").json()["effective_ship_method"] == 29
@@ -473,7 +473,7 @@ def test_ports_alternate(logged_in):
     detail_b = logged_in.get(f"/api/bundles/{b['id']}").json()
     assert detail_b["effective_ship_method"] == 31 and detail_b["previous_ship_method_name"] == "해운인천"
     rb = logged_in.post(f"/api/bundles/{b['id']}/excel")
-    assert cell(sheet_of(rb.content), 2, "H") == 31
+    assert cell(sheet_of(rb.content), 2, "H") == "31"
 
     # 엑셀을 받은 상자는 항구가 고정된다(b를 받아도 a는 그대로)
     with SessionLocal() as s:
@@ -486,4 +486,4 @@ def test_chosen_port_is_used(logged_in):
     add(logged_in, b["id"], make_order())
     logged_in.put(f"/api/bundles/{b['id']}", json={"ship_method": 31})
     r = logged_in.post(f"/api/bundles/{b['id']}/excel")
-    assert cell(sheet_of(r.content), 2, "H") == 31
+    assert cell(sheet_of(r.content), 2, "H") == "31"
