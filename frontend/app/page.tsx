@@ -6,7 +6,7 @@ import PushSetup from "../components/PushSetup";
 import { api, type HomeItem, type HomeState } from "../lib/api";
 
 // 처음 화면(2026-11-29 사용자: 어머니가 알아보기 쉽게 필요한 것만).
-// 위에서부터 인사·할 일 수 → 막힘 알림 → 지금 할 일(서버가 순서를 정함) → 도우미가 하는 중(접힘) → 오는 중 → 고르기 → 알림·로그아웃.
+// 위에서부터 인사·할 일 수 → 막힘 알림 → 지금 할 일(서버가 순서를 정함) → 도우미가 하는 중(접힘) → 오는 중 → 고르기 → 알림 켜기. 로그아웃은 맨 위 오른쪽(AppBar, 2026-11-29 사용자).
 // 기능별 할 일은 각 담당이 /api/home에 등록한다.
 
 function TodoCard({ item }: { item: HomeItem }) {
@@ -41,11 +41,6 @@ export default function Home() {
       clearInterval(timer);
     };
   }, []);
-
-  async function logout() {
-    await api.logout().catch(() => {});
-    window.location.replace("/login");
-  }
 
   const todos = home?.items.filter((i) => i.level !== "wait") ?? [];
   const waiting = home?.items.filter((i) => i.level === "wait") ?? [];
@@ -115,11 +110,6 @@ export default function Home() {
 
       <section className="section">
         <PushSetup />
-        <div className="actions">
-          <button type="button" className="btn ghost small" onClick={logout}>
-            로그아웃
-          </button>
-        </div>
       </section>
     </main>
   );
