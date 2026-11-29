@@ -550,8 +550,10 @@ def handle_import_result(session: Session, job: models.Job, status: str, result:
         common.tell(session, job.owner_id, "새 주문을 가져왔어요", f"새 주문 {created}건", "/orders")
     owner = session.get(models.User, job.owner_id)
     if owner is not None:
-        if (created or tracking) and has_unmatched(session, job.owner_id):
+        if has_unmatched(session, job.owner_id):
             # 이미 에이셉에 신청한 주문일 수 있다. 찾기는 asap_match(asap 담당)가 하고, 진행 중이면 그것을 쓴다.
+            # 이번 묶음의 새 주문 수(totals)와 상관없이 본다: 앞 묶음에서 들어왔거나 중간에 다시 시작해 totals가 0이어도
+            # 찾아보지 않은 주문이 남지 않게(2026-11-29 실제: 마지막 묶음 created 0으로 24건이 남음).
             jobs.enqueue(session, owner, common.ASAP_MATCH_KIND, {})
         # 찾기 뒤에 돈다(연결기는 오래된 작업부터 하나씩 한다). 채울 물건은 작업을 시작할 때 고른다(못 찾은 주문만).
         fill.enqueue_if_needed(session, owner)
