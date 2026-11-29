@@ -622,9 +622,38 @@ def diagnosis_line(diag: dict) -> str:
     return " · ".join(parts)
 
 
+# [신청하기] 뒤 에이셉이 신청서를 거절한 화면(2026-11-29 실제): 같은 주소에
+# '오류안내 / 3행 품목번호[General] 입력오류 / … / 확인 후 신청해주세요.' 거절이면 아무것도 등록되지 않는다.
+_REJECT_MARK = re.compile(r"오류\s*안내")
+_REJECT_LINE = re.compile(r"\d+\s*행.{0,80}?입력\s*오류")
+REJECTED_MESSAGE = "에이셉이 신청서를 받지 않았어요. 아들에게 알렸어요."
+
+
+def rejected_lines(text: str) -> list[str]:
+    """거절 화면이면 오류 줄(최대 10줄, 개인정보 가림), 아니면 빈 목록."""
+    text = text or ""
+    if not _REJECT_MARK.search(text):
+        return []
+    lines = []
+    for line in re.split(r"\n|(?<=입력오류)\s+|(?<=입력 오류)\s+", text):
+        line = re.sub(r"\s+", " ", line).strip()
+        if _REJECT_LINE.search(line):
+            lines.append(redact(line)[:160])
+    return list(dict.fromkeys(lines))[:10]
+
+
 def _after_submit(ctx, tracking: list[str], form: dict) -> Outcome:
     """[신청하기]를 누른 뒤: 신청 내역에서 이 묶음 트래킹 번호를 모두 찾아야 '신청됨'."""
     diag = submit_diagnosis(form)
+    errors = rejected_lines(str(form.get("text_head") or ""))
+    if errors:
+        # 에이셉이 거절했으니 등록된 것이 없다: failed(다시 미리 채워 보기·신청 가능). 자동으로 다시 하지 않는다.
+        return Outcome(
+            "failed",
+            REJECTED_MESSAGE,
+            {"stage": "asap_rejected", "errors": errors, "diagnosis": diag, "need_admin": True,
+             "admin_detail": "에이셉 오류안내: " + " / ".join(errors)},
+        )
     after = _history(ctx, tracking)
     found = after.get("found") or []
     request_nos = list(dict.fromkeys([*(form.get("request_nos") or []), *(after.get("request_nos") or [])]))

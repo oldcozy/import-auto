@@ -54,9 +54,16 @@ class ShipOrderExcel:
     ship_methods: dict[str, int] = field(default_factory=dict)  # 묶음번호 → 운송방법
 
 
-def _money(value: Decimal) -> float | int:
-    d = Decimal(value)
-    return int(d) if d == d.to_integral_value() else float(d)
+# 숫자 칸도 모두 글자로 쓴다(2026-11-29 실제): 에이셉은 [신청하기] 뒤 서버에서 엑셀을 읽는데, xlwt로 쓴 숫자 칸
+# (서식 General)을 값 대신 서식 이름 'General'로 읽어 '3행 품목번호[General] 입력오류'로 신청서를 거절했다.
+def _money(value: Decimal) -> str:
+    """돈은 소수 둘째 자리까지 글자로: '68.00'."""
+    return f"{Decimal(value):.2f}"
+
+
+def _int_text(value) -> str:
+    """정수 칸(운송방법·부가서비스·품목번호·수량)을 글자로. 비면 빈 글자(쓰지 않음)."""
+    return "" if value is None or value == "" else str(int(value))
 
 
 def build_personal_ship_order(
@@ -95,13 +102,13 @@ def build_personal_ship_order(
         for item in bundle.items:
             values = {
                 "B": str(bundle.bundle_no),
-                "H": method,
-                "L": SERVICE_GENERAL_CHECK,
+                "H": _int_text(method),
+                "L": _int_text(SERVICE_GENERAL_CHECK),
                 "O": item.name_en.strip(),
                 "P": item.hs_name,
-                "Q": item.hs_no,
+                "Q": _int_text(item.hs_no),
                 "R": _money(item.unit_price_cny),
-                "S": item.qty,
+                "S": _int_text(item.qty),
                 "T": item.url,
                 "U": normalize_tracking_no(item.tracking_no),
                 "V": item.order_no,

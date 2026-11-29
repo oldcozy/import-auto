@@ -84,7 +84,7 @@ def test_writes_one_row_per_item_with_recipient_on_every_row():
     assert sheet.nrows == 4
     for row in (2, 3):
         assert cell(sheet, row, "B") == "7"
-        assert cell(sheet, row, "H") == 29
+        assert cell(sheet, row, "H") == "29"
         assert cell(sheet, row, "L") == "113"
         assert cell(sheet, row, "M") == ""  # 개인통관: 출고 부가서비스 없음
         assert cell(sheet, row, "AF") == "홍길동"
@@ -96,17 +96,17 @@ def test_writes_one_row_per_item_with_recipient_on_every_row():
             assert cell(sheet, row, letters) == ""
 
     assert cell(sheet, 2, "O") == "Cotton T-shirt"
-    assert cell(sheet, 2, "Q") == 1234
-    assert cell(sheet, 2, "R") == 25.5
-    assert cell(sheet, 2, "S") == 1
+    assert cell(sheet, 2, "Q") == "1234"
+    assert cell(sheet, 2, "R") == "25.50"
+    assert cell(sheet, 2, "S") == "1"
     assert cell(sheet, 2, "U") == "SF0000000001"
     assert cell(sheet, 2, "V") == "000000-000000001"
     assert cell(sheet, 2, "X") == "黑色"
     assert cell(sheet, 2, "Y") == "M"
     assert cell(sheet, 2, "AE") == "사이즈 라벨 사진"
     assert cell(sheet, 3, "O") == "Wool scarf"
-    assert cell(sheet, 3, "R") == 40
-    assert cell(sheet, 3, "S") == 2
+    assert cell(sheet, 3, "R") == "40.00"
+    assert cell(sheet, 3, "S") == "2"
 
 
 def test_ship_method_alternates_from_previous_bundle():
@@ -118,7 +118,7 @@ def test_ship_method_alternates_from_previous_bundle():
     result = build(bundles, previous_ship_method=29)
     assert result.ship_methods == {"1": 31, "2": 29, "3": 31}
     sheet = sheet_of(result.content)
-    assert [cell(sheet, r, "H") for r in (2, 3, 4)] == [31, 29, 31]
+    assert [cell(sheet, r, "H") for r in (2, 3, 4)] == ["31", "29", "31"]
 
 
 def test_person_can_override_ship_method_and_next_bundle_alternates_from_it():
@@ -149,8 +149,8 @@ def test_over_duty_free_limit_only_warns():
     assert any("150달러" in w for w in over.warnings)
     # 금액은 그대로 적는다(낮추지 않는다)
     sheet = sheet_of(over.content)
-    assert cell(sheet, 2, "R") == 500
-    assert cell(sheet, 2, "AB") == 80
+    assert cell(sheet, 2, "R") == "500.00"
+    assert cell(sheet, 2, "AB") == "80.00"
     assert sheet.nrows == 3  # 묶음을 쪼개지 않는다
 
 
@@ -263,3 +263,13 @@ def test_output_is_real_xls():
     result = build([Bundle("1", [item()])])
     assert result.content[:8] == bytes.fromhex("D0CF11E0A1B11AE1")  # OLE2(BIFF8)
     xlrd.open_workbook(file_contents=io.BytesIO(result.content).getvalue())
+
+
+def test_number_columns_are_text_cells():
+    """2026-11-29 실제: 숫자 칸(서식 General)을 에이셉이 'General'로 읽어 '3행 품목번호[General] 입력오류'로 거절했다.
+    운송방법·부가서비스·품목번호·단가·수량·현지운송료를 모두 글자 칸으로 쓴다."""
+    bundle = Bundle("7", [item(unit_price_cny=Decimal("68"), qty=3)])
+    sheet = sheet_of(build([bundle]).content)
+    for letters in ("H", "L", "Q", "R", "S", "AB"):
+        assert sheet.cell_type(2, col(letters)) == xlrd.XL_CELL_TEXT, letters
+    assert cell(sheet, 2, "R") == "68.00" and cell(sheet, 2, "S") == "3"

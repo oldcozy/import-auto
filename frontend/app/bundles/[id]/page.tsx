@@ -62,6 +62,11 @@ const UPLOAD_VIEW: Record<UploadJob["view"], { label: string; tone: string; help
     tone: "error",
     help: "신청까지 됐는지 몰라요. 다시 올리지 마세요. 관리자(아들)에게도 알렸어요.",
   },
+  rejected: {
+    label: "에이셉이 안 받음",
+    tone: "error",
+    help: "신청은 되지 않았어요. 고친 뒤 신청서 미리 채워 보기부터 다시 할 수 있어요.",
+  },
   failed: { label: "멈춤", tone: "error", help: "" },
   cancelled: { label: "멈춤(직접 멈춤)", tone: "", help: "" },
 };

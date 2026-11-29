@@ -546,7 +546,16 @@ export type BundleDetail = BundleSummary & {
 export type UploadJob = {
   id: number;
   status: "queued" | "running" | "done" | "failed" | "needs_check" | "cancelled";
-  view: "waiting" | "running" | "ready" | "submitted" | "already_applied" | "needs_check" | "failed" | "cancelled";
+  view:
+    | "waiting"
+    | "running"
+    | "ready"
+    | "submitted"
+    | "already_applied"
+    | "rejected"
+    | "needs_check"
+    | "failed"
+    | "cancelled";
   submit: boolean;
   message: string;
   /** [신청하기]를 누른 뒤 기록(창 글·주소·화면 글). 관리자에게만 오고 어머니에게는 빈 글자 */

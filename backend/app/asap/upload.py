@@ -71,6 +71,7 @@ def unknown_submit(job: models.Job | None) -> bool:
 
 
 STAGE_ADMIN_NOT_FOUND = "admin_not_found"  # 관리자가 에이셉 신청 내역에 없다고 확인함
+STAGE_REJECTED = "asap_rejected"  # [신청하기] 뒤 에이셉이 '오류안내'로 거절함(등록 안 됨)
 
 
 def mark_not_in_asap(session: Session, job: models.Job, admin: models.User) -> None:
@@ -123,6 +124,8 @@ def result_notice(bundle: models.Bundle, job: models.Job, status: str, result: d
         return "확인이 필요해요", f"{name}: 에이셉에 신청됐는지 몰라요. 관리자(아들)에게도 알렸어요."
     if status == "failed" and stage == STAGE_ALREADY:
         return "이미 신청된 상자예요", f"{name}: 에이셉 신청 내역에 이미 있어서 올리지 않았어요."
+    if status == "failed" and stage == STAGE_REJECTED:
+        return "에이셉이 신청서를 받지 않았어요", f"{name}: 아들에게 알렸어요."
     if status == "failed":
         reason = (job.message or "").strip()
         if result.get("need_admin"):
@@ -155,6 +158,8 @@ def job_state(job: models.Job | None) -> dict | None:
         view = "cancelled"
     elif job.status == "failed" and stage == STAGE_ALREADY:
         view = "already_applied"
+    elif job.status == "failed" and stage == STAGE_REJECTED:
+        view = "rejected"
     elif job.status == "failed":
         view = "failed"
     else:
