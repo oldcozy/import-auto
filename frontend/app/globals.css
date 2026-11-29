@@ -100,7 +100,7 @@ code { font-size: 0.85em; overflow-wrap: anywhere; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 700; }
 .btn.danger { color: #c0392b; border-color: var(--error-line); }
 .btn.ghost { border-color: transparent; background: transparent; }
-.btn.small { min-height: 36px; padding: 0 12px; font-size: 0.9rem; }
+.btn.small { min-height: var(--tap); padding: 0 12px; font-size: 0.9rem; } /* 작은 글씨여도 누르는 곳은 48px(2026-11-29 디자인 점검) */
 .btn.grow { flex: 1; }
 .btn:disabled { opacity: 0.55; cursor: default; }
 .actions { display: flex; gap: 8px; margin: 16px 0; }
