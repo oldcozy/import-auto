@@ -5,6 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import ImageViewer from "../../../components/ImageViewer";
 import OrderForm from "../../../components/pdd/OrderForm";
+import RetryPay from "../../../components/pdd/RetryPay";
 import { displayName, wonText } from "../../../components/pdd/names";
 import { PURPOSE_LABEL, pddApi, type Order } from "../../../lib/api";
 
@@ -109,6 +110,17 @@ export default function EditOrderPage() {
             </div>
           )}
           <OrderView order={order} />
+          {order.can_retry_pay && (
+            <div className="notice warn" role="note">
+              <p>결제하지 않고 멈췄어요. 다시 결제하거나 고르기로 되돌려 다시 골라요.</p>
+              <RetryPay
+                orderId={order.id}
+                onDone={() => {
+                  router.push("/pick");
+                }}
+              />
+            </div>
+          )}
           {order.excel_missing.length > 0 && !order.applied && (
             <div className="notice warn" role="note">
               <p>영문 이름·품목이 비었어요. [고치기]를 눌러 채워 주세요. 채워야 배송신청을 할 수 있어요.</p>

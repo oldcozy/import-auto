@@ -206,6 +206,8 @@ def _order_out(order: models.Order, paying: set[int] | frozenset = frozenset()) 
         "needs_fields": fill.needs_fields(order),
         # 비어 있지 않으면 고치기·지우기를 막는다(화면은 이 문구를 보인다).
         "locked_reason": PAY_LOCKED if _pay_locked(order, paying) else "",
+        # 결제를 누르지 않고 멈춘 고르기 주문(checkout.pay_retryable과 같은 규칙): [다시 결제하기]·[고르기로 되돌리기]
+        "can_retry_pay": order.status == "failed" and order.source == "pick" and order.approved_total_cny is not None,
         "created_at": _iso(order.created_at),
         "updated_at": _iso(order.updated_at),
     }
@@ -263,6 +265,8 @@ def list_orders(
         query = query.where(models.Order.purpose == purpose)
     if status:
         query = query.where(models.Order.status == status)
+    else:  # [고르기로 되돌리기]로 취소한 주문서는 목록에 보이지 않는다
+        query = query.where(models.Order.status != "cancelled")
     if unbundled:
         # 묶음이 없는 주문만. 이미 신청한 주문은 asap_match가 찾아 묶음(applied 이후)에 넣으므로 여기서 빠진다
         query = query.where(models.Order.bundle_id.is_(None))
@@ -293,7 +297,9 @@ def create_order(
 def order_counts(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
     """거르기 단추 건수(목록 거르기와 같은 기준): 전체, 운송장 기다림, 영문 이름·품목 비었음(fill.needs_fields), 묶음 안 됨."""
     rows = session.scalars(
-        select(models.Order).where(models.Order.owner_id == user.id).options(*_load_options())
+        select(models.Order)
+        .where(models.Order.owner_id == user.id, models.Order.status != "cancelled")
+        .options(*_load_options())
     ).all()
     return {
         "all": len(rows),

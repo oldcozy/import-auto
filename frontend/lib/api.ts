@@ -171,6 +171,8 @@ export type Order = Omit<OrderInput, "items"> & {
   excel_missing: string[];
   /** 비어 있지 않으면 고치기·지우기를 막는다(결제 진행 중·결과 확인 필요). 서버가 준 이유 문구 */
   locked_reason: string;
+  /** 결제를 누르지 않고 멈춘 고르기 주문: [다시 결제하기]·[고르기로 되돌리기]를 보인다 */
+  can_retry_pay: boolean;
   /** manual(사람이 적음) / pick(앱 고르기·결제) / import(핀둬둬에서 가져옴) */
   source: "manual" | "pick" | "import";
   /** 핀둬둬 Track order 배송 상태 글 */
@@ -217,6 +219,10 @@ export const pddApi = {
   updateOrder: (id: number, body: OrderInput) =>
     request<Order>(`/api/orders/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   deleteOrder: (id: number) => request<void>(`/api/orders/${id}`, { method: "DELETE" }),
+  /** 결제를 누르지 않고 멈춘 주문: 같은 승인 내용으로 다시 결제 작업(150달러·설정은 서버가 다시 본다) */
+  retryPay: (id: number) => request<{ ok: boolean }>(`/api/orders/${id}/retry-pay`, { method: "POST" }),
+  /** 결제를 누르지 않고 멈춘 주문: 후보를 고르기 목록으로 되돌리고 주문서는 취소 */
+  backToPick: (id: number) => request<{ ok: boolean }>(`/api/orders/${id}/back-to-pick`, { method: "POST" }),
 
   // 핀둬둬에서 가져오기(docs/tasks/pdd-import.md)
   importState: () => request<ImportState>("/api/pdd/import"),
@@ -352,6 +358,8 @@ export type PickOrder = {
   status: string;
   pdd_order_no: string;
   paid_total_cny: string | null;
+  /** 결제를 누르지 않고 멈춤: [다시 결제하기]·[고르기로 되돌리기] */
+  can_retry?: boolean;
   pay_job: {
     id: number;
     status: AgentJob["status"];

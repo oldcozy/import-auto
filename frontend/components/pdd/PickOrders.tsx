@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { PickOrder } from "../../lib/api";
 import { STOPPED_TEXT } from "./AgentNotice";
 import { displayName } from "./names";
+import RetryPay from "./RetryPay";
 
 // 승인해서 만든 주문서와 Aside 결제 작업 상태.
 
@@ -33,7 +34,14 @@ function payState(o: PickOrder): { badge: string; cls: string; text: string } {
   return { badge: "진행 중", cls: "", text: "" };
 }
 
-export default function PickOrders({ orders, isAdmin = false }: { orders: PickOrder[]; isAdmin?: boolean }) {
+type Props = {
+  orders: PickOrder[];
+  isAdmin?: boolean;
+  /** [다시 결제하기]·[고르기로 되돌리기] 뒤에 화면을 새로 읽는다 */
+  onChanged?: () => void;
+};
+
+export default function PickOrders({ orders, isAdmin = false, onChanged }: Props) {
   return (
     <section className="section">
       <h2>결제한 것·결제 중</h2>
@@ -41,7 +49,8 @@ export default function PickOrders({ orders, isAdmin = false }: { orders: PickOr
         {orders.map((o) => {
           const s = payState(o);
           return (
-            <Link key={o.order_id} href={`/orders/${o.order_id}`} className="card link-card">
+            <div key={o.order_id} className="stack">
+            <Link href={`/orders/${o.order_id}`} className="card link-card">
               <div className="title-wrap">{displayName(o)}</div>
               <span className="card-sub">
                 {o.option ? `${o.option} · ` : ""}
@@ -62,6 +71,8 @@ export default function PickOrders({ orders, isAdmin = false }: { orders: PickOr
                 <span className="card-sub muted">관리자용: 결제 화면 탭은 Aside 브라우저에 남아 있어요.</span>
               )}
             </Link>
+            {o.can_retry && <RetryPay orderId={o.order_id} onDone={() => onChanged?.()} />}
+            </div>
           );
         })}
       </div>

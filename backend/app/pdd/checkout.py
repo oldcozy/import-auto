@@ -145,6 +145,8 @@ def _pick_orders(session: Session, pick: models.PickRequest) -> dict:
                 "status": o.status,
                 "pdd_order_no": o.pdd_order_no,
                 "paid_total_cny": _money(o.paid_total_cny) if o.paid_total_cny is not None else None,
+                # 결제를 누르지 않고 멈춘 주문: [다시 결제하기]·[고르기로 되돌리기]를 보인다
+                "can_retry": pay_retryable(o),
                 "pay_job": {
                     "id": job.id,
                     "status": job.status,
@@ -285,6 +287,73 @@ def checkout(
     session.commit()
     session.expire_all()
     return pick_mod.state(session, user, pick_mod._own_pick(session, user, pick.id))
+
+
+# ---------------------------------------------------------------- 멈춘 결제 다시 하기(2026-11-29 실제 시험에서 찾은 빈틈)
+#
+# 결제 대조에서 멈춘 주문(status=failed)은 결제를 누르지 않은 것만이다(_apply_pay_result: 허락 전 실패, 또는 허락 뒤
+# 누르기 전 재대조에서 clicked=false). 눌렀을 수 있는 주문은 needs_check라서 여기서 절대 다루지 않는다.
+# - POST /api/orders/{id}/retry-pay   → 같은 승인 내용(상품·옵션·수량·승인 총액)으로 새 pdd_pay. 150달러·설정은 다시 본다.
+# - POST /api/orders/{id}/back-to-pick → 후보를 다시 고르기 목록(new)으로, 주문서는 cancelled.
+
+
+def pay_retryable(order: models.Order) -> bool:
+    """결제를 누르지 않고 멈춘 고르기 주문인가(needs_check·paid·진행 중은 아님)."""
+    return order.status == "failed" and order.source == "pick" and order.approved_total_cny is not None
+
+
+def _own_retryable(session: Session, user: models.User, order_id: int) -> models.Order:
+    order = session.get(models.Order, order_id)
+    if order is None or order.owner_id != user.id:
+        raise HTTPException(404, "주문을 찾지 못했어요")
+    if not pay_retryable(order):
+        raise HTTPException(409, "결제를 누르지 않고 멈춘 주문만 다시 할 수 있어요.")
+    existing = pay_jobs_for(session, user.id).get(order.id)
+    if existing is not None and existing.status in jobs.ACTIVE:
+        raise HTTPException(409, "이 주문서의 결제 작업이 이미 진행 중이에요.")
+    return order
+
+
+@router.post("/orders/{order_id}/retry-pay")
+def retry_pay(order_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    order = _own_retryable(session, user, order_id)
+    last = pay_jobs_for(session, user.id).get(order.id)
+    before = jobs.loads(last.payload) if last else {}
+    approved = order.approved_total_cny
+    if not before.get("url") or not before.get("goods_id") or _money(approved) != before.get("approved_total_cny"):
+        raise HTTPException(409, "처음 승인한 내용을 찾지 못했어요. [고르기로 되돌리기]로 다시 골라 주세요.")
+    if not user.aside_profile:
+        raise HTTPException(400, "이 계정의 Aside 브라우저 프로필이 정해지지 않았어요. 관리자에게 알려 주세요.")
+    rate = usd_per_cny()
+    if order.purpose == "personal":  # 150달러 규칙을 지금 환율로 다시 본다
+        if rate <= 0:
+            raise HTTPException(400, "환율 설정이 없어 150달러 한도를 확인할 수 없어요. 관리자에게 알려 주세요.")
+        if approved * rate >= DUTY_FREE_USD:
+            raise HTTPException(400, f"개인용은 한 번 결제가 {DUTY_FREE_USD:.0f}달러 미만이어야 해요.")
+    # status=failed는 결제를 누르지 않았다는 뜻이다(위 설명). 한 번만 결제 표시를 지우고 승인 상태로 되돌린다.
+    order.pay_attempted_at = None
+    order.status = "approved"
+    order.note = f"{order.note}\n다시 결제하기({jobs.now():%m-%d %H:%M})".strip()
+    keep = {k: before[k] for k in ("url", "goods_id", "title", "option", "qty", "unit_price_cny", "approved_total_cny",
+                                    "purpose") if k in before}
+    enqueue_pay(session, user, order, get_settings(session, user).auto_pay,
+                {**keep, "usd_per_cny": str(rate), "duty_free_usd": str(DUTY_FREE_USD)})
+    session.commit()
+    return {"ok": True, "order_id": order.id}
+
+
+@router.post("/orders/{order_id}/back-to-pick")
+def back_to_pick(order_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
+    order = _own_retryable(session, user, order_id)
+    cand = session.scalar(select(models.Candidate).where(models.Candidate.order_id == order.id))
+    if cand is None or cand.owner_id != user.id:
+        raise HTTPException(409, "고르기 목록에서 온 주문이 아니에요.")
+    cand.status = "new"
+    cand.order_id = None
+    order.status = "cancelled"
+    order.note = f"{order.note}\n고르기로 되돌림({jobs.now():%m-%d %H:%M})".strip()
+    session.commit()
+    return {"ok": True, "pick_id": cand.pick_id}
 
 
 # ---------------------------------------------------------------- 연결기: Pay Now 직전 허락

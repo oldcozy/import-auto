@@ -103,10 +103,14 @@ def aside(tmp_path, monkeypatch):
         def scenario(self, **steps):
             scenario.write_text(json.dumps(steps, ensure_ascii=False), encoding="utf-8")
 
-        def calls(self):
+        def all_calls(self):
             if not log.exists():
                 return []
             return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+        def calls(self):
+            # 결제 작업 맨 앞 'tabs'(열려 있던 탭 id 읽기, 클릭 없음)는 빼고 본다. 그 단계는 all_calls()로 따로 본다.
+            return [c for c in self.all_calls() if c["step"] != "tabs"]
 
         def steps(self):
             return [c["step"] for c in self.calls()]
@@ -779,3 +783,59 @@ def test_browser_option_found_matches_python(tmp_path):
     proc = subprocess.run([NODE, str(path)], capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout.strip()) == [ok for *_, ok in OPTION_CASES]
+
+
+# ---------------------------------------------------------------- 앞 시험이 남긴 결제 화면 탭(2026-11-29 재시험: 탭 2개로 멈춤)
+
+
+def test_pay_reads_open_tabs_first_and_ignores_them(aside):
+    aside.scenario(tabs=[{"stage": "tabs", "ids": ["OLD-1", "OLD-2"]}], exec=[OPENED],
+                   read=[{**TAB, "stage": "read", "readings": readings()}])
+    out = run(FakeApi(pay_job(pay=False)), aside.bin)
+    assert out["status"] == "done"
+    steps = [c["step"] for c in aside.all_calls()]
+    assert steps == ["tabs", "exec", "read"]  # exec 전에 탭 목록을 읽는다
+    tabs_code = aside.all_calls()[0]["code"]
+    assert "listBrowserTabs()" in tabs_code and ".click(" not in tabs_code and "attachBrowserTab" not in tabs_code.split(
+        "// step: tabs")[1]
+    read_code = aside.calls()[1]["code"]
+    assert '"oldTabIds": ["OLD-1", "OLD-2"]' in read_code
+
+
+def test_pay_without_tab_list_still_works(aside):
+    aside.scenario(tabs=[{"repl_error": "boom"}], exec=[OPENED], read=[{**TAB, "stage": "read", "readings": readings()}])
+    out = run(FakeApi(pay_job(pay=False)), aside.bin)
+    assert out["status"] == "done" and '"oldTabIds": []' in aside.calls()[1]["code"]
+
+
+TAB_CASES = [
+    # (열려 있던 탭 id, 지금 탭 목록, 붙는 탭 id 또는 None, 센 수)
+    (["OLD"], [{"targetId": "OLD", "url": "https://mobile.pinduoduo.com/order_checkout.html?goods_id=1"},
+               {"targetId": "NEW", "url": "https://mobile.pinduoduo.com/order_checkout.html?goods_id=1001"}], "NEW", 1),
+    (["OLD"], [{"targetId": "OLD", "url": "https://mobile.pinduoduo.com/order_checkout.html?goods_id=1"}], None, 0),
+    ([], [{"targetId": "A", "url": "https://mobile.pinduoduo.com/order_checkout.html?x=1"},
+          {"targetId": "B", "url": "https://mobile.pinduoduo.com/order_checkout.html?x=2"}], None, 2),
+    (["OLD"], [{"targetId": "OLD", "url": "https://mobile.pinduoduo.com/confirm"},
+               {"targetId": "N1", "url": "https://mobile.pinduoduo.com/confirm?a"},
+               {"targetId": "N2", "url": "https://mobile.pinduoduo.com/confirm?b"}], None, 2),
+]
+
+
+@pytest.mark.skipif(NODE is None, reason="node가 없어요")
+def test_browser_find_checkout_tab_only_new(tmp_path):
+    """findCheckoutTab()을 가짜 listBrowserTabs로 돌린다: 옛 탭은 빼고, 새 결제 화면 탭이 정확히 1개일 때만 붙는다."""
+    results = []
+    for old, tabs, _, _ in TAB_CASES:
+        params = {"targetId": "", "checkoutUrl": "", "checkoutPattern": pdd_jobs.CHECKOUT_PATTERN, "oldTabIds": old}
+        script = (f"const P = {json.dumps(params)};\nasync function listBrowserTabs() {{ return {json.dumps(tabs)}; }}\n"
+                  + pdd_jobs._TAB_JS + "\nconsole.log(JSON.stringify(await findCheckoutTab()));\n")
+        path = tmp_path / f"tab{len(results)}.mjs"
+        path.write_text(script, encoding="utf-8")
+        proc = subprocess.run([NODE, str(path)], capture_output=True, text=True, encoding="utf-8", timeout=30)
+        assert proc.returncode == 0, proc.stderr
+        results.append(json.loads(proc.stdout.strip()))
+    for got, (_, _, want_id, count) in zip(results, TAB_CASES):
+        if want_id:
+            assert got["found"] is True and got["targetId"] == want_id
+        else:
+            assert got == {"found": False, "count": count}
