@@ -46,7 +46,7 @@ export default function Home() {
   const todos = home?.items.filter((i) => i.level !== "wait") ?? [];
   const waiting = home?.items.filter((i) => i.level === "wait") ?? [];
   const shipping = home?.shipping;
-  const coming = shipping ? shipping.in_china + shipping.to_korea : 0;
+  const coming = shipping ? shipping.waiting + shipping.in_warehouse + shipping.to_korea : 0;
 
   return (
     <main>
@@ -93,7 +93,8 @@ export default function Home() {
             <strong>오는 중인 상자 {coming}개</strong>
             <span className="card-sub">
               {[
-                shipping.in_china > 0 && `중국 창고 쪽 ${shipping.in_china}개`,
+                shipping.waiting > 0 && `창고 도착 기다림 ${shipping.waiting}개`,
+                shipping.in_warehouse > 0 && `창고에 있음 ${shipping.in_warehouse}개`,
                 shipping.to_korea > 0 && `한국으로 오는 중 ${shipping.to_korea}개`,
               ]
                 .filter(Boolean)

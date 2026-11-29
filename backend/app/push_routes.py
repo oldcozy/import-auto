@@ -102,7 +102,8 @@ def shipping_summary(session: Session, user: models.User) -> dict:
     ).all()
     counts = {status: n for status, n in rows}
     return {
-        "in_china": sum(counts.get(s, 0) for s in ("applied", "arrived", "payment_wait", "shipping_paid")),
+        "waiting": counts.get("applied", 0),  # 신청함, 창고 도착 기다림
+        "in_warehouse": sum(counts.get(s, 0) for s in ("arrived", "payment_wait", "shipping_paid")),
         "to_korea": counts.get("shipped", 0),
     }
 

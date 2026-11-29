@@ -105,7 +105,7 @@ def test_home_orders_by_priority_and_counts_shipping(client, db):
         body = client.get("/api/home").json()
         titles = [i["title"] for i in body["items"] if i["source"] == "test_p"]
         assert titles == ["배송비", "받았나요", "번호 없음"]
-        assert body["shipping"] == {"in_china": 2, "to_korea": 1}
+        assert body["shipping"] == {"waiting": 1, "in_warehouse": 1, "to_korea": 1}
     finally:
         push_routes._todo_sources.pop("test_p", None)
 

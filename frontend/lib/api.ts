@@ -96,7 +96,7 @@ export type HomeState = {
   user: { display_name: string; is_admin: boolean };
   items: HomeItem[];
   /** 에이셉에 신청한 뒤 아직 안 받은 상자 수 */
-  shipping: { in_china: number; to_korea: number };
+  shipping: { waiting: number; in_warehouse: number; to_korea: number };
   agent: { online: boolean; last_seen_seconds_ago: number | null };
   has_profile: boolean;
   push_enabled: boolean;
