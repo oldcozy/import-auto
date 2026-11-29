@@ -81,10 +81,22 @@ export const api = {
 };
 
 /** 처음 화면 할 일 한 줄. level: action(할 일) / warn(문제) / wait(기다림) */
-export type HomeItem = { source: string; title: string; detail?: string; url?: string; level?: "action" | "warn" | "wait" };
+export type HomeItem = {
+  source: string;
+  title: string;
+  detail?: string;
+  url?: string;
+  level?: "action" | "warn" | "wait";
+  /** 같은 level 안 순서(서버가 이미 줄 세움) */
+  priority?: number;
+  /** 카드 단추 글(예: "사진 보기") */
+  button?: string;
+};
 export type HomeState = {
   user: { display_name: string; is_admin: boolean };
   items: HomeItem[];
+  /** 에이셉에 신청한 뒤 아직 안 받은 상자 수 */
+  shipping: { in_china: number; to_korea: number };
   agent: { online: boolean; last_seen_seconds_ago: number | null };
   has_profile: boolean;
   push_enabled: boolean;
