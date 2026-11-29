@@ -204,12 +204,12 @@ def test_agent_bad_position_values_are_dropped(aside):
 # ---------------------------------------------------------------- 영문 이름·품목 채우기(pdd_fill)
 
 
-def add_order(no, checked=True, bundle_status=None, name_en="", hs_no=None, edited="[]", status="paid"):
+def add_order(no, checked=True, bundle_status=None, name_en="", hs_no=None, edited="[]", status="paid", name_ko="이름 있음"):
     with SessionLocal() as s:
         o = models.Order(owner_id=user_of(s).id, status=status, pdd_order_no=no, tracking_no="SF0000000001",
                          asap_checked_at=datetime(2026, 11, 29) if checked else None)
         o.items.append(models.OrderItem(title=f"물건 {no}", unit_price_cny=Decimal("1"), qty=1, name_en=name_en,
-                                        hs_no=hs_no, color="黑色", edited_fields=edited))
+                                        hs_no=hs_no, color="黑色", edited_fields=edited, name_ko=name_ko))
         if bundle_status:
             b = models.Bundle(owner_id=o.owner_id, bundle_no=f"B-{no}", status=bundle_status)
             s.add(b)
@@ -233,7 +233,7 @@ def test_fill_targets_only_unmatched_recent_orders(ready, monkeypatch):
         s.commit()
     job = claim(ready, fill.KIND)
     got = ready.get(f"/api/agent/pdd/fill/{job['id']}", headers=AGENT).json()["items"]
-    assert got == [{"item_id": want, "title": "물건 261120-000000000000001", "option": "黑色"}]
+    assert got == [{"item_id": want, "title": "물건 261120-000000000000001", "option": "黑色", "need": ["name_en", "hs_no"]}]
     # 다시 물어도 같은 물건
     assert ready.get(f"/api/agent/pdd/fill/{job['id']}", headers=AGENT).json()["items"] == got
     assert ready.get(f"/api/agent/pdd/fill/{job['id']}").status_code == 401
@@ -259,6 +259,95 @@ def test_fill_not_queued_when_nothing_missing(ready):
     add_order("261120-000000000000005", name_en="bag", hs_no=4202)
     with SessionLocal() as s:
         assert fill.enqueue_if_needed(s, user_of(s)) is None
+
+
+def test_fill_name_ko_for_every_order_including_received(ready, monkeypatch):
+    """한국어 이름은 에이셉에서 받은 주문·오래된 주문까지 채운다(원문 제목만). 사람이 고친 칸은 덮지 않는다."""
+    monkeypatch.setattr(fill.jobs, "now", lambda: datetime(2026, 11, 29, 9, 0))
+    both = add_order("261120-000000000000001", name_ko="")  # 못 찾음: 영문·품목·한국어 이름 모두
+    received = add_order("261120-000000000000003", bundle_status="received", name_en="bag", hs_no=4202, name_ko="")
+    old = add_order("250101-000000000000004", name_ko="")
+    add_order("261120-000000000000005", name_en="bag", hs_no=4202, name_ko="", edited='["name_ko"]')  # 사람이 비움
+    with SessionLocal() as s:
+        assert fill.enqueue_if_needed(s, user_of(s)) is not None
+        s.commit()
+    job = claim(ready, fill.KIND)
+    got = {i["item_id"]: i["need"] for i in ready.get(f"/api/agent/pdd/fill/{job['id']}", headers=AGENT).json()["items"]}
+    assert got == {both: ["name_en", "hs_no", "name_ko"], received: ["name_ko"], old: ["name_ko"]}
+    result = {"stage": "filled", "items": [
+        {"item_id": both, "name_ko": "골프 가방", "name_en": "golf bag", "hs_no": 4202},
+        {"item_id": received, "name_ko": "핸드백", "hs_no": 1111, "name_en": "x"},  # 맡긴 칸(name_ko)만 받는다
+        {"item_id": old, "name_ko": "bag only"},  # 한글이 없으면 받지 않는다
+    ]}
+    ready.post(f"/api/agent/jobs/{job['id']}/result", json={"status": "done", "result": result}, headers=AGENT)
+    with SessionLocal() as s:
+        assert s.get(models.OrderItem, both).name_ko == "골프 가방"
+        assert json.loads(s.get(models.OrderItem, both).ai_filled) == ["hs_no", "name_en", "name_ko"]
+        r = s.get(models.OrderItem, received)
+        assert (r.name_ko, r.hs_no, r.name_en) == ("핸드백", 4202, "bag")
+        assert s.get(models.OrderItem, old).name_ko == ""
+    # 화면에서 고친 한국어 이름은 edited_fields에 들어가 다시 덮지 않는다
+    order_id = ready.get("/api/orders").json()
+    target = next(o for o in order_id if o["items"][0]["id"] == both)
+    item = {k: target["items"][0][k] for k in ("title", "name_en", "hs_no", "unit_price_cny", "qty", "color", "name_ko")}
+    item["name_ko"] = "내 골프백"
+    body = {"tracking_no": target["tracking_no"], "items": [item]}
+    got = ready.put(f"/api/orders/{target['id']}", json=body).json()
+    assert got["items"][0]["name_ko"] == "내 골프백"
+    with SessionLocal() as s:
+        assert "name_ko" in json.loads(s.get(models.Order, target["id"]).items[0].edited_fields)
+
+
+def test_stopped_job_text_hidden_from_mom(ready, sent):
+    """멈춘 작업의 원문은 관리자에게만. 어머니 화면·알림에는 '잠시 멈췄어요. 아들에게 알렸어요.'"""
+    raw = "연결기를 다시 켜는 사이에 끊김(메인)"
+    ready.post("/api/pdd/import")
+    job = claim(ready)
+    ready.post(f"/api/agent/jobs/{job['id']}/result", json={"status": "failed", "message": raw, "result": {}},
+               headers=AGENT)
+    view = ready.get("/api/pdd/import").json()["job"]
+    assert view["message"] == common.STOPPED and "admin_detail" not in view
+    assert raw not in json.dumps(sent, ensure_ascii=False)
+    with SessionLocal() as s:
+        user_of(s).is_admin = True
+        s.commit()
+    assert ready.get("/api/pdd/import").json()["job"]["admin_detail"] == raw
+
+
+def test_order_total_krw_from_config(ready):
+    add_order("TEST-ORDER-0001")
+    order = ready.get("/api/orders").json()[0]
+    # 물건 ¥1 × 1개, config.krw_per_cny(기본 190) → 10원 단위
+    assert order["total_cny"] == "1.00" and order["total_krw"] == 190
+
+
+def test_agent_prompts_ask_short_korean_name(aside):
+    for prompt in (pdd_jobs.pick_prompt("가방", 5), pdd_jobs.cart_prompt(), pdd_jobs.import_prompt({"mode": "full"})):
+        assert "name_ko" in prompt and "6~15자" in prompt
+    fill_text = pdd_jobs.fill_prompt([{"item_id": 3, "title": "高尔夫球包", "need": ["name_ko"]}])
+    assert "item_id 3: 高尔夫球包 [채울 칸: name_ko]" in fill_text and "name_ko" in fill_text
+
+
+def test_fill_continues_in_chunks_and_stops_when_nothing_filled(ready, monkeypatch):
+    monkeypatch.setattr(fill.jobs, "now", lambda: datetime(2026, 11, 29, 9, 0))
+    for n in range(fill.MAX_ITEMS + 5):
+        add_order(f"261120-0000000000{n:05d}", bundle_status="received", name_en="bag", hs_no=1, name_ko="")
+    with SessionLocal() as s:
+        fill.enqueue_if_needed(s, user_of(s))
+        s.commit()
+    job = claim(ready, fill.KIND)
+    items = ready.get(f"/api/agent/pdd/fill/{job['id']}", headers=AGENT).json()["items"]
+    assert len(items) == fill.MAX_ITEMS
+    # 하나만 채우고 나머지는 못 채움 → 이어 채우는 작업은 못 채운 것을 빼고 남은 5개만
+    result = {"stage": "filled", "items": [{"item_id": items[0]["item_id"], "name_ko": "가방"}]}
+    ready.post(f"/api/agent/jobs/{job['id']}/result", json={"status": "done", "result": result}, headers=AGENT)
+    nxt = claim(ready, fill.KIND)
+    assert nxt is not None and len(nxt["payload"]["skip"]) == fill.MAX_ITEMS - 1
+    rest = ready.get(f"/api/agent/pdd/fill/{nxt['id']}", headers=AGENT).json()["items"]
+    assert len(rest) == 5
+    # 하나도 못 채우면 더 이어 가지 않는다(끝없이 돌지 않게)
+    ready.post(f"/api/agent/jobs/{nxt['id']}/result", json={"status": "done", "result": {"items": []}}, headers=AGENT)
+    assert claim(ready, fill.KIND) is None
 
 
 class FillApi(FakeApi):

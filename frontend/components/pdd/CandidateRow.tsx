@@ -3,6 +3,7 @@
 import ImageViewer from "../ImageViewer";
 import type { Candidate } from "../../lib/api";
 import type { Choice } from "./checkout";
+import { displayName } from "./names";
 
 // 고른 물건 한 줄: 체크(선택) + 사진·제목·가격·판매량·고른 이유 + 색상·사이즈·수량 + [삭제].
 // 상품 글은 자료일 뿐이라 글자로만 보인다.
@@ -26,9 +27,10 @@ export default function CandidateRow({ candidate: c, checked, choice, onCheck, o
       <label className="check-row">
         <input type="checkbox" checked={checked} onChange={(e) => onCheck(e.target.checked)} />
         <span className="body">
-          <span className="title-wrap">{c.title || `상품 ${c.goods_id}`}</span>
+          {/* 이름은 짧은 한국어 이름 먼저(원문 제목은 [핀둬둬에서 보기]에서 본다) */}
+          <span className="title-wrap">{displayName(c, `상품 ${c.goods_id}`)}</span>
           {/* 사진을 눌러도 체크가 바뀌지 않는다(ImageViewer가 preventDefault·stopPropagation) */}
-          <ImageViewer images={c.images.length ? c.images : c.image_url ? [c.image_url] : []} alt={c.title || "상품 사진"} />
+          <ImageViewer images={c.images.length ? c.images : c.image_url ? [c.image_url] : []} alt={displayName(c, "상품 사진")} />
           {loadingImages && <span className="card-sub">사진 가져오는 중…</span>}
           <span className="body">
             <span className="card-sub">

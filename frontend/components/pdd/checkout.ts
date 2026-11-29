@@ -1,6 +1,7 @@
 // [결제하기] 전에 화면에서 미리 보는 계산. 최종 판단은 서버(checkout)가 한다.
 
 import type { Candidate, PickState, Purpose } from "../../lib/api";
+import { displayName } from "./names";
 
 export type Choice = { option: string; qty: string };
 
@@ -42,7 +43,7 @@ export function estimate(chosen: Candidate[], choices: Record<number, Choice>, s
 }
 
 function names(list: Candidate[]): string {
-  const shown = list.slice(0, 3).map((c) => c.title || c.goods_id);
+  const shown = list.slice(0, 3).map((c) => displayName(c, c.goods_id));
   return list.length > 3 ? `${shown.join(", ")} 외 ${list.length - 3}개` : shown.join(", ");
 }
 

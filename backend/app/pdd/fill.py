@@ -1,4 +1,7 @@
-"""영문 이름·품목 채우기(pdd_fill): 영문상품명(name_en)·품목번호(hs_no)를 자동 도우미가 채운다.
+"""영문 이름·품목 채우기(pdd_fill): 영문상품명(name_en)·품목번호(hs_no)와 짧은 한국어 이름(name_ko)을 도우미가 채운다.
+
+한국어 이름(2026-11-29 사용자): 어머니 화면에 보일 6~15자 이름. 모든 주문(에이셉에서 찾아 받은 것 포함)의 빈 칸을
+원문 제목만 보고 짓는다(핀둬둬·에이셉을 열지 않음). 물건마다 채울 칸(need)을 연결기에 함께 준다.
 
 왜 따로 하나(2026-11-29 사용자 요청 4, 비용)
 - 가져오기는 주문 목록·운송장만 읽는다. 오래된 주문은 대부분 이미 에이셉으로 받은 것이라 asap_match가 찾아
@@ -35,6 +38,8 @@ KIND = "pdd_fill"
 MAX_ITEMS = 30
 FILL_DAYS = 60
 NAME_EN_RE = re.compile(r"^[ -~]{1,200}$")
+HANGUL_RE = re.compile(r"[가-힣]")  # 한국어 이름에는 한글이 하나 이상 있어야 한다
+NAME_KO_MAX = 30
 ORDER_DATE_RE = re.compile(r"^(\d{2})(\d{2})(\d{2})-")
 
 
@@ -58,6 +63,7 @@ def order_date(order_no: str) -> date | None:
 
 
 def _missing(item: models.OrderItem) -> list[str]:
+    """비었고 사람이 고친 칸이 아닌 영문 이름·품목번호."""
     edited = set(_load_list(item.edited_fields))
     out = []
     if not item.name_en.strip() and "name_en" not in edited:
@@ -65,6 +71,11 @@ def _missing(item: models.OrderItem) -> list[str]:
     if item.hs_no is None and "hs_no" not in edited:
         out.append("hs_no")
     return out
+
+
+def _missing_ko(item: models.OrderItem) -> bool:
+    """짧은 한국어 이름(name_ko)이 비었고 사람이 고친 칸이 아니며, 지을 원문 제목이 있다."""
+    return not item.name_ko.strip() and "name_ko" not in _load_list(item.edited_fields) and bool(item.title.strip())
 
 
 def _orders(session: Session, owner_id: int, checked_only: bool) -> list[models.Order]:
@@ -103,17 +114,46 @@ def needs_fields(order: models.Order) -> bool:
     return day is None or day >= jobs.now().date() - timedelta(days=FILL_DAYS)
 
 
+def _ko_orders(session: Session, owner_id: int) -> list[models.Order]:
+    """한국어 이름은 화면에 보이는 모든 주문에 짓는다(에이셉에서 찾아 받은 주문 포함). 원문 제목만 쓰므로 싸다."""
+    return list(session.scalars(
+        select(models.Order)
+        .where(models.Order.owner_id == owner_id)
+        .options(selectinload(models.Order.items))
+        .order_by(models.Order.pdd_order_no.desc(), models.Order.id.desc())
+    ))
+
+
+def targets(session: Session, owner_id: int, skip: set[int] | frozenset = frozenset()) -> list[tuple[models.OrderItem, list[str]]]:
+    """지금 채울 (물건, 채울 칸). 영문 이름·품목은 에이셉에서 못 찾은 최근 주문만, 한국어 이름은 모든 주문.
+    skip: 앞 작업에서 맡겼는데 못 채운 물건(이어 채울 때 다시 맡기지 않는다)."""
+    out: list[tuple[models.OrderItem, list[str]]] = []
+    seen: set[int] = set()
+    for order in _orders(session, owner_id, checked_only=True):
+        for item in order.items:
+            need = _missing(item) + (["name_ko"] if _missing_ko(item) else [])
+            if item.id not in skip and _missing(item):
+                out.append((item, need))
+                seen.add(item.id)
+    for order in _ko_orders(session, owner_id):
+        for item in order.items:
+            if item.id not in skip and item.id not in seen and _missing_ko(item):
+                out.append((item, ["name_ko"]))
+    return out[:MAX_ITEMS]
+
+
 def target_items(session: Session, owner_id: int) -> list[models.OrderItem]:
-    """지금 채울 물건(asap_match에서 못 찾은 주문만)."""
-    items = [i for o in _orders(session, owner_id, checked_only=True) for i in o.items if _missing(i)]
-    return items[:MAX_ITEMS]
+    """지금 채울 물건(영문 이름·품목은 에이셉에서 못 찾은 주문만, 한국어 이름은 모든 주문)."""
+    return [item for item, _ in targets(session, owner_id)]
 
 
-def enqueue_if_needed(session: Session, user: models.User) -> models.Job | None:
-    """빈 칸이 있는 결제 주문이 있으면 줄 세운다(찾기 전이라도: 대상은 작업을 시작할 때 고른다). 진행 중이면 그것."""
-    if not any(_missing(i) for o in _orders(session, user.id, checked_only=False) for i in o.items):
+def enqueue_if_needed(session: Session, user: models.User, payload: dict | None = None) -> models.Job | None:
+    """빈 칸이 있으면 줄 세운다(찾기 전이라도: 대상은 작업을 시작할 때 고른다). 진행 중이면 그것."""
+    en = any(_missing(i) for o in _orders(session, user.id, checked_only=False) for i in o.items)
+    ko = any(_missing_ko(i) for o in _ko_orders(session, user.id) for i in o.items)
+    if not (en or ko):
         return None
-    return jobs.enqueue(session, user, KIND, {})
+    return jobs.enqueue(session, user, KIND, payload or {})
 
 
 def _job(session: Session, job_id: int) -> models.Job:
@@ -130,28 +170,36 @@ def fill_targets(job_id: int, session: Session = Depends(get_session)) -> dict:
     job = _job(session, job_id)
     payload = jobs.loads(job.payload)
     if isinstance(payload.get("item_ids"), list):  # 같은 작업에서 다시 물으면 처음 고른 것
+        needs = payload.get("needs") if isinstance(payload.get("needs"), dict) else {}
         ids = [i for i in payload["item_ids"] if isinstance(i, int)]
-        items = [session.get(models.OrderItem, i) for i in ids]
-        items = [i for i in items if i is not None and i.order.owner_id == job.owner_id]
+        rows = [(session.get(models.OrderItem, i), needs.get(str(i)) or []) for i in ids]
+        rows = [(i, n) for i, n in rows if i is not None and i.order.owner_id == job.owner_id]
     else:
-        items = target_items(session, job.owner_id)
-        job.payload = json.dumps({**payload, "item_ids": [i.id for i in items]}, ensure_ascii=False)
+        skip = {i for i in payload.get("skip") or [] if isinstance(i, int)}
+        rows = targets(session, job.owner_id, skip)
+        job.payload = json.dumps({
+            **payload, "item_ids": [i.id for i, _ in rows], "needs": {str(i.id): n for i, n in rows},
+        }, ensure_ascii=False)
     session.commit()
-    return {"items": [{"item_id": i.id, "title": i.title, "option": " / ".join(x for x in (i.color, i.size) if x)}
-                      for i in items]}
+    return {"items": [{"item_id": i.id, "title": i.title, "option": " / ".join(x for x in (i.color, i.size) if x),
+                       "need": n} for i, n in rows]}
 
 
 def apply_fill(session: Session, job: models.Job, raw_items: object) -> int:
     """result.items를 빈 칸에만 넣는다. 작업이 고른 물건만 받는다. 채운 물건 수."""
-    allowed = {i for i in jobs.loads(job.payload).get("item_ids") or [] if isinstance(i, int)}
-    filled = 0
+    payload = jobs.loads(job.payload)
+    allowed = {i for i in payload.get("item_ids") or [] if isinstance(i, int)}
+    needs = payload.get("needs") if isinstance(payload.get("needs"), dict) else {}
+    filled: set[int] = set()
     for raw in (raw_items if isinstance(raw_items, list) else [])[:MAX_ITEMS * 2]:
         if not isinstance(raw, dict) or raw.get("item_id") not in allowed:
             continue
         item = session.get(models.OrderItem, raw["item_id"])
         if item is None or item.order.owner_id != job.owner_id:
             continue
-        missing = _missing(item)
+        # 이 물건에 맡긴 칸만 받는다(예: 에이셉에서 받은 주문은 한국어 이름만)
+        asked = needs.get(str(item.id)) if isinstance(needs.get(str(item.id)), list) else ["name_en", "hs_no", "name_ko"]
+        missing = [f for f in _missing(item) if f in asked]
         ai = set(_load_list(item.ai_filled))
         changed = False
         name_en = raw.get("name_en")
@@ -169,18 +217,38 @@ def apply_fill(session: Session, job: models.Job, raw_items: object) -> int:
                 item.hs_name = " ".join(hs_name.split())[:100]
             ai.add("hs_no")
             changed = True
+        name_ko = raw.get("name_ko")
+        name_ko = " ".join(name_ko.split())[:NAME_KO_MAX] if isinstance(name_ko, str) else ""
+        if "name_ko" in asked and _missing_ko(item) and HANGUL_RE.search(name_ko):
+            item.name_ko = name_ko
+            ai.add("name_ko")
+            changed = True
         if changed:
             item.ai_filled = json.dumps(sorted(ai), ensure_ascii=False)
-            filled += 1
+            filled.add(item.id)
     session.flush()
-    return filled
+    return len(filled)
 
 
 def handle_result(session: Session, job: models.Job, status: str, result: dict) -> None:
-    """채우기는 조용히 한다(사람이 따로 확인하지 않아도 된다, 2026-11-29 사용자). 멈추면 공용 jobs가 관리자에게 알린다."""
-    if status == "done":
-        filled = apply_fill(session, job, result.get("items"))
-        job.result = json.dumps({**result, "filled": filled}, ensure_ascii=False)
+    """채우기는 조용히 한다(사람이 따로 확인하지 않아도 된다, 2026-11-29 사용자). 멈추면 공용 jobs가 관리자에게 알린다.
+    다 못 채웠으면(한 작업에 MAX_ITEMS개) 이어 채울 작업을 줄 세운다. 하나도 못 채웠으면 멈춘다(끝없이 돌지 않게)."""
+    if status != "done":
+        return
+    filled = apply_fill(session, job, result.get("items"))
+    job.result = json.dumps({**result, "filled": filled}, ensure_ascii=False)
+    payload = jobs.loads(job.payload)
+    asked = [i for i in payload.get("item_ids") or [] if isinstance(i, int)]
+    if not filled or len(asked) < MAX_ITEMS:
+        return
+    owner = session.get(models.User, job.owner_id)
+    if owner is None or not owner.active or not owner.aside_profile:
+        return
+    # 맡겼는데 아직 빈 물건은 다음 작업에서 빼고 이어 간다
+    still = {i for i in asked if (it := session.get(models.OrderItem, i)) is not None and (_missing(it) or _missing_ko(it))}
+    skip = sorted({i for i in payload.get("skip") or [] if isinstance(i, int)} | still)
+    if targets(session, job.owner_id, set(skip)):
+        jobs.enqueue(session, owner, KIND, {"skip": skip})
 
 
 jobs.on_result(KIND, handle_result)

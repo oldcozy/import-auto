@@ -107,14 +107,23 @@ export default function ImportPanel({ onFinished, onState }: Props) {
   const summary = state ? summaryText(state) : null;
   const detail = state?.is_admin ? adminDetail(state) : "";
 
+  const lastLine = state
+    ? state.last_synced_at
+      ? `마지막 확인 ${when(state.last_synced_at)}`
+      : active
+        ? "핀둬둬에서 산 물건을 확인하는 중이에요"
+        : "아직 확인한 적이 없어요"
+    : "";
+
+  // 어머니에게는 '마지막 확인 오늘 12:30' 한 줄만(가져오기는 하루 3번 저절로 돈다). 단추·안내·결과는 관리자에게만
+  if (!state?.is_admin) return lastLine ? <p className="muted">{lastLine}</p> : null;
+
   return (
     <div className="section-card">
-      {state && (
-        <p className="muted">
-          {state.last_synced_at ? `마지막 확인 ${when(state.last_synced_at)}` : "아직 확인한 적이 없어요"}
-          {!state.full_done && " · 처음 한 번은 주문 전체를 읽어서 오래 걸려요"}
-        </p>
-      )}
+      <p className="muted">
+        {lastLine}
+        {!state.full_done && " · 처음 한 번은 주문 전체를 읽어서 오래 걸려요"}
+      </p>
       <div className="actions">
         <button
           type="button"

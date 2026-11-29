@@ -138,6 +138,7 @@ def _pick_orders(session: Session, pick: models.PickRequest) -> dict:
                 "order_id": o.id,
                 "candidate_id": c.id,
                 "title": c.title,
+                "name_ko": c.name_ko,
                 "option": c.chosen_option,
                 "qty": c.chosen_qty,
                 "approved_total_cny": _money(o.approved_total_cny) if o.approved_total_cny is not None else None,
@@ -249,6 +250,7 @@ def checkout(
         order.items.append(
             models.OrderItem(
                 title=c.title,
+                name_ko=c.name_ko,
                 unit_price_cny=c.price_cny,
                 qty=qty,
                 url=c.url,
@@ -331,7 +333,8 @@ def _decimal(value: object) -> Decimal | None:
 
 def _pay_title(order: models.Order) -> str:
     """알림에 쓸 짧은 상품 이름(개인정보 없음)."""
-    title = (order.items[0].title if order.items else "") or "주문"
+    item = order.items[0] if order.items else None
+    title = (item.name_ko or item.name_en or item.title if item else "") or "주문"  # 화면 이름 순서와 같게
     return title[:30]
 
 
@@ -347,8 +350,8 @@ def handle_pay_result(session: Session, job: models.Job, status: str, result: di
         common.tell(session, job.owner_id, "결제됐어요", f"{name} · ¥{_money(order.paid_total_cny)}", "/pick")
     elif status == "done" and stage == "ready":
         common.tell(
-            session, job.owner_id, "결제 화면이 맞아요",
-            f"{name}: 핀둬둬에서 직접 결제하거나 두면 취소돼요.", "/pick",
+            session, job.owner_id, "결제 준비됐어요",
+            f"{name}: 핀둬둬 앱 내 주문에서 결제해 주세요. 두면 저절로 취소돼요.", "/pick",
         )
     elif result.get("need_admin"):
         common.tell(session, job.owner_id, "결제를 멈췄어요", common.NEED_ADMIN, "/pick")
@@ -358,7 +361,9 @@ def handle_pay_result(session: Session, job: models.Job, status: str, result: di
             f"{name}: 결제됐는지 몰라요. 관리자(아들)에게 알렸어요.", "/pick",
         )
     elif order.status == "failed":
-        common.tell(session, job.owner_id, "결제를 멈췄어요", f"{name}: {(job.message or '')[:100]}", "/pick")
+        # 원문(작업 메시지)은 관리자에게만 보낸다. 어머니에게는 '아들에게 알렸어요'까지만(docs/ui-guide.md)
+        common.tell(session, job.owner_id, "결제를 멈췄어요", f"{name}: {common.STOPPED}", "/pick")
+        common.notify_admins_once(session, "결제가 멈췄어요", f"{name}: {job.message or job.kind}")
 
 
 def _apply_pay_result(session: Session, job: models.Job, status: str, result: dict) -> None:

@@ -39,6 +39,7 @@ CART_PROMPT = "장바구니에서 불러옴"
 # 핀둬둬 웹은 두 도메인이 같은 곳이다. 둘 다 받고, 저장할 때는 한 모양(goods_url)으로 다시 만든다.
 PDD_HOSTS = ("mobile.pinduoduo.com", "pinduoduo.com", "mobile.yangkeduo.com", "yangkeduo.com")
 MAX_CANDIDATES = 30
+NAME_KO_MAX = 30  # 짧은 한국어 이름(어머니 화면용, 도우미가 6~15자로 짓는다). 넘치면 자른다
 MAX_OPTIONS = 60
 MAX_QTY = 99
 CENT = Decimal("0.01")
@@ -232,6 +233,7 @@ def clean_candidates(raw: object, limit: int) -> tuple[list[dict], int]:
                 "url": url,
                 "goods_id": goods_id,
                 "title": _text(item.get("title"), 300),
+                "name_ko": _text(item.get("name_ko"), NAME_KO_MAX),
                 **_image_fields(item),
                 "price_cny": _price(item.get("price_cny")),
                 "options_json": json.dumps(_options(item.get("options")), ensure_ascii=False),
@@ -253,7 +255,9 @@ def stopped(session: Session, job: models.Job, status: str, result: dict, what: 
     elif status == "needs_check":
         common.tell(session, job.owner_id, f"{what} 확인이 필요해요", "관리자(아들)에게 알렸어요.", url)
     else:
-        common.tell(session, job.owner_id, f"{what}가 멈췄어요", job.message or "다시 해 주세요.", url)
+        # 원문(작업 메시지)은 관리자에게만. 어머니에게는 '아들에게 알렸어요'까지만(docs/ui-guide.md 화면 말)
+        common.tell(session, job.owner_id, f"{what}가 멈췄어요", common.STOPPED, url)
+        common.notify_admins_once(session, f"{what}가 멈췄어요", job.message or job.kind)
 
 
 def handle_pick_result(session: Session, job: models.Job, status: str, result: dict) -> None:
@@ -315,6 +319,7 @@ def clean_cart(raw: object) -> tuple[list[dict], int]:
                 "url": url,
                 "goods_id": goods_id,
                 "title": _text(item.get("title"), 300),
+                "name_ko": _text(item.get("name_ko"), NAME_KO_MAX),
                 **_image_fields(item),
                 "price_cny": _price(item.get("price_cny")),
                 "options_json": json.dumps([option] if option else [], ensure_ascii=False),
@@ -415,6 +420,7 @@ def candidate_out(c: models.Candidate) -> dict:
         "url": c.url,
         "goods_id": c.goods_id,
         "title": c.title,
+        "name_ko": c.name_ko,
         "image_url": c.image_url,
         "images": _image_list(c),
         "price_cny": _money(c.price_cny),
@@ -513,6 +519,10 @@ def state(session: Session, user: models.User, pick: models.PickRequest | None) 
     }
     if out["pick"]:
         out["pick"]["job"] = common.job_view(out["pick"]["job"], user)
+        # 결제 작업 원문도 같은 규칙: 어머니에게는 '아들에게 알렸어요'까지만
+        for order in out["pick"].get("orders") or []:
+            if order.get("pay_job"):
+                order["pay_job"] = common.job_view(order["pay_job"], user)
     for extra in state_extras:
         out.update(extra(session, user))
     return out

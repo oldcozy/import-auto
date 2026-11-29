@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import ImportPanel from "../../components/pdd/ImportPanel";
+import { displayName, wonText } from "../../components/pdd/names";
 import { PURPOSE_LABEL, pddApi, type ImportState, type Order, type OrderCounts, type OrderFilter } from "../../lib/api";
 
 type FilterKey = "all" | "tracking" | "missing" | "unbundled";
@@ -25,10 +26,10 @@ const EMPTY_TEXT: Record<FilterKey, string> = {
   unbundled: "아직 안 보낸 물건이 없어요. 보낸 물건은 [배송내역]에서 봐요.",
 };
 
-/** 카드 제목: 영문상품명이 있으면 그것, 없으면 원문. 물건이 여럿이면 '외 N개'. */
+/** 카드 제목: 한국어 이름 → 영문 이름 → 원문 순서(names.ts). 물건이 여럿이면 '외 N개'. */
 function orderTitle(order: Order): string {
   const first = order.items[0];
-  const name = first ? first.name_en.trim() || first.title.trim() || "이름 없는 물건" : "물건 없음";
+  const name = first ? displayName(first) : "물건 없음";
   return order.items.length > 1 ? `${name} 외 ${order.items.length - 1}개` : name;
 }
 
@@ -47,7 +48,8 @@ function itemCount(order: Order): number {
 }
 
 export default function OrdersPage() {
-  const [filterKey, setFilterKey] = useState<FilterKey>("all");
+  // 기본은 '아직 안 보낸 것'(0건이면 아래에서 '전체'로 돌아간다)
+  const [filterKey, setFilterKey] = useState<FilterKey>("unbundled");
   const [counts, setCounts] = useState<OrderCounts | null>(null);
   const [orders, setOrders] = useState<Order[] | null>(null);
   const [error, setError] = useState("");
@@ -126,7 +128,7 @@ export default function OrdersPage() {
       {counts && counts.unbundled > 0 && (
         <div className="actions">
           <Link href="/bundles" className="btn primary grow">
-            배송신청으로 가기(아직 안 보낸 것 {counts.unbundled}건)
+            상자에 담기 ({counts.unbundled}개)
           </Link>
         </div>
       )}
@@ -174,6 +176,7 @@ export default function OrdersPage() {
                   <div className="title-wrap">{orderTitle(order)}</div>
                   <span className="card-sub">
                     물건 {itemCount(order)}개 · ¥{order.total_cny}
+                    {wonText(order.total_krw) && ` (${wonText(order.total_krw)})`}
                   </span>
                   {/* 트래킹 넘버는 상세 화면에만. 5일이 지나도 없으면 알린다 */}
                   <div className="card-sub row">

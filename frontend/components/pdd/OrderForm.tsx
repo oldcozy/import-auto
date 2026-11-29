@@ -20,6 +20,7 @@ type ItemDraft = {
   option3: string;
   option4: string;
   memo: string;
+  name_ko: string;
 };
 
 type OrderDraft = {
@@ -47,6 +48,7 @@ const EMPTY_ITEM: ItemDraft = {
   option3: "",
   option4: "",
   memo: "",
+  name_ko: "",
 };
 
 function draftFrom(order?: Order): { order: OrderDraft; items: ItemDraft[] } {
@@ -91,6 +93,7 @@ function draftFrom(order?: Order): { order: OrderDraft; items: ItemDraft[] } {
       option3: i.option3,
       option4: i.option4,
       memo: i.memo,
+      name_ko: i.name_ko ?? "",
     })),
   };
 }
@@ -347,6 +350,19 @@ function ItemSection({
         )}
       </div>
       <div className="section-card">
+        <div className="field">
+          <label htmlFor={id("name_ko")}>
+            이름 {ai.includes("name_ko") && <span className="badge">자동</span>}
+          </label>
+          <input
+            id={id("name_ko")}
+            placeholder="골프 가방"
+            value={item.name_ko}
+            onChange={(e) => onChange("name_ko", e.target.value)}
+          />
+          <span className="hint">앱 화면에 보이는 짧은 이름이에요.</span>
+        </div>
+
         <div className="field required">
           <label htmlFor={id("name_en")}>
             영문 이름 {ai.includes("name_en") && <span className="badge">자동</span>}
