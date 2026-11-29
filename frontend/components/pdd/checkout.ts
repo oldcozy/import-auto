@@ -14,6 +14,14 @@ export type Estimate = {
 
 const DEFAULT_DUTY_FREE_USD = 150;
 
+/** 위안 → '약 2,500원'(10원 단위). 환율 설정이 없으면 빈 글자(보이지 않음). 막는 데는 쓰지 않는다. */
+export function krwText(cny: number, state: PickState): string {
+  const rate = Number(state.spend?.krw_per_cny ?? 0);
+  if (!(rate > 0) || !(cny > 0)) return "";
+  const won = Math.round((cny * rate) / 10) * 10;
+  return `약 ${won.toLocaleString("ko-KR")}원`;
+}
+
 export function lineTotal(c: Candidate, choice: Choice | undefined): number {
   const qty = Number(choice?.qty ?? 1);
   const price = Number(c.price_cny ?? 0);
@@ -47,7 +55,7 @@ export function checkoutBlocks(
 ): string[] {
   const out: string[] = [];
   const noOption = chosen.filter((c) => c.options.length > 0 && !choices[c.id]?.option);
-  if (noOption.length) out.push(`옵션을 골라 주세요: ${names(noOption)}`);
+  if (noOption.length) out.push(`색상·사이즈를 골라 주세요: ${names(noOption)}`);
   const badQty = chosen.filter((c) => {
     const q = Number(choices[c.id]?.qty ?? 1);
     return !Number.isInteger(q) || q < 1 || q > 99;
@@ -77,6 +85,6 @@ export function checkoutNotices(est: Estimate, state: PickState, purpose: Purpos
   const total = est.usd + est.unsentUsd;
   if (total < est.dutyFreeUsd) return [];
   return [
-    `아직 안 보낸 개인용과 합치면 약 $${total.toFixed(2)}예요. 한 묶음에 같이 보내면 ${est.dutyFreeUsd}달러가 넘어 세금이 붙어요.`,
+    `아직 안 보낸 개인용과 합치면 약 $${total.toFixed(2)}예요. 한 상자에 같이 보내면 ${est.dutyFreeUsd}달러가 넘어 세금이 붙어요.`,
   ];
 }

@@ -5,8 +5,8 @@
 - 진행 중인 고르기·장바구니 불러오기·결제·가져오기(wait)
 - 결제 확인 필요(warn)
 - 영문 이름·품목이 빈 주문(action, fill.needs_fields). 자동으로 채운 칸은 따로 확인하지 않는다(2026-11-29 사용자)
-- 운송장 번호 없는 결제 주문(action, 가져오기로 채움)
-화면 말은 어머니 말로 쓴다(자동 도우미, 운송장 번호, 영문 이름·품목). 개인정보는 넣지 않는다.
+- 트래킹 넘버 없는 결제 주문(wait, 하루 3번 가져오기가 채움)
+화면 말은 어머니 말로 쓴다(docs/ui-guide.md 화면 말: 자동 도우미, 트래킹 넘버, 상자, 영문 이름·품목). 개인정보는 넣지 않는다.
 """
 
 from fastapi import APIRouter, Depends
@@ -52,9 +52,11 @@ def pdd_todo(session: Session, user: models.User) -> list[dict]:
     if waiting and not picking:
         items.append({
             "title": f"결제를 기다리는 물건 {len(waiting)}개",
-            "detail": "뺄 것을 빼고 [결제하기]를 눌러요.",
+            "detail": "안 살 것은 빼고 [결제하기]를 눌러요.",
             "url": "/pick",
             "level": "action",
+            "priority": 30,
+            "button": "결제하러 가기",
         })
     if picking:
         items.append({"title": "자동 도우미가 물건을 고르는 중이에요", "detail": "끝나면 알림이 와요.", "url": "/pick",
@@ -63,7 +65,7 @@ def pdd_todo(session: Session, user: models.User) -> list[dict]:
         items.append({"title": f"자동 도우미가 결제하는 중이에요({active[PAY_KIND]}건)", "detail": "끝나면 알림이 와요.",
                       "url": "/pick", "level": "wait"})
     if active.get(IMPORT_KIND):
-        items.append({"title": "핀둬둬에서 주문을 가져오는 중이에요", "detail": "끝나면 알림이 와요.", "url": "/orders",
+        items.append({"title": "핀둬둬에서 산 물건을 확인하는 중이에요", "detail": "끝나면 알림이 와요.", "url": "/orders",
                       "level": "wait"})
 
     orders = session.scalars(
@@ -74,26 +76,30 @@ def pdd_todo(session: Session, user: models.User) -> list[dict]:
     check = [o for o in orders if o.status == "needs_check"]
     if check:
         items.append({
-            "title": f"결제 확인이 필요한 주문 {len(check)}건",
-            "detail": "결제됐는지 몰라요. 핀둬둬 주문 목록에서 확인해 주세요.",
+            "title": f"결제됐는지 확인할 물건 {len(check)}개",
+            "detail": "결제됐는지 몰라요. 핀둬둬 내 주문에서 확인해 주세요. 아들에게도 알렸어요.",
             "url": "/orders",
             "level": "warn",
         })
     empty = [o for o in orders if fill.needs_fields(o)]
     if empty and not active.get(fill.KIND):
         items.append({
-            "title": f"영문 이름·품목이 빈 주문 {len(empty)}건",
-            "detail": "채워야 에이셉에 신청할 수 있어요.",
+            "title": f"영문 이름·품목이 빈 물건 {len(empty)}개",
+            "detail": "채워야 배송신청을 할 수 있어요.",
             "url": "/orders?filter=missing",
             "level": "action",
+            "priority": 45,
+            "button": "채우러 가기",
         })
+    # 트래킹 넘버는 하루 3번 저절로 채워지므로 어머니가 할 일이 아니라 기다림이다
     no_tracking = [o for o in orders if o.status == "paid" and not o.tracking_no and o.bundle_id is None]
     if no_tracking and not active.get(IMPORT_KIND):
         items.append({
-            "title": f"운송장 번호가 없는 주문 {len(no_tracking)}건",
-            "detail": "[핀둬둬에서 가져오기]를 누르면 채워져요. 아직 발송 전일 수도 있어요.",
+            "title": f"트래킹 넘버를 기다리는 물건 {len(no_tracking)}개",
+            "detail": "판매자가 보내면 저절로 채워져요.",
             "url": "/orders?filter=tracking",
-            "level": "action",
+            "level": "wait",
+            "priority": 60,
         })
     return items
 

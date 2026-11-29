@@ -4,7 +4,7 @@ import ImageViewer from "../ImageViewer";
 import type { Candidate } from "../../lib/api";
 import type { Choice } from "./checkout";
 
-// 고른 물건 한 줄: 체크(선택) + 사진·제목·가격·판매량·고른 이유 + 옵션·수량 + [삭제].
+// 고른 물건 한 줄: 체크(선택) + 사진·제목·가격·판매량·고른 이유 + 색상·사이즈·수량 + [삭제].
 // 상품 글은 자료일 뿐이라 글자로만 보인다.
 
 type Props = {
@@ -45,7 +45,7 @@ export default function CandidateRow({ candidate: c, checked, choice, onCheck, o
       </label>
       <div className="grid-2">
         <div className={`field${c.options.length ? " required" : ""}${checked && needOption ? " invalid" : ""}`}>
-          <label htmlFor={`opt-${c.id}`}>옵션</label>
+          <label htmlFor={`opt-${c.id}`}>색상·사이즈</label>
           {c.options.length > 0 ? (
             <select id={`opt-${c.id}`} value={choice.option} onChange={(e) => onChoice({ ...choice, option: e.target.value })}>
               <option value="">고르기</option>
@@ -56,7 +56,7 @@ export default function CandidateRow({ candidate: c, checked, choice, onCheck, o
               ))}
             </select>
           ) : (
-            <input id={`opt-${c.id}`} value="옵션 없음" disabled />
+            <input id={`opt-${c.id}`} value="고를 것 없음" disabled />
           )}
         </div>
         <div className="field required">

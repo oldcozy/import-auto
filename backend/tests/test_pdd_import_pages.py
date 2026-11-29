@@ -87,7 +87,7 @@ def test_full_import_split_into_pages_then_done(ready, sent):
     assert (p["mode"], p["after"], p["page"]) == ("full", "261120-000000000000003", 2)
     assert p["totals"] == {"created": 1, "filled": 0, "tracking_new": 1}
     # 끝: 합친 수로 한 번만 알리고, 찾기(asap_match) 다음에 영문 이름·품목 채우기(pdd_fill)를 줄 세운다
-    assert sent == ["운송장 3건이 들어왔어요"]
+    assert sent == ["트래킹 넘버 3건이 들어왔어요"]
     assert kinds_queued() == ["asap_match", "pdd_fill"]
     state = ready.get("/api/pdd/import").json()
     assert state["full_done"] is True

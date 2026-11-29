@@ -51,6 +51,14 @@ def usd_per_cny() -> Decimal:
         return Decimal("0")
 
 
+def krw_per_cny() -> Decimal:
+    """원화 환산(화면 표시용). config에 krw_per_cny가 없으면 0(메인에 칸 추가 요청)."""
+    try:
+        return Decimal(str(getattr(app_settings(), "krw_per_cny", 0) or 0))
+    except (InvalidOperation, ValueError):
+        return Decimal("0")
+
+
 def order_goods_cny(order: models.Order) -> Decimal:
     """물건값 + 중국 내 배송비."""
     goods = sum((i.unit_price_cny * i.qty for i in order.items), Decimal("0"))
@@ -77,6 +85,8 @@ def spend_out(session: Session, user: models.User) -> dict:
             "unsent_personal_cny": _money(unsent_personal_cny(session, user)),
             "usd_per_cny": str(usd_per_cny()),
             "duty_free_usd": str(DUTY_FREE_USD),
+            # 화면에 '약 ○원'을 보일 때만 쓴다(막는 데 쓰지 않음). 설정에 없으면 0이고 화면은 원화를 숨긴다.
+            "krw_per_cny": str(krw_per_cny()),
         }
     }
 
@@ -201,7 +211,7 @@ def checkout(
             no_price.append(c)
         lines.append((c, option, qty))
     if no_option:
-        raise HTTPException(400, f"옵션을 골라 주세요: {_names(no_option)}")
+        raise HTTPException(400, f"색상·사이즈를 골라 주세요: {_names(no_option)}")
     if bad_qty:
         raise HTTPException(400, f"수량을 1~{MAX_QTY}로 적어 주세요: {_names(bad_qty)}")
     if no_price:

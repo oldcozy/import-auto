@@ -419,7 +419,7 @@ def test_import_sends_orders_to_server(aside):
     api = FakeApi(import_job(known))
     out = run(api, aside.bin)
     assert out["status"] == "done" and out["result"]["stage"] == "imported"
-    assert out["result"]["created"] == 1 and "새로 1건" in out["message"] and "운송장 번호 1건" in out["message"]
+    assert out["result"]["created"] == 1 and "새로 1건" in out["message"] and "트래킹 넘버 1건" in out["message"]
     path, body = api.sent[0]
     assert path == "/api/agent/pdd/import/31"
     assert body == {"orders": IMPORTED["orders"], "skipped": {"pending": 2, "cancelled": 1}}

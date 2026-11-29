@@ -121,7 +121,7 @@ def test_checkout_blocks_missing_option_and_creates_nothing(ready):
     pick = picked(ready, [goods(1), goods(2)])
     c1, c2 = pick["candidates"]
     r = checkout(ready, pick, options={str(c1["id"]): "흰색 / L"})
-    assert r.status_code == 400 and "옵션" in r.json()["detail"] and "시험 상품 2" in r.json()["detail"]
+    assert r.status_code == 400 and "색상·사이즈" in r.json()["detail"] and "시험 상품 2" in r.json()["detail"]
     r = checkout(ready, pick, options={str(c1["id"]): "흰색 / L", str(c2["id"]): "없는 옵션"})
     assert r.status_code == 400
     assert counts() == (0, 0)

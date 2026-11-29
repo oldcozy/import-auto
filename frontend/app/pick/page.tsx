@@ -7,7 +7,7 @@ import CheckoutConfirm from "../../components/pdd/CheckoutConfirm";
 import PickOrders from "../../components/pdd/PickOrders";
 import { AgentStatus, JobStopped, WAIT_HINT } from "../../components/pdd/AgentNotice";
 import { pddApi, type Candidate, type PickState } from "../../lib/api";
-import { checkoutBlocks, checkoutNotices, estimate, type Choice } from "../../components/pdd/checkout";
+import { checkoutBlocks, checkoutNotices, estimate, krwText, type Choice } from "../../components/pdd/checkout";
 
 const POLL_MS = 5000;
 
@@ -186,10 +186,13 @@ export default function PickPage() {
     <main>
       <div className="page-head">
         <h1>고르기</h1>
-        <Link href="/pick/settings" className="btn small">
-          설정
-        </Link>
+        {state?.is_admin && (
+          <Link href="/pick/settings" className="btn small">
+            설정
+          </Link>
+        )}
       </div>
+      <p className="muted">원하는 물건을 적으면 도우미가 골라 와요. 고른 뒤 [결제하기]를 눌러요.</p>
 
       {error && (
         <div className="notice error" role="alert">
@@ -210,9 +213,9 @@ export default function PickPage() {
                 value={prompt ?? ""}
                 onChange={(e) => setPrompt(e.target.value)}
               />
-              <span className="hint">자동 도우미가 핀둬둬를 둘러보기만 하고 골라 와요. 사거나 담지는 않아요.</span>
             </div>
-            <div className="grid-2">
+            <details className="more">
+              <summary>몇 개까지 고를지(기본 10개)</summary>
               <div className="field">
                 <label htmlFor="max_count">최대 개수</label>
                 <input
@@ -225,7 +228,7 @@ export default function PickPage() {
                   onChange={(e) => setMaxCount(e.target.value)}
                 />
               </div>
-            </div>
+            </details>
             {pickBlock && (
               <div className="notice warn" role="note">
                 <p>{pickBlock}</p>
@@ -241,30 +244,25 @@ export default function PickPage() {
                   ? "보내는 중…"
                   : live.length
                     ? `다시 고르기(체크한 ${chosen.length}개는 남겨요)`
-                    : "자동 도우미에게 고르게 하기"}
+                    : "도우미에게 고르게 하기"}
               </button>
             </div>
+            <details className="more">
+              <summary>핀둬둬 장바구니에서 불러오기</summary>
+              <p className="muted">핀둬둬 장바구니에 담아 둔 물건을 이 목록으로 불러와요(읽기만 해요).</p>
+              <div className="actions">
+                <button
+                  type="button"
+                  className="btn grow"
+                  disabled={starting || picking || Boolean(pickBlock)}
+                  onClick={() => void importCart()}
+                >
+                  장바구니 불러오기
+                </button>
+              </div>
+            </details>
           </div>
         </form>
-      )}
-
-      {state && (
-        <section className="section">
-          <div className="section-card">
-            <p className="muted">앱이 안 될 때는 핀둬둬에서 골라 장바구니에 담아 두세요. 아래 단추로 목록에 불러와요.</p>
-            <div className="actions">
-              <button
-                type="button"
-                className="btn grow"
-                disabled={starting || picking || Boolean(pickBlock)}
-                onClick={() => void importCart()}
-              >
-                장바구니 불러오기
-              </button>
-            </div>
-            <p className="muted">장바구니는 읽기만 해요. 결제한 뒤 장바구니에 남은 것은 직접 지워 주세요.</p>
-          </div>
-        </section>
       )}
 
       {pick && picking && (
@@ -298,22 +296,36 @@ export default function PickPage() {
             <button type="button" className="btn small grow" onClick={() => setSelected(new Set(live.map((c) => c.id)))}>
               전체 선택
             </button>
-            <button type="button" className="btn small grow" onClick={() => setSelected(new Set())}>
-              선택 해제
-            </button>
           </div>
-          <div className="actions">
-            {chosen.length > 0 && (
-              <button type="button" className="btn small danger grow" onClick={() => void deleteMany(chosen.map((c) => c.id))}>
-                선택 삭제({chosen.length}개)
+          <details className="more">
+            <summary>선택 해제·지우기·사진 더 보기</summary>
+            <div className="actions">
+              <button type="button" className="btn small grow" onClick={() => setSelected(new Set())}>
+                선택 해제
               </button>
+              {chosen.length > 0 && (
+                <button type="button" className="btn small danger grow" onClick={() => void deleteMany(chosen.map((c) => c.id))}>
+                  선택 삭제({chosen.length}개)
+                </button>
+              )}
+              {!clearing && (
+                <button type="button" className="btn small ghost grow" onClick={() => setClearing(true)}>
+                  모두 비우기
+                </button>
+              )}
+            </div>
+            {loadingImages ? (
+              <p className="muted">상품 사진을 더 가져오는 중이에요. 화면을 닫아도 돼요.</p>
+            ) : (
+              live.some((c) => c.images.length <= 1) && (
+                <div className="actions">
+                  <button type="button" className="btn small ghost grow" onClick={() => void moreImages()}>
+                    사진 더 가져오기
+                  </button>
+                </div>
+              )
             )}
-            {!clearing ? (
-              <button type="button" className="btn small ghost grow" onClick={() => setClearing(true)}>
-                모두 비우기
-              </button>
-            ) : null}
-          </div>
+          </details>
           {clearing && (
             <div className="notice warn" role="alert">
               <p>목록의 {live.length + removed.length}개를 모두 지울까요? 결제한 주문은 지워지지 않아요.</p>
@@ -326,17 +338,6 @@ export default function PickPage() {
                 </button>
               </div>
             </div>
-          )}
-          {loadingImages ? (
-            <p className="muted">상품 사진을 더 가져오는 중이에요. 화면을 닫아도 돼요.</p>
-          ) : (
-            live.some((c) => c.images.length <= 1) && (
-              <div className="actions">
-                <button type="button" className="btn small ghost" onClick={() => void moreImages()}>
-                  사진 더 가져오기
-                </button>
-              </div>
-            )
           )}
           <div className="stack">
             {live.map((c) => (
@@ -394,7 +395,10 @@ export default function PickPage() {
         <div className="sticky-actions">
           <div className="inner">
             <span>
-              {chosen.length}개 · 약 ¥{est.cny.toFixed(2)}
+              {chosen.length === 0 ? "살 물건을 체크해요" : `${chosen.length}개 · ¥${est.cny.toFixed(2)}`}
+              {chosen.length > 0 && state && krwText(est.cny, state) && (
+                <span className="card-sub">{krwText(est.cny, state)}</span>
+              )}
               <span className="card-sub">
                 이번 결제 약 ${est.usd.toFixed(2)} / {est.dutyFreeUsd}달러 미만
               </span>
