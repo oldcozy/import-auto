@@ -47,6 +47,9 @@
   - 그다음 `cd frontend && node node_modules\typescript\bin\tsc --noEmit -p .`
   - 작업 폴더를 지울 때는 이 연결부터 `cmd /c rmdir frontend\node_modules`로 끊는다(원본이 지워지지 않게).
 - Windows에서 Python 출력 한글이 깨지면 `-X utf8`을 붙인다.
+- **집 개발 PC**(2026-11-29): 애플리케이션 제어가 `.venv`와 파이썬 확장 DLL을 막고 Node가 없다. Docker로 확인한다(Git Bash, 작업 폴더 루트에서).
+  - 백엔드: `MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W):/repo" -w /repo/backend python:3.12-slim sh -c "pip install -q -r requirements-dev.txt >/dev/null 2>&1; python -m pytest -q -p no:cacheprovider"`
+  - 프런트: `MSYS_NO_PATHCONV=1 docker run --rm -v "$(pwd -W)/frontend:/app" -w /app node:22 sh -c "npm ci --silent && npx tsc --noEmit"`(컨테이너가 만든 `frontend/node_modules`는 git에 안 올라간다)
 
 ## 보고 형식
 1. 바꾼 파일과 이유(짧게), 커밋 해시
