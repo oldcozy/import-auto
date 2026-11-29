@@ -115,9 +115,12 @@ def test_notifications_new_tracking_and_bundle_suggestion(logged_in, sent):
     with SessionLocal() as s:
         imports.auto_import(s)
         s.commit()
-    # 연결기가 운송장을 채웠다고 치고(합치기는 receive_import에서), 결과를 보낸다
+    # 연결기가 운송장을 채웠다고 치고(합치기는 receive_import에서), 결과를 보낸다.
+    # 에이셉 신청 내역에서 이미 찾아본 주문이어야 '묶어서 보낼까요?'를 보낸다(test_pdd_asap_match.py)
     with SessionLocal() as s:
-        s.get(models.Order, order_id).tracking_no = "SF0000000009"
+        o = s.get(models.Order, order_id)
+        o.tracking_no = "SF0000000009"
+        o.asap_checked_at = datetime(2026, 11, 29, 9, 0)
         s.commit()
     run_import_job(logged_in, {"stage": "imported", "created": 0, "tracking_new": 1})
     titles = [x["title"] for x in sent]
