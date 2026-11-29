@@ -594,7 +594,7 @@ def patch_candidate(
         option = body.chosen_option.strip()
         options = candidate_out(c)["options"]
         if option and options and option not in options:
-            raise HTTPException(400, "목록에 없는 옵션이에요.")
+            raise HTTPException(400, "목록에 없는 색상·사이즈예요.")
         c.chosen_option = option
     if body.chosen_qty is not None:
         c.chosen_qty = body.chosen_qty

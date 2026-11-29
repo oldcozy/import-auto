@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { pddApi, type Candidate, type Pick, type PickState } from "../../lib/api";
-import { checkoutBlocks, checkoutNotices, estimate, lineTotal, type Choice } from "./checkout";
+import { checkoutBlocks, checkoutNotices, estimate, krwText, lineTotal, type Choice } from "./checkout";
 
 // [결제하기]를 누른 뒤 한 번 더 보는 확인 단계. [네, 결제할게요]가 사람의 승인이다.
 
@@ -49,20 +49,22 @@ export default function CheckoutConfirm({ pick, state, chosen, choices, onBack, 
 
       <section className="section">
         <div className="section-card">
-          {s.auto_pay ? (
-            <div className="notice warn" role="note">
-              <p>
-                <strong>자동 도우미가 Pay Now를 눌러요.</strong> 결제 화면이 아래 내용과 하나라도 다르면 누르지 않고 멈춰요.
-              </p>
-            </div>
-          ) : (
-            <div className="notice" role="note">
-              <p>
-                <strong>결제 화면까지 가서 맞는지 확인만 해요.</strong> Pay Now는 누르지 않아요(설정: 결제 직전까지).
-              </p>
-              <p>핀둬둬에 결제 대기 주문이 생길 수 있어요. 직접 결제하거나 두면 취소돼요.</p>
-            </div>
-          )}
+          {state.is_admin &&
+            (s.auto_pay ? (
+              <div className="notice warn" role="note">
+                <p>
+                  <strong>관리자용: 자동 도우미가 Pay Now를 눌러요.</strong> 결제 화면이 아래 내용과 하나라도 다르면 누르지
+                  않고 멈춰요.
+                </p>
+              </div>
+            ) : (
+              <div className="notice" role="note">
+                <p>
+                  <strong>관리자용: 결제 화면까지 가서 맞는지 확인만 해요.</strong> Pay Now는 누르지 않아요(설정: 결제
+                  직전까지). 핀둬둬에 결제 대기 주문이 생기고, 두면 취소돼요.
+                </p>
+              </div>
+            ))}
           <div className="stack">
             {chosen.map((c) => (
               <div key={c.id} className="row">
@@ -70,6 +72,7 @@ export default function CheckoutConfirm({ pick, state, chosen, choices, onBack, 
                 <span className="card-sub">
                   {choices[c.id]?.option ? `${choices[c.id].option} · ` : ""}
                   {choices[c.id]?.qty ?? 1}개 · ¥{lineTotal(c, choices[c.id]).toFixed(2)}
+                  {krwText(lineTotal(c, choices[c.id]), state) && ` (${krwText(lineTotal(c, choices[c.id]), state)})`}
                 </span>
               </div>
             ))}
@@ -77,11 +80,13 @@ export default function CheckoutConfirm({ pick, state, chosen, choices, onBack, 
           <p>
             <strong>
               {chosen.length}건 · 총 ¥{est.cny.toFixed(2)}
+              {krwText(est.cny, state) && ` (${krwText(est.cny, state)})`}
             </strong>
-            {est.usdPerCny > 0 && <span className="muted"> (약 ${est.usd.toFixed(2)}, 추정)</span>}
+            {est.usdPerCny > 0 && <span className="muted"> 약 ${est.usd.toFixed(2)}</span>}
           </p>
-          <p className="muted">개인용은 한 번 결제가 {est.dutyFreeUsd}달러 미만이어야 해요.</p>
-          <p className="muted">물건마다 핀둬둬 주문이 하나씩 생겨요. 결제 화면 금액이 위 금액보다 크면 멈춰요.</p>
+          <p className="muted">
+            개인용은 한 번 결제가 {est.dutyFreeUsd}달러 미만이어야 하고, 결제 화면 금액이 위보다 크면 멈춰요.
+          </p>
         </div>
       </section>
 

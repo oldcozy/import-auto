@@ -29,13 +29,13 @@ router = APIRouter(prefix="/api")
 Purpose = Literal["personal", "business"]
 CENT = Decimal("0.01")
 
-PURPOSE_LOCKED = "묶음에 들어간 주문은 용도를 바꿀 수 없어요. 묶음에서 먼저 빼 주세요."
-DELETE_LOCKED = "묶음에 들어간 주문은 지울 수 없어요. 묶음에서 먼저 빼 주세요."
+PURPOSE_LOCKED = "상자에 들어간 물건은 용도를 바꿀 수 없어요. 상자에서 먼저 빼 주세요."
+DELETE_LOCKED = "상자에 들어간 물건은 지울 수 없어요. 상자에서 먼저 빼 주세요."
 PAY_LOCKED = "결제 진행 중이거나 결과 확인이 필요한 주문은 고칠 수 없어요"
 # 결제(고르기 → 승인)에서 온 주문서 중 고치기·지우기를 막는 상태. Aside 결제 작업이 대조하는 내용이 바뀌지 않게 한다.
 PAY_LOCKED_STATUSES = ("approved", "paying", "needs_check")
 NOT_FOUND = "주문을 찾지 못했어요"
-TRACKING_INVALID = "운송장 번호는 영문과 숫자로 적어요(예: SF1234567890)"
+TRACKING_INVALID = "트래킹 넘버는 영문과 숫자로 적어요(예: SF1234567890)"
 # 에이셉은 핀둬둬 운송장 번호로 입고를 찾는다. 창고 메모(괄호)는 에이셉이 붙이므로 우리는 번호만 적는다.
 TRACKING_RE = re.compile(r"^[A-Za-z0-9-]{8,40}$")
 

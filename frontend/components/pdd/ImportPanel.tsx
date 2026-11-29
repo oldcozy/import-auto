@@ -24,25 +24,41 @@ function when(iso: string | null | undefined): string {
 function summaryText(state: ImportState): { cls: string; text: string } | null {
   const job = state.job;
   if (!job) return null;
-  if (job.status === "queued") return { cls: "", text: `자동 도우미 차례를 기다려요. ${WAIT_HINT}` };
+  if (job.status === "queued") return { cls: "", text: `도우미 차례를 기다려요. ${WAIT_HINT}` };
   if (job.status === "running") {
-    const part = state.page > 1 ? ` (${state.page}번째 묶음)` : "";
-    return { cls: "", text: `자동 도우미가 핀둬둬 주문을 읽는 중이에요${part}. 몇 분 걸려요. ${WAIT_HINT}` };
+    const part = state.page > 1 ? ` (${state.page}번째)` : "";
+    return { cls: "", text: `핀둬둬에서 산 물건을 확인하는 중이에요${part}. ${WAIT_HINT}` };
   }
   if (job.status === "done") {
     const r = job.result ?? {};
-    const t = r.totals ?? r; // 여러 묶음에 나눠 읽었으면 합친 수
-    const parts = [`새로 ${t.created ?? 0}건`, `채움 ${t.filled ?? 0}건`, `운송장 번호 ${t.tracking_new ?? 0}건`];
-    const diff = r.tracking_diff?.length ?? 0;
-    return {
-      cls: diff ? "warn" : "",
-      text: `다 읽었어요: ${parts.join(", ")}.` + (diff ? ` 운송장 번호가 다른 주문 ${diff}건이 있어요(메모 확인).` : ""),
-    };
+    const t = r.totals ?? r; // 여러 번에 나눠 읽었으면 합친 수
+    return { cls: "", text: `새 주문 ${t.created ?? 0}건을 가져왔어요.` };
   }
   return null; // 멈춤은 JobStopped가 보인다
 }
 
-export default function ImportPanel({ onFinished }: { onFinished: () => void }) {
+/** 자세한 건수(관리자에게만): 새로·채움·트래킹 넘버·다른 트래킹 넘버·묶음 수 */
+function adminDetail(state: ImportState): string {
+  const job = state.job;
+  if (!job || job.status !== "done") return "";
+  const r = job.result ?? {};
+  const t = r.totals ?? r;
+  const diff = r.tracking_diff?.length ?? 0;
+  return (
+    `관리자용: 새로 ${t.created ?? 0}건, 채움 ${t.filled ?? 0}건, 트래킹 넘버 ${t.tracking_new ?? 0}건` +
+    (diff ? `, 트래킹 넘버가 다른 주문 ${diff}건(메모 확인)` : "") +
+    (r.pages ? `, ${r.pages}번에 나눠 읽음` : "") +
+    ` · 다음 자동 확인 ${when(state.next_auto_at)}(하루 ${state.auto_times.join(", ")})`
+  );
+}
+
+type Props = {
+  onFinished: () => void;
+  /** 상태를 읽을 때마다 알려 준다(목록 화면이 관리자 여부를 쓴다) */
+  onState?: (state: ImportState) => void;
+};
+
+export default function ImportPanel({ onFinished, onState }: Props) {
   const [state, setState] = useState<ImportState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -52,6 +68,7 @@ export default function ImportPanel({ onFinished }: { onFinished: () => void }) 
     try {
       const s = await pddApi.importState();
       setState(s);
+      onState?.(s);
       const status = s.job?.status ?? null;
       // 진행 중이던 작업이 끝나면 목록을 새로 읽는다
       if (lastStatus.current && ["queued", "running"].includes(lastStatus.current) && status === "done") onFinished();
@@ -59,7 +76,7 @@ export default function ImportPanel({ onFinished }: { onFinished: () => void }) 
     } catch (e) {
       setError(e instanceof Error ? e.message : "가져오기 상태를 읽지 못했어요.");
     }
-  }, [onFinished]);
+  }, [onFinished, onState]);
 
   useEffect(() => {
     void load();
@@ -88,33 +105,26 @@ export default function ImportPanel({ onFinished }: { onFinished: () => void }) 
 
   const block = state && !active ? state.block : "";
   const summary = state ? summaryText(state) : null;
+  const detail = state?.is_admin ? adminDetail(state) : "";
 
   return (
     <div className="section-card">
+      {state && (
+        <p className="muted">
+          {state.last_synced_at ? `마지막 확인 ${when(state.last_synced_at)}` : "아직 확인한 적이 없어요"}
+          {!state.full_done && " · 처음 한 번은 주문 전체를 읽어서 오래 걸려요"}
+        </p>
+      )}
       <div className="actions">
         <button
           type="button"
-          className="btn primary grow"
+          className="btn grow"
           disabled={busy || active || !state || Boolean(block)}
           onClick={() => void start()}
         >
-          {active ? "가져오는 중…" : busy ? "보내는 중…" : "핀둬둬에서 가져오기"}
+          {active ? "확인하는 중…" : busy ? "보내는 중…" : "핀둬둬에서 지금 가져오기"}
         </button>
       </div>
-      <p className="muted">핀둬둬 내 주문과 운송장 번호를 읽기만 해서 목록을 채워요. 누르거나 바꾸지 않아요.</p>
-      {state && !state.full_done && (
-        <p className="muted">
-          처음 한 번은 핀둬둬 주문 전체를 읽어요. 주문이 많으면 여러 번에 나눠 이어 읽어서 오래 걸려요. 그 뒤에는 새 주문과
-          배송 중인 주문만 읽어요.
-        </p>
-      )}
-      {state && (
-        <p className="muted">
-          {state.last_synced_at ? `마지막으로 가져온 시각: ${when(state.last_synced_at)}` : "아직 가져온 적이 없어요"}
-          {" · "}다음 자동 가져오기: {when(state.next_auto_at)}
-          <span className="card-sub">운송장 번호는 하루 3번({state.auto_times.join(", ")}) 저절로 채워요.</span>
-        </p>
-      )}
       {state && <AgentStatus state={state} />}
       {state && <JobStopped job={state.job} what="가져오기" isAdmin={state.is_admin} />}
       {block && (
@@ -125,6 +135,7 @@ export default function ImportPanel({ onFinished }: { onFinished: () => void }) 
       {summary && (
         <div className={`notice ${summary.cls}`} role="status">
           <p>{summary.text}</p>
+          {detail && <p className="muted">{detail}</p>}
         </div>
       )}
       {error && (

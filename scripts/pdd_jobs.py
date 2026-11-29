@@ -287,14 +287,14 @@ CENT = Decimal("0.01")
 
 MISMATCH_LABELS = {
     "product": "상품이 달라요",
-    "option": "옵션이 달라요",
+    "option": "색상·사이즈가 달라요",
     "qty": "수량이 달라요",
     "unit_price": "단가가 달라요",
     "total_missing": "총액을 읽지 못했어요",
     "total": "총액이 승인한 금액보다 커요",
     "duty_free": "개인용 150달러 이상이에요",
     "address": "배송지가 에이셉 창고가 아니에요",
-    "pay_button": "Pay Now 버튼을 하나로 찾지 못했어요",
+    "pay_button": "결제 단추를 하나로 찾지 못했어요",
 }
 
 OPEN_PROMPT = """당신은 핀둬둬(拼多多) 웹에서 '결제 화면까지만' 가는 도우미입니다. 결제는 하지 않습니다.
@@ -328,7 +328,11 @@ async function settle(ms) {
 }
 async function guard() {
   const text = await page.locator("body").innerText().catch(() => "");
-  const captcha = await page.locator('iframe[src*="captcha" i], [class*="captcha" i], [class*="slider-verify" i]').count();
+  // 실제 Aside 선택자 제약(.claude/agent-rules.md): 쉼표 목록 대신 하나씩 센다
+  let captcha = 0;
+  for (const sel of ['iframe[src*="captcha" i]', '[class*="captcha" i]', '[class*="slider-verify" i]']) {
+    captcha += await page.locator(sel).count().catch(() => 0);
+  }
   if (captcha || /安全验证|拖动滑块|滑块验证|security check|verify you are human/i.test(text)) return "security";
   if (/短信验证|验证码|支付密码|card verification|sms code/i.test(text)) return "security";
   const pw = await page.locator('input[type="password"]').count();
@@ -360,8 +364,10 @@ async function markPayButtons() {
 async function readCheckout() {
   const text = await page.locator("body").innerText().catch(() => "");
   const qty = numbers(/(?:[x×]\s*|数量\D{0,4}|共\s*)(\d{1,3})/gi, text);
-  for (const v of await page.locator('input[type="number"], input[type="tel"]').evaluateAll((els) => els.map((e) => Number(e.value)))) {
-    if (Number.isInteger(v) && v > 0 && v < 1000) qty.push(v);
+  for (const sel of ['input[type="number"]', 'input[type="tel"]']) {  // 쉼표 목록 대신 하나씩(실제 Aside 제약)
+    for (const v of await page.locator(sel).evaluateAll((els) => els.map((e) => Number(e.value))).catch(() => [])) {
+      if (Number.isInteger(v) && v > 0 && v < 1000) qty.push(v);
+    }
   }
   const totals = numbers(/(?:实付款|实付|合计|总计|应付|需付款|order total|total)[^\d¥￥]{0,12}[¥￥]?\s*(\d+(?:\.\d{1,2})?)/gi, text);
   const markers = {};
@@ -571,7 +577,7 @@ def compare(expect: dict, r: dict) -> list[str]:
 
 # 결제 화면 주소 모양(exec가 적은 주소와 같은 탭이 없을 때만 쓴다). 첫 실제 확인 때 맞춘다.
 CHECKOUT_PATTERN = r"^https://(mobile\.)?(pinduoduo|yangkeduo)\.com/[^?#]*(order_checkout|checkout|confirm)"
-TAB_NOT_FOUND = "결제 화면을 찾지 못했어요. Pay Now는 누르지 않았어요."
+TAB_NOT_FOUND = "결제 화면을 찾지 못했어요. 결제하지 않았어요."
 TAB_LEFT = "결제 화면 탭은 Aside 브라우저에 남아 있어요."
 
 
@@ -601,7 +607,7 @@ def _summary(r: dict) -> dict:
 
 
 def _mismatch_message(names: list[str]) -> str:
-    return "결제 화면이 승인과 달라서 Pay Now를 누르지 않았어요: " + ", ".join(MISMATCH_LABELS.get(n, n) for n in names)
+    return "결제 화면이 고른 것과 달라서 결제하지 않았어요: " + ", ".join(MISMATCH_LABELS.get(n, n) for n in names)
 
 
 def _start_pay(ctx, job_id: int) -> tuple[bool, str]:
@@ -642,7 +648,7 @@ def run_pay(job: dict, ctx) -> Outcome:
     if stage in STOP_MESSAGES:
         return Outcome("failed", STOP_MESSAGES[stage], {"stage": stage, "clicked": False})
     if stage == "option_missing":
-        return Outcome("failed", "고른 옵션이 없거나 품절이에요.", {"stage": stage, "clicked": False})
+        return Outcome("failed", "고른 색상·사이즈가 없거나 품절이에요.", {"stage": stage, "clicked": False})
     if stage != "checkout_open":
         return Outcome("failed", "결제 화면이 열렸는지 알 수 없어요.", {"stage": "open_unknown", "clicked": False})
     checkout_url = opened_answer.get("url") if checkout_url_ok(opened_answer.get("url")) else ""
@@ -672,7 +678,7 @@ def _pay_on_tab(job: dict, ctx, expect: dict, pay: bool, checkout_url: str) -> O
         return Outcome("failed", _mismatch_message(bad), {
             "stage": "mismatch", "clicked": False, "mismatches": bad, "readings": _summary(readings)})
     if not pay:
-        return Outcome("done", "결제 화면이 승인한 내용과 맞아요. 설정대로 Pay Now 전에 멈췄어요.", {
+        return Outcome("done", "결제 준비됨: 결제 화면이 고른 것과 맞아요. 결제 단추는 누르지 않았어요.", {
             "stage": "ready", "clicked": False, "readings": _summary(readings)})
 
     # 4) 서버 허락(한 번만)
@@ -687,14 +693,14 @@ def _pay_on_tab(job: dict, ctx, expect: dict, pay: bool, checkout_url: str) -> O
     if result.get("clicked") is False and rstage == "tab_not_found":
         return Outcome("failed", TAB_NOT_FOUND, {"stage": rstage, "clicked": False})
     if result.get("clicked") is False and rstage == "tab_changed":
-        return Outcome("failed", "결제 화면 탭 주소가 바뀌어서 Pay Now를 누르지 않았어요.", {
+        return Outcome("failed", "결제 화면이 바뀌어서 결제하지 않았어요.", {
             "stage": rstage, "clicked": False})
     if result.get("clicked") is False and rstage in ("not_ready", *STOP_MESSAGES):
         names = result.get("mismatches") if isinstance(result.get("mismatches"), list) else []
         message = STOP_MESSAGES.get(rstage) or _mismatch_message([str(n) for n in names])
         return Outcome("failed", message, {"stage": rstage, "clicked": False, "mismatches": names})
     if rstage != "clicked":
-        return Outcome("needs_check", "Pay Now를 눌렀는지 알 수 없어요. 핀둬둬 주문 목록에서 확인해 주세요.", {
+        return Outcome("needs_check", "결제됐는지 알 수 없어요. 핀둬둬 내 주문에서 확인해 주세요.", {
             "stage": "unknown"})
     order_no = str(result.get("order_no") or "").strip()[:50]
     paid = _dec(result.get("paid_total_cny"))
@@ -708,7 +714,7 @@ def _pay_on_tab(job: dict, ctx, expect: dict, pay: bool, checkout_url: str) -> O
     )
     if not sure:
         why = "인증 화면이 나왔어요. " if result.get("guard_after") else ""
-        return Outcome("needs_check", f"{why}Pay Now를 눌렀지만 결과를 확실히 읽지 못했어요. 핀둬둬 주문 목록에서 확인해 주세요.", {
+        return Outcome("needs_check", f"{why}결제 단추를 눌렀지만 결과를 확실히 읽지 못했어요. 핀둬둬 내 주문에서 확인해 주세요.", {
             "stage": "clicked", "order_no": order_no, "paid_total_cny": str(paid) if paid is not None else ""})
     return Outcome("done", f"결제했어요. 주문번호 {order_no}, ¥{paid.quantize(CENT)}", {
         "stage": "paid", "order_no": order_no, "paid_total_cny": str(paid.quantize(CENT))})
@@ -846,10 +852,10 @@ def run_import(job: dict, ctx) -> Outcome:
         summary = {}
     message = (
         f"새로 {summary.get('created', 0)}건, 채움 {summary.get('filled', 0)}건, "
-        f"운송장 번호 {summary.get('tracking_new', 0)}건"
+        f"트래킹 넘버 {summary.get('tracking_new', 0)}건"
     )
     if summary.get("tracking_diff"):
-        message += f", 운송장 번호가 다른 주문 {len(summary['tracking_diff'])}건"
+        message += f", 트래킹 넘버가 다른 주문 {len(summary['tracking_diff'])}건"
     if not reached_end:
         message += f". {last} 다음부터 이어 읽어요"
     return Outcome("done", message, {

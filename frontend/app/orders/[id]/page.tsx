@@ -3,8 +3,58 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
+import ImageViewer from "../../../components/ImageViewer";
 import OrderForm from "../../../components/pdd/OrderForm";
-import { pddApi, type Order } from "../../../lib/api";
+import { PURPOSE_LABEL, pddApi, type Order } from "../../../lib/api";
+
+/** 맨 위 보기: 사진·이름·가격, 상자 상태, 트래킹 넘버. 고치는 칸은 아래 '고치기'에 접어 둔다. */
+function OrderView({ order }: { order: Order }) {
+  const images = order.items.map((i) => i.image_url).filter(Boolean);
+  const state =
+    order.bundle_status === "received"
+      ? { text: "받음", cls: "badge ok" }
+      : order.applied
+        ? { text: "신청함", cls: "badge ok" }
+        : order.bundle_id
+          ? { text: "상자에 넣음", cls: "badge" }
+          : { text: "아직 안 보낸 것", cls: "badge" };
+  return (
+    <section className="section">
+      <div className="section-card">
+        {images.length > 0 && <ImageViewer images={images} alt="상품 사진" />}
+        <div className="stack">
+          {order.items.map((item) => (
+            <div key={item.id}>
+              <div className="title-wrap">{item.name_en.trim() || item.title.trim() || "이름 없는 물건"}</div>
+              <span className="card-sub">
+                {[item.color, item.size].filter(Boolean).join(" / ")}
+                {item.color || item.size ? " · " : ""}
+                {item.qty}개 · ¥{item.line_total_cny}
+              </span>
+            </div>
+          ))}
+        </div>
+        <p>
+          <strong>합계 ¥{order.total_cny}</strong>
+        </p>
+        <div className="card-sub row">
+          {order.purpose === "business" && <span className={`badge ${order.purpose}`}>{PURPOSE_LABEL[order.purpose]}</span>}
+          <span className={state.cls}>{state.text}</span>
+        </div>
+        <span className="card-sub">
+          트래킹 넘버:{" "}
+          {order.tracking_no ? (
+            <span className="mono">{order.tracking_no}</span>
+          ) : order.tracking_late ? (
+            <span className="badge error">아직 없어요(5일 지남)</span>
+          ) : (
+            "기다리는 중(저절로 채워져요)"
+          )}
+        </span>
+      </div>
+    </section>
+  );
+}
 
 export default function EditOrderPage() {
   const router = useRouter();
@@ -26,7 +76,8 @@ export default function EditOrderPage() {
       <Link href="/orders" className="back">
         구매 목록
       </Link>
-      <h1>주문 고치기</h1>
+      <h1>산 물건</h1>
+      <p className="muted">산 물건을 보는 곳이에요. 영문 이름·품목이 틀리면 [고치기]에서 바꿔요.</p>
       {error && (
         <div className="notice error" role="alert">
           <p>{error}</p>
@@ -43,14 +94,16 @@ export default function EditOrderPage() {
               <p>{order.locked_reason}. 결제가 끝나거나 멈춘 뒤에 고칠 수 있어요.</p>
             </div>
           )}
-          {order.excel_missing.length > 0 && (
+          <OrderView order={order} />
+          {order.excel_missing.length > 0 && !order.applied && (
             <div className="notice warn" role="note">
-              <p>엑셀에 필요한 칸이 비었어요({order.excel_missing.join(", ")}). 채워야 에이셉 엑셀을 만들 수 있어요.</p>
+              <p>영문 이름·품목이 비었어요. [고치기]를 눌러 채워 주세요. 채워야 배송신청을 할 수 있어요.</p>
             </div>
           )}
           <OrderForm
             key={order.id}
             initial={order}
+            startOpen={order.excel_missing.length > 0 && !order.applied && !order.locked_reason}
             submitLabel="고친 내용 저장"
             onSubmit={async (body) => {
               await pddApi.updateOrder(order.id, body);

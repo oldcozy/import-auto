@@ -172,7 +172,7 @@ def test_import_notifications(ready, sent):
     ready.post("/api/pdd/import")
     job = claim(ready, "pdd_import")
     finish(ready, job, "done", {"stage": "imported", "created": 2, "tracking_new": 1})
-    assert sent[-1]["title"] == "운송장 1건이 들어왔어요" and sent[-1]["body"] == "새 주문 2건도 함께 가져왔어요."
+    assert sent[-1]["title"] == "트래킹 넘버 1건이 들어왔어요" and sent[-1]["body"] == "새 주문 2건도 함께 가져왔어요."
     ready.post("/api/pdd/import")
     finish(ready, claim(ready, "pdd_import"), "failed", {"stage": "security", "need_admin": True}, "보안 확인")
     assert [s for s in sent if s["user"] != "admins"][-1]["body"] == common.NEED_ADMIN
@@ -208,15 +208,23 @@ def test_todo_items(ready, sent):
         s.commit()
     ready.post("/api/pdd/import")
     levels = {i["title"]: (i["level"], i["url"]) for i in todo(ready)}
-    assert levels["결제 확인이 필요한 주문 1건"] == ("warn", "/orders")
-    assert levels["영문 이름·품목이 빈 주문 1건"] == ("action", "/orders?filter=missing")
-    assert levels["핀둬둬에서 주문을 가져오는 중이에요"] == ("wait", "/orders")
-    assert not any("운송장" in t for t in levels)  # 가져오는 중이면 운송장 할 일은 숨김
+    assert levels["결제됐는지 확인할 물건 1개"] == ("warn", "/orders")
+    assert levels["영문 이름·품목이 빈 물건 1개"] == ("action", "/orders?filter=missing")
+    assert levels["핀둬둬에서 산 물건을 확인하는 중이에요"] == ("wait", "/orders")
+    assert not any("트래킹 넘버" in t for t in levels)  # 가져오는 중이면 트래킹 넘버 할 일은 숨김
     finish(ready, claim(ready, "pdd_import"), "done", {"created": 0})
     levels = {i["title"]: i for i in todo(ready)}
-    assert levels["운송장 번호가 없는 주문 2건"]["url"] == "/orders?filter=tracking"
+    waiting = levels["트래킹 넘버를 기다리는 물건 2개"]
+    assert (waiting["url"], waiting["level"]) == ("/orders?filter=tracking", "wait")  # 저절로 채워져 할 일이 아님
+    # 홈 순서·카드 단추(push_routes): 결제 기다리는 물건 30
+    assert (levels["결제를 기다리는 물건 2개"]["priority"], levels["결제를 기다리는 물건 2개"]["button"]) == (30, "결제하러 가기")
+    # 가져오기 뒤 영문 이름·품목 채우기(pdd_fill)가 줄 서 있으면 '빈 물건' 할 일은 숨긴다(채우는 중)
+    assert not any(t.startswith("영문 이름·품목이 빈") for t in levels)
+    finish(ready, claim(ready, "pdd_fill"), "done", {"items": []})
+    assert {i["title"]: i for i in todo(ready)}["영문 이름·품목이 빈 물건 1개"]["button"] == "채우러 가기"
     for item in todo(ready):
-        assert set(item) <= {"title", "detail", "url", "level"} and item["level"] in ("action", "warn", "wait")
+        assert set(item) <= {"title", "detail", "url", "level", "priority", "button"}
+        assert item["level"] in ("action", "warn", "wait")
 
 
 def test_todo_other_account_empty(ready, client, sent):

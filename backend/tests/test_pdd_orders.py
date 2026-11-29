@@ -220,7 +220,7 @@ def test_tracking_invalid_is_400(logged_in):
     for no in bad:
         r = logged_in.post("/api/orders", json=order_body(tracking_no=no))
         assert r.status_code == 400, (no, r.text)
-        assert r.json()["detail"] == "운송장 번호는 영문과 숫자로 적어요(예: SF1234567890)"
+        assert r.json()["detail"] == "트래킹 넘버는 영문과 숫자로 적어요(예: SF1234567890)"
     with SessionLocal() as session:
         assert session.query(models.Order).count() == 0
 

@@ -372,6 +372,8 @@ export type SpendInfo = {
   unsent_personal_cny: string;
   usd_per_cny: string;
   duty_free_usd: string;
+  /** 원화 환산(화면 '약 ○원'용). 없거나 "0"이면 원화를 보이지 않는다 */
+  krw_per_cny?: string;
 };
 
 export type PickState = AgentNotice & {
