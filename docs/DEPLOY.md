@@ -28,7 +28,7 @@
    - Session Duration: 1 month
 4. **노트북에 Aside**
    - 깔고 Claude 구독을 연결한다.
-   - Aside 브라우저에서 **핀둬둬(mobile.yangkeduo.com)와 에이셉에 어머니 계정으로 로그인**한다.
+   - Aside 브라우저에서 **핀둬둬(mobile.pinduoduo.com, 옛 주소 mobile.yangkeduo.com도 됨. 로그인은 도메인마다 따로)와 에이셉에 어머니 계정으로 로그인**한다.
    - `aside host profiles`로 프로필 id를 본다.
 5. **노트북 Windows 설정**
    - 전원 → 절전 안 함
