@@ -449,18 +449,35 @@ def handle_import_result(session: Session, job: models.Job, status: str, result:
         common.tell(session, job.owner_id, "가져오기가 끝났어요", f"새 주문 {created}건, 운송장 번호 0건", "/orders")
     elif created:
         common.tell(session, job.owner_id, "새 주문을 가져왔어요", f"새 주문 {created}건", "/orders")
+    if (created or tracking) and has_unmatched(session, job.owner_id):
+        # 이미 에이셉에 신청한 주문일 수 있다. 찾기는 asap_match(asap 담당)가 하고, 진행 중이면 그것을 쓴다.
+        owner = session.get(models.User, job.owner_id)
+        if owner is not None:
+            jobs.enqueue(session, owner, common.ASAP_MATCH_KIND, {})
     if tracking and ready_to_bundle(session, job.owner_id):
         common.tell(session, job.owner_id, "묶어서 보낼까요?", "결제한 주문에 운송장 번호가 다 들어왔어요.", "/bundles")
 
 
-def ready_to_bundle(session: Session, owner_id: int) -> bool:
-    """결제한 주문 중 아직 묶지 않은 것이 있고, 그 주문 모두에 운송장 번호가 있는가."""
-    rows = session.scalars(
+def _unbundled_paid(session: Session, owner_id: int) -> list[models.Order]:
+    return list(session.scalars(
         select(models.Order).where(
             models.Order.owner_id == owner_id, models.Order.status == "paid", models.Order.bundle_id.is_(None)
         )
-    ).all()
-    return bool(rows) and all(o.tracking_no for o in rows)
+    ).all())
+
+
+def has_unmatched(session: Session, owner_id: int) -> bool:
+    """에이셉 신청 내역에서 아직 찾아보지 않은 주문(common.needs_asap_match)이 있는가."""
+    return any(common.needs_asap_match(o) for o in _unbundled_paid(session, owner_id))
+
+
+def ready_to_bundle(session: Session, owner_id: int) -> bool:
+    """결제한 주문 중 아직 묶지 않은 것이 있고, 그 주문 모두에 운송장 번호가 있고, 모두 에이셉에서 찾아봤는가.
+
+    찾아보지 않은 주문은 이미 에이셉에 신청한 것일 수 있어 '묶어서 보낼까요?'를 보내지 않는다.
+    asap_match가 끝난 뒤 asap 쪽이 이 함수로 다시 확인해 알릴 수 있다."""
+    rows = _unbundled_paid(session, owner_id)
+    return bool(rows) and all(o.tracking_no and o.asap_checked_at is not None for o in rows)
 
 
 jobs.on_result(KIND, handle_import_result)

@@ -138,6 +138,12 @@ export type Order = Omit<OrderInput, "items"> & {
   status: string;
   bundle_id: number | null;
   bundle_no: string | null;
+  /** 묶음 상태(draft → … → applied → … → received). 묶음이 없으면 null */
+  bundle_status: string | null;
+  /** 묶음의 에이셉 신청서 번호(GR…, 여러 개면 쉼표). 없으면 "" */
+  asap_request_no: string;
+  /** 에이셉에 신청한 묶음(applied 이후)에 든 주문. '묶음 안 됨'·'세관용 정보 확인'에서 빠진다 */
+  applied: boolean;
   /** 트래킹 번호가 비었다(에이셉이 물건을 못 찾는다) */
   tracking_missing: boolean;
   /** 결제하고 5일이 지나도 운송장 번호가 없음(그 전에는 '운송장 기다림' = 정상) */

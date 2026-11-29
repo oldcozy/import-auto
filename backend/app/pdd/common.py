@@ -18,6 +18,22 @@ OFFLINE_DETAIL = "연결기(scripts/agent.py serve)가 1분 넘게 서버에 연
 NEED_ADMIN = "핀둬둬 로그인이나 보안 확인이 필요해서 멈췄어요. 관리자(아들)에게 알렸어요."
 WAIT_HINT = "화면을 닫아도 돼요. 끝나면 알림이 와요."
 
+# 묶음 status 중 에이셉에 신청한 뒤(순서는 models.Bundle 주석). 이 묶음에 든 주문은 세관 신고가 끝났으므로
+# 구매 목록의 '묶음 안 됨'·'세관용 정보 확인'과 홈 할 일에서 뺀다(docs/tasks/asap-match.md).
+APPLIED_STATUSES = ("applied", "arrived", "payment_wait", "shipping_paid", "shipped", "received")
+# 이미 에이셉에 신청한 주문 찾기(asap 담당 작업). pdd는 가져오기 뒤 줄 세우기만 한다.
+ASAP_MATCH_KIND = "asap_match"
+
+
+def is_applied(order: models.Order) -> bool:
+    """에이셉에 신청한 묶음에 든 주문인가."""
+    return order.bundle is not None and order.bundle.status in APPLIED_STATUSES
+
+
+def needs_asap_match(order: models.Order) -> bool:
+    """운송장이 있고 묶음이 없는데 아직 에이셉 신청 내역에서 찾아보지 않은 주문(asap_match 대상)."""
+    return bool(order.tracking_no) and order.bundle_id is None and order.asap_checked_at is None
+
 
 def tell(session: Session, owner_id: int, title: str, body: str = "", url: str = "/") -> None:
     """작업 주인에게 알림을 보낸다. 개인정보(주소·전화·통관번호)는 넣지 않는다. 실패해도 흐름을 막지 않는다."""

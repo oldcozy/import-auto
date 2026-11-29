@@ -3,7 +3,9 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
 COPY . .
-ENV NEXT_TELEMETRY_DISABLED=1
+# /api 넘기기(rewrites)는 빌드할 때 주소가 굳는다. 실행할 때만 주면 기본값 localhost:8000으로 남는다.
+ARG BACKEND_URL=http://backend:8100
+ENV NEXT_TELEMETRY_DISABLED=1 BACKEND_URL=$BACKEND_URL
 RUN npm run build
 
 FROM node:22-slim
