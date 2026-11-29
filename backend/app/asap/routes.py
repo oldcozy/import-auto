@@ -321,6 +321,8 @@ def _upload_info(
     latest = upload.latest_job(session, bundle)
     block = _upload_block(session, user, bundle, check, latest)
     view = upload.job_state(latest)
+    if view is not None and not user.is_admin:
+        view["admin_detail"] = ""  # 누른 뒤 기록은 관리자에게만
     agent = agent_state()
     if not user.aside_profile and bundle.status in EDITABLE_STATUSES:
         _tell_admins_once(session, f"profile:{user.id}", "자동 도우미 프로필이 없어요", f"계정 {user.username}: set-profile이 필요해요")
@@ -581,6 +583,26 @@ def _submit_block(
         reason = what or "상자나 받는 사람 정보가 바뀌었어요"
         return f"미리 채워 본 뒤 {reason}. 신청서 미리 채워 보기부터 다시 해 주세요."
     return ""
+
+
+@router.post("/bundles/{bundle_id}/upload/not-in-asap")
+def confirm_not_in_asap(
+    bundle_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)
+) -> Any:
+    """관리자 전용 [에이셉에 없음 확인]: '확인 필요'로 멈춘 올리기를 실패로 바꿔 다시 할 수 있게 한다.
+    에이셉 신청 내역에 정말 없는지는 관리자가 직접 본 뒤 누른다. 다시 올리기는 사람이 따로 누른다."""
+    if not user.is_admin:
+        raise HTTPException(403, "관리자만 할 수 있어요.")
+    session.expire_all()
+    bundle = _get_bundle(session, user, bundle_id)
+    latest = upload.latest_job(session, bundle)
+    if latest is None or latest.status != "needs_check":
+        raise HTTPException(400, "확인이 필요한 올리기가 없어요.")
+    if bundle.status not in EDITABLE_STATUSES or bundle.asap_request_no:
+        raise HTTPException(400, "이미 에이셉에 신청된 상자예요.")
+    upload.mark_not_in_asap(session, latest, user)
+    session.commit()
+    return _detail(session, user, bundle_id)
 
 
 @router.post("/bundles/{bundle_id}/submit")

@@ -549,6 +549,8 @@ export type UploadJob = {
   view: "waiting" | "running" | "ready" | "submitted" | "already_applied" | "needs_check" | "failed" | "cancelled";
   submit: boolean;
   message: string;
+  /** [신청하기]를 누른 뒤 기록(창 글·주소·화면 글). 관리자에게만 오고 어머니에게는 빈 글자 */
+  admin_detail: string;
   request_no: string;
   created_at: string | null;
   finished_at: string | null;
@@ -673,6 +675,9 @@ export const asapApi = {
   /** 시험 올리기가 잘 된 뒤 사람의 신청 승인: 같은 엑셀로 [신청하기]까지 하는 작업을 만든다. */
   submitUpload: (id: number) => request<BundleDetail>(`/api/bundles/${id}/submit`, { method: "POST" }),
   cancelUpload: (jobId: number) => request<unknown>(`/api/jobs/${jobId}/cancel`, { method: "POST" }),
+  /** 관리자 전용 [에이셉에 없음 확인]: '확인 필요' 올리기를 실패로 바꿔 다시 할 수 있게 한다 */
+  confirmNotInAsap: (id: number) =>
+    request<BundleDetail>(`/api/bundles/${id}/upload/not-in-asap`, { method: "POST" }),
   downloadExcel: (id: number, bundleNo: string) =>
     download(`/api/bundles/${id}/excel`, { method: "POST" }, `asap_${bundleNo}.xls`),
 };

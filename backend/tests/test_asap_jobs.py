@@ -467,3 +467,44 @@ def test_empty_list_result_continues_to_form(fake):
     body = fake.run({"history": [empty], "form": [FILLED_OK]})
     assert body["status"] == "done" and body["result"]["stage"] == "ready"
     assert "tbody#nt_order_list_member" in fake.calls()[0]["code"]
+
+
+# ---------------------------------------------------------------- [신청하기] 뒤 기록(2026-11-29 실제: 눌렸는데 신청 내역에 없음)
+
+
+def test_after_submit_keeps_dialogs_path_and_text(fake):
+    clicked = {
+        **CLICKED,
+        "request_nos": [],
+        "path_before": "/service/service_03_excel.php",
+        "path": "/elpisaction/action_ship.php",
+        "navs": ["/elpisaction/action_ship.php"],
+        "went_action": True,
+        "dialogs": ["[누른 뒤] confirm: 주의사항을 모두 확인하고 배대지, 받는국가 등의 설정을 확인하셨습니까?",
+                    "[누른 뒤] alert: 엑셀 등록 중 오류가 발생했습니다. 3행 P123456789012 확인"],
+        "text_head": "홍길동 서울시 어딘가 010-1234-5678\n엑셀 등록에 실패했습니다. 다시 확인해 주세요.\n받는분 김가짜",
+    }
+    body = fake.run({"history": [NOT_FOUND, NOT_FOUND], "form": [clicked]}, job=make_job(submit=True))
+    assert body["status"] == "needs_check"
+    diag = body["result"]["diagnosis"]
+    assert diag["went_action"] is True and diag["path"] == "/elpisaction/action_ship.php"
+    assert len(diag["dialogs"]) == 2 and "confirm" in diag["dialogs"][0]
+    assert "P123456789012" not in json.dumps(body, ensure_ascii=False)  # 통관번호는 가린다
+    assert "실패" in diag["text_head"]
+    for secret in ("홍길동", "010-1234-5678", "김가짜", "서울시"):
+        assert secret not in diag["text_head"]
+    assert "action_ship.php로 감" in body["result"]["admin_detail"]
+
+
+def test_after_submit_without_dialog_says_so(fake):
+    body = fake.run({"history": [NOT_FOUND, NOT_FOUND], "form": [{**CLICKED, "request_nos": [], "dialogs": []}]},
+                    job=make_job(submit=True))
+    assert body["status"] == "needs_check"
+    assert "창 없음" in body["result"]["admin_detail"]
+    assert "action_ship.php로 안 감" in body["result"]["admin_detail"]
+
+
+def test_form_script_records_after_click():
+    code = asap_jobs.form_script(FILE_BYTES, FILE_NAME, submit=True)
+    assert "framenavigated" in code and "went_action" in code and "text_head" in code
+    assert params_of(code)["actionPath"] == "/elpisaction/action_ship.php"

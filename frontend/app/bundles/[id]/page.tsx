@@ -81,6 +81,7 @@ function UploadStatus({ job, isAdmin }: { job: UploadJob; isAdmin: boolean }) {
       )}
       {job.message && <span className="card-sub">{job.message}</span>}
       {view.help && <span className="card-sub">{view.help}</span>}
+      {isAdmin && job.admin_detail && <span className="card-sub mono">관리자용: {job.admin_detail}</span>}
     </div>
   );
 }
@@ -234,6 +235,18 @@ export default function BundleDetailPage() {
       return asapApi.submitUpload(id);
     }, "신청을 시작하지 못했어요.");
 
+  // 관리자가 에이셉 신청 내역을 직접 보고 없을 때만 누른다. 다시 올리기는 따로 누른다(자동으로 다시 하지 않음).
+  const confirmNotInAsap = () =>
+    run(async () => {
+      if (
+        !window.confirm(
+          "에이셉 신청 내역에 이 상자의 신청서가 정말 없나요? 확인하면 이 올리기를 실패로 바꾸고, 다시 미리 채워 보기부터 할 수 있어요.",
+        )
+      )
+        return;
+      return asapApi.confirmNotInAsap(id);
+    }, "바꾸지 못했어요.");
+
   const cancelUpload = (jobId: number) =>
     run(async () => {
       await asapApi.cancelUpload(jobId);
@@ -356,6 +369,13 @@ export default function BundleDetailPage() {
           </p>
         )}
         {bundle.upload && <UploadStatus job={bundle.upload} isAdmin={bundle.is_admin} />}
+        {bundle.is_admin && editable && uploadView === "needs_check" && (
+          <div className="actions">
+            <button type="button" className="btn ghost small" disabled={busy} onClick={confirmNotInAsap}>
+              에이셉에 없음 확인(관리자)
+            </button>
+          </div>
+        )}
         {working && <p className="notice">화면을 닫아도 돼요. 끝나면 알림이 와요.</p>}
         {bundle.upload?.view === "waiting" && (
           <div className="actions">
