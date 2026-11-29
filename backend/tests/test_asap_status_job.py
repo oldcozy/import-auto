@@ -5,6 +5,7 @@
 """
 
 import json
+import re
 import subprocess
 from datetime import date
 
@@ -104,10 +105,16 @@ FAKE_PAGE_JS = r"""
 const SCENARIO = __SCENARIO__;
 let page = null;
 let current = null;
+const visits = {};
+// 시나리오: {value: {rows, imgs, links, tbody, find, then: {...}}}. then이 있으면 두 번째 방문부터 그 값을 쓴다
+// ([신청하기] 직후에는 아직 없다가 조금 뒤 생기는 모양).
 function screenFor(url) {
   const u = new URL(url);
   const value = u.searchParams.get("value");
-  return { find: u.searchParams.get("find"), value, rows: [], imgs: [], links: [], tbody: true, ...(SCENARIO[value] || {}) };
+  visits[value] = (visits[value] || 0) + 1;
+  const cfg = SCENARIO[value] || {};
+  const now = cfg.then && visits[value] > 1 ? { ...cfg, ...cfg.then } : cfg;
+  return { find: u.searchParams.get("find"), value, rows: [], imgs: [], links: [], tbody: true, ...now };
 }
 // 실제 Aside처럼 :has-text를 쉼표 목록에 섞은 선택자는 DOMException으로 막는다(.claude/agent-rules.md)
 function checkSelector(sel) {
@@ -119,13 +126,19 @@ const list = (items, fn) => ({
   nth: (i) => fn(items[i]),
   filter: () => list(items, fn),
 });
-// 줄: 글자(td 하나) 또는 {cells: [td의 innerHTML…]}(실제 목록 모양)
+// 줄: 글자(td 하나) 또는 {cells: [td의 innerHTML…], inputs: [입력칸 value…]}(실제 목록 모양).
+// innerText에는 입력칸 값이 들어가지 않는다(실제 브라우저와 같다).
 const strip = (html) => html.replace(/<!--[\s\S]*?-->/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 const cellsOf = (row) => (typeof row === "string" ? [row] : row.cells);
+const inputsOf = (row) => (typeof row === "string" ? [] : row.inputs || []);
 const textOf = (row) => cellsOf(row).map(strip).join("\t");
+const inputList = (values) => list(values, (v) => ({ inputValue: async () => v, getAttribute: async () => v }));
 const rowOf = (row) => ({
   innerText: async () => textOf(row),
-  locator: () => list(cellsOf(row), (html) => ({ innerHTML: async () => html, innerText: async () => strip(html) })),
+  locator: (sel) =>
+    sel === "input"
+      ? inputList(inputsOf(row))
+      : list(cellsOf(row), (html) => ({ innerHTML: async () => html, innerText: async () => strip(html) })),
 });
 function makePage(url) {
   let here = url;
@@ -138,13 +151,15 @@ function makePage(url) {
         innerText: async () => current.rows.map(textOf).join("\n"),
         locator: (child) => {
           checkSelector(child);
-          if (child === ":scope > tr") return list(current.rows, rowOf);
-          if (child === "img") return list(current.imgs, (src) => ({ getAttribute: async () => src }));
+          if (child === ":scope > tr" || child === ":scope > *") return list(current.rows, rowOf);
+          if (child === "input") return inputList(current.rows.flatMap(inputsOf));
           if (child === "img") return list(current.imgs, (src) => ({ getAttribute: async () => src }));
           return list(current.links, (l) => ({ getAttribute: async (a) => l[a] || null }));
         },
       };
     }
+    if (sel === "body") return { innerText: async () => current.rows.map(textOf).join("\n") };
+    if (sel === P.noResultSelectors) return { count: async () => 0 };
     return {
       count: async () => (sel.includes("captcha") || sel.includes('type="password"') ? 0 : 1),
       inputValue: async () => (sel.includes('select[name="find"]') ? current.find : current.value),
@@ -252,3 +267,63 @@ def test_scripts_avoid_selectors_real_aside_rejects():
     params = json.loads(_re.search(r"const P = (\{.*?\});?\n", codes[3], _re.S).group(1))
     for c in params["submitSelectors"]:
         assert "," not in c["css"] and ":has-text" not in c["css"]
+
+
+
+@needs_node
+def test_js_status_finds_tracking_in_input_value(tmp_path):
+    from tests.test_asap_match_job import real_rows
+
+    rows = real_rows("GR261129000001", ["YT0000000000003"], "", state="입고대기", kr=(), in_input=True)
+    bundles = [{"bundle_id": 4, "bundle_no": "261129-1", "request_no": "", "tracking_nos": ["YT0000000000003"]}]
+    out = run_status_js(tmp_path, {"YT0000000000003": {"rows": rows}}, bundles=bundles)
+    first = out["bundles"][0]
+    assert first["found"] is True and first["state_text"] == "입고대기" and first["request_nos"] == ["GR261129000001"]
+
+
+def run_history_js(tmp_path, scenario: dict, tracking: list[str], attempts: int = 1) -> dict:
+    code = asap_jobs.history_script(tracking, attempts=attempts, wait_ms=10)
+    first, decl, rest = code.split("\n", 2)
+    script = "\n".join([first, decl]) + "\n" + FAKE_PAGE_JS.replace("__SCENARIO__", json.dumps(scenario, ensure_ascii=False)) + "\n" + rest
+    path = tmp_path / "history.mjs"
+    path.write_text(script, encoding="utf-8")
+    proc = subprocess.run([NODE, str(path)], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+@needs_node
+def test_js_history_finds_tracking_in_input_value(tmp_path):
+    from tests.test_asap_match_job import real_rows
+
+    rows = real_rows("GR261129932939", TRACKING, "", state="입고대기", kr=(), in_input=True)
+    scenario = {t: {"rows": rows} for t in TRACKING}
+    out = run_history_js(tmp_path, scenario, TRACKING)
+    assert out == {"stage": "searched", "found": TRACKING, "none": [], "request_nos": ["GR261129932939"]}
+
+
+@needs_node
+def test_js_history_retries_until_registered(tmp_path):
+    from tests.test_asap_match_job import real_rows
+
+    rows = real_rows("GR261129932939", TRACKING, "", state="입고대기", kr=(), in_input=True)
+    # 처음에는 빈 목록, 다시 찾으면 등록돼 있다
+    scenario = {t: {"rows": [], "then": {"rows": rows}} for t in TRACKING}
+    assert run_history_js(tmp_path, scenario, TRACKING, attempts=1)["found"] == []
+    out = run_history_js(tmp_path, scenario, TRACKING, attempts=3)
+    assert out["found"] == TRACKING and out["none"] == []
+
+
+@needs_node
+def test_js_history_not_found_after_all_attempts(tmp_path):
+    out = run_history_js(tmp_path, {t: {"rows": []} for t in TRACKING}, TRACKING, attempts=3)
+    assert out == {"stage": "searched", "found": [], "none": TRACKING, "request_nos": []}
+
+
+def test_after_submit_search_retries():
+    def params(code):
+        return json.loads(re.search(r"const P = (\{.*?\});?\n", code, re.S).group(1))
+
+    code = asap_jobs.history_script(TRACKING, attempts=asap_jobs.AFTER_SUBMIT_ATTEMPTS, wait_ms=asap_jobs.AFTER_SUBMIT_WAIT_MS)
+    assert params(code)["attempts"] >= 3 and params(code)["waitMs"] >= 2000
+    assert params(asap_jobs.history_script(TRACKING))["attempts"] == 1

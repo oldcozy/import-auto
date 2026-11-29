@@ -226,13 +226,15 @@ def real_rows(
     state: str = "출고완료",
     kr=("000000000011", "000000000012"),
     port: str = "인천-해운 (仁川海运)",
+    in_input: bool = False,
 ) -> list:
     head = f"[배송대행 ] {gr} {state} 신청서조회 " + (f"CJ대한통운 {' '.join(kr)} " if kr else "") + "통관번호 P000000000000"
     rows = [{"cells": [head]}]
     for i, t in enumerate(tracking):
-        rows.append({"cells": [
+        rows.append({"inputs": [t] if in_input else [], "cells": [
             "웨이하이 SH0000001 복사",
-            f"품목 {i + 1} golf bag {t}(已验11.8大件2)",
+            # 입고대기 신청서는 트래킹 넘버가 화면 글이 아니라 입력칸 value에만 있다(2026-11-29 실제)
+            f"품목 {i + 1} golf bag" if in_input else f"품목 {i + 1} golf bag {t}(已验11.8大件2)",
             f'<!-- 신청일 --> 2026-11-07 09:40:52 <div style="border-top:1px dotted #ccc"></div> {ship} ',
             f"받는분(가짜) ({port}) 3.2kg 27,450KRW" if port else "받는분(가짜) 3.2kg 27,450KRW",
         ]})
@@ -288,3 +290,13 @@ def test_real_shape_result_passes_ship_date(fake):
     assert [f["ship_date"] for f in r["found"]] == ["2026-11-09", "2026-11-09"]
     assert r["found"][0]["kr_tracking_nos"] == ["000000000011", "000000000012"]
     assert "신청서 1개" in body["message"]
+
+
+
+@needs_node
+def test_js_tracking_only_in_input_value(tmp_path):
+    rows = real_rows("GR261129000001", ["SF0000000000001", "SF0000000000002"], "", state="입고대기", kr=(), in_input=True)
+    out = run_match_js(tmp_path, {"SF0000000000001": {"rows": rows}}, ["SF0000000000001"])
+    first = out["results"][0]
+    assert first["found"] is True and first["request_nos"] == ["GR261129000001"]
+    assert first["state_text"] == "입고대기"
