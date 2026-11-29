@@ -54,7 +54,7 @@ def test_registered_with_three_times():
     assert times == ["08:00", "12:30", "19:00"] and fn is imports.auto_import
 
 
-def test_queues_only_accounts_with_paid_orders_missing_tracking(user):
+def test_queues_only_accounts_with_undelivered_paid_orders(user):
     for name in ("a", "b", "c", "d", "e"):
         make_user(name)
     set_profile("mom")
@@ -63,7 +63,7 @@ def test_queues_only_accounts_with_paid_orders_missing_tracking(user):
     set_profile("c", "p-c")
     set_profile("e", "p-e")
     add_order("mom")  # 대상
-    add_order("a", tracking="SF0000000001")  # 운송장 있음
+    add_order("a", tracking="SF0000000001")  # 운송장 있고 배송 중 → 대상(배송 상태를 갱신)
     add_order("b", status="approved")  # 결제 전
     add_order("c", status="needs_check")  # 결제 확인 필요
     add_order("d")  # 프로필 없음 → 건너뜀
@@ -72,8 +72,8 @@ def test_queues_only_accounts_with_paid_orders_missing_tracking(user):
     with SessionLocal() as s:
         queued = imports.auto_import(s)
         s.commit()
-    assert queued == sorted([uid("mom"), uid("e")])
-    assert import_jobs() == [(uid("mom"), "queued", True), (uid("e"), "queued", True)]
+    assert queued == sorted([uid("mom"), uid("a"), uid("e")])
+    assert import_jobs() == [(uid("mom"), "queued", True), (uid("a"), "queued", True), (uid("e"), "queued", True)]
 
 
 def test_no_duplicate_when_running_and_runs_via_schedule(user):

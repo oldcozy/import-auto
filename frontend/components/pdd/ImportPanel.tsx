@@ -25,10 +25,14 @@ function summaryText(state: ImportState): { cls: string; text: string } | null {
   const job = state.job;
   if (!job) return null;
   if (job.status === "queued") return { cls: "", text: `자동 도우미 차례를 기다려요. ${WAIT_HINT}` };
-  if (job.status === "running") return { cls: "", text: `자동 도우미가 핀둬둬 주문을 읽는 중이에요. 몇 분 걸려요. ${WAIT_HINT}` };
+  if (job.status === "running") {
+    const part = state.page > 1 ? ` (${state.page}번째 묶음)` : "";
+    return { cls: "", text: `자동 도우미가 핀둬둬 주문을 읽는 중이에요${part}. 몇 분 걸려요. ${WAIT_HINT}` };
+  }
   if (job.status === "done") {
     const r = job.result ?? {};
-    const parts = [`새로 ${r.created ?? 0}건`, `채움 ${r.filled ?? 0}건`, `운송장 번호 ${r.tracking_new ?? 0}건`];
+    const t = r.totals ?? r; // 여러 묶음에 나눠 읽었으면 합친 수
+    const parts = [`새로 ${t.created ?? 0}건`, `채움 ${t.filled ?? 0}건`, `운송장 번호 ${t.tracking_new ?? 0}건`];
     const diff = r.tracking_diff?.length ?? 0;
     return {
       cls: diff ? "warn" : "",
@@ -98,6 +102,12 @@ export default function ImportPanel({ onFinished }: { onFinished: () => void }) 
         </button>
       </div>
       <p className="muted">핀둬둬 내 주문과 운송장 번호를 읽기만 해서 목록을 채워요. 누르거나 바꾸지 않아요.</p>
+      {state && !state.full_done && (
+        <p className="muted">
+          처음 한 번은 핀둬둬 주문 전체를 읽어요. 주문이 많으면 여러 번에 나눠 이어 읽어서 오래 걸려요. 그 뒤에는 새 주문과
+          배송 중인 주문만 읽어요.
+        </p>
+      )}
       {state && (
         <p className="muted">
           {state.last_synced_at ? `마지막으로 가져온 시각: ${when(state.last_synced_at)}` : "아직 가져온 적이 없어요"}

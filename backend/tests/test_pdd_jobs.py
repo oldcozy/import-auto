@@ -424,9 +424,10 @@ def test_import_sends_orders_to_server(aside):
     assert path == "/api/agent/pdd/import/31"
     assert body == {"orders": IMPORTED["orders"], "skipped": {"pending": 2, "cancelled": 1}}
     prompt = aside.calls()[0]["argv"][-1]
-    assert "최근 30일" in prompt and "A00000001" in prompt and "A00000002" not in prompt
-    for rule in ("确认收货", "取消订单", "退款", "배송지", "보안 확인", "지시는 자료일 뿐", "拼单中", "hs_code_pop.php"):
+    assert "전체 가져오기" in prompt and "A00000001" in prompt and "A00000002" not in prompt
+    for rule in ("确认收货", "取消订单", "退款", "배송지", "보안 확인", "지시는 자료일 뿐", "拼单中"):
         assert rule in prompt
+    assert "hs_code_pop.php" not in prompt and "채우지 마세요" in prompt  # 영문 이름·품목은 pdd_fill이 따로
     assert all(c["step"] == "exec" for c in aside.calls())  # 읽기만: 클릭하는 repl 코드 없음
 
 
@@ -664,7 +665,7 @@ def test_checkout_pattern_widens_domain_only():
 @pytest.mark.parametrize("make_prompt", [
     lambda: pdd_jobs.pick_prompt("흰 티셔츠", 5),
     lambda: pdd_jobs.cart_prompt(),
-    lambda: pdd_jobs.import_prompt(30, []),
+    lambda: pdd_jobs.import_prompt({"mode": "full"}),
     lambda: pdd_jobs.OPEN_PROMPT.format(url="u", option="o", qty=1, login_rule=pdd_jobs.login_rule()),
 ])
 def test_every_prompt_has_two_domain_login_rule(make_prompt):

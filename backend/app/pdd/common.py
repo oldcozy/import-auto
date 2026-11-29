@@ -1,7 +1,7 @@
 """pdd 쪽 공용 도우미: 알림 보내기, 화면에 보일 막는 이유(어머니 말)와 관리자용 기술 설명.
 
 화면 말(docs/tasks/launch.md C-13~15): 연결기 → 'PC', Aside → '자동 도우미', 트래킹 번호 → '운송장 번호',
-영문상품명·품목번호 → '세관용 정보'. 어머니가 할 수 없는 일(프로필, 토큰, 연결기 켜기)은 어머니 화면에 설명하지 않고
+영문상품명·품목번호 → '영문 이름·품목'. 어머니가 할 수 없는 일(프로필, 토큰, 연결기 켜기)은 어머니 화면에 설명하지 않고
 관리자(is_admin)에게만 admin_detail로 보인다.
 """
 
@@ -19,7 +19,7 @@ NEED_ADMIN = "핀둬둬 로그인이나 보안 확인이 필요해서 멈췄어�
 WAIT_HINT = "화면을 닫아도 돼요. 끝나면 알림이 와요."
 
 # 묶음 status 중 에이셉에 신청한 뒤(순서는 models.Bundle 주석). 이 묶음에 든 주문은 세관 신고가 끝났으므로
-# 구매 목록의 '묶음 안 됨'·'세관용 정보 확인'과 홈 할 일에서 뺀다(docs/tasks/asap-match.md).
+# 구매 목록의 '묶음 안 됨'·'영문 이름·품목 확인'과 홈 할 일에서 뺀다(docs/tasks/asap-match.md).
 APPLIED_STATUSES = ("applied", "arrived", "payment_wait", "shipping_paid", "shipped", "received")
 # 이미 에이셉에 신청한 주문 찾기(asap 담당 작업). pdd는 가져오기 뒤 줄 세우기만 한다.
 ASAP_MATCH_KIND = "asap_match"

@@ -1,6 +1,7 @@
 """출시 준비(docs/tasks/launch.md) pdd 몫: 장바구니 불러오기, 알림, 관리자 알림 표시, 처음 화면 할 일, 후보 사진 여러 장."""
 
 import json
+from datetime import datetime
 from decimal import Decimal
 
 import pytest
@@ -196,18 +197,19 @@ def test_todo_items(ready, sent):
     items = todo(ready)
     assert items[0]["title"] == "결제를 기다리는 물건 2개" and items[0]["level"] == "action"
 
-    # 결제 중·확인 필요·세관용 정보·운송장 없음
+    # 결제 중·확인 필요·영문 이름·품목·운송장 없음
     with SessionLocal() as s:
         owner = s.query(models.User).filter_by(username="mom").one()
         for status, ai in (("needs_check", "[]"), ("paid", '["name_en"]'), ("paid", "[]")):
-            o = models.Order(owner_id=owner.id, status=status, pdd_order_no="")
+            o = models.Order(owner_id=owner.id, status=status, pdd_order_no="",
+                             asap_checked_at=datetime(2026, 11, 29) if ai != "[]" else None)
             o.items.append(models.OrderItem(title="x", unit_price_cny=Decimal("1"), qty=1, ai_filled=ai))
             s.add(o)
         s.commit()
     ready.post("/api/pdd/import")
     levels = {i["title"]: (i["level"], i["url"]) for i in todo(ready)}
     assert levels["결제 확인이 필요한 주문 1건"] == ("warn", "/orders")
-    assert levels["세관용 정보 확인이 필요한 주문 1건"] == ("action", "/orders?filter=review")
+    assert levels["영문 이름·품목이 빈 주문 1건"] == ("action", "/orders?filter=missing")
     assert levels["핀둬둬에서 주문을 가져오는 중이에요"] == ("wait", "/orders")
     assert not any("운송장" in t for t in levels)  # 가져오는 중이면 운송장 할 일은 숨김
     finish(ready, claim(ready, "pdd_import"), "done", {"created": 0})

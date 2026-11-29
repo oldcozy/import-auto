@@ -3,6 +3,15 @@
 화면
 - GET  /api/pdd/import  → 최근 가져오기 작업, 연결기·프로필 상태, 막는 이유
 - POST /api/pdd/import  → 작업을 만든다. 진행 중이면 그 작업을 돌려준다(공용 jobs.enqueue 중복 합치기)
+
+읽는 범위(2026-11-29 사용자, docs/tasks/pdd-import.md '전체 가져오기와 이어 읽기')
+- 계정마다 처음 한 번은 '내 주문' 전체(mode=full)를 읽는다. 한 작업에 page_size건씩 읽고, 결과의 last_order_no부터
+  다음 작업이 이어 읽는다(서버가 줄 세움). 목록 끝까지 읽은 작업(reached_end)이 있으면 전체 가져오기가 끝난 것이다.
+  이 기록은 jobs 표(payload.mode, result.reached_end)로 알아낸다. DB 칸을 따로 두지 않는다.
+- 그 뒤(mode=update)는 목록 맨 위부터 새 주문과 배송이 안 끝난 주문만 읽는다. 배송이 끝난 주문은 다시 읽지 않고,
+  배송이 안 끝난 가장 오래된 주문(stop_after)을 지나면 멈춘다. 자동 일정(하루 3번)도 같다.
+- 영문 이름·품목(영문상품명·품목번호)은 가져오기에서 채우지 않는다. 가져오기가 끝나면 asap_match(이미 신청한 주문 찾기)를
+  먼저 줄 세우고, 그 뒤에 pdd_fill(fill.py)이 찾기에서 못 찾은 주문의 물건만 채운다(오래된 주문은 대부분 이미 받은 것).
 연결기
 - POST /api/agent/pdd/import/{job_id} {orders, skipped} → 읽은 주문을 형식 검사해 구매 목록에 합치고 요약을 돌려준다.
 
@@ -29,14 +38,17 @@ from app.agent import jobs
 from app.agent.routes import agent_state, require_agent
 from app.auth import current_user
 from app.db import get_session
-from app.pdd import common
+from app.pdd import common, fill
 from app.pdd.pick import goods_url, stopped
 
 router = APIRouter()
 
 KIND = "pdd_import"
-DEFAULT_DAYS = 30
 MAX_KNOWN = 500
+# 한 작업(aside exec 한 번)에 읽는 주문 수. 전체 가져오기는 Track order를 많이 열어야 해서 적게 잡는다.
+PAGE_SIZE = {"full": 20, "update": 30}
+MAX_PAGES = 100  # 한 번 누른 가져오기가 이어 읽는 최대 작업 수(끝없이 돌지 않게)
+STOP_RUN = 5  # update에서 stop_after가 없을 때, 배송이 끝난 아는 주문이 이만큼 연달아 나오면 멈춘다
 MAX_ORDERS = 300
 CENT = Decimal("0.01")
 ORDER_NO_RE = re.compile(r"^[0-9A-Za-z-]{6,50}$")
@@ -107,27 +119,32 @@ def last_synced_at(session: Session, user: models.User) -> str | None:
     return finished.isoformat() if finished else None
 
 
-def _missing_tracking_owner_ids(session: Session) -> list[int]:
-    rows = session.scalars(
-        select(models.Order.owner_id)
-        .where(models.Order.status == "paid", models.Order.tracking_no == "")
-        .distinct()
-    ).all()
-    return sorted(set(rows))
+def is_delivered(order: models.Order) -> bool:
+    """핀둬둬 배송이 끝난 주문(운송장이 있고 已签收 등) 또는 이미 에이셉에 신청한 묶음에 든 주문. 다시 읽지 않는다."""
+    return bool(order.tracking_no and DELIVERED_RE.search(order.delivery_status or "")) or common.is_applied(order)
+
+
+def _open_orders(session: Session, owner_id: int | None = None) -> list[models.Order]:
+    """결제했고 핀둬둬 배송이 아직 안 끝난 주문(운송장 없음 포함)."""
+    query = select(models.Order).where(models.Order.status == "paid").options(selectinload(models.Order.bundle))
+    if owner_id is not None:
+        query = query.where(models.Order.owner_id == owner_id)
+    return [o for o in session.scalars(query) if not is_delivered(o)]
 
 
 def auto_import(session: Session) -> list[int]:
-    """정해진 시각에 부른다. 결제됨인데 운송장 번호가 없는 주문이 있는 계정만 pdd_import를 줄 세운다.
-    프로필이 없는 계정은 건너뛰고, 이미 진행 중이면 새로 만들지 않는다. 줄 세운 계정 id를 돌려준다."""
+    """정해진 시각에 부른다. 배송이 안 끝난 결제 주문(운송장 없음 포함)이 있는 계정만 pdd_import를 줄 세운다.
+    읽는 범위는 사람이 누를 때와 같다(import_payload). 프로필이 없는 계정은 건너뛰고, 이미 진행 중이면 새로 만들지 않는다.
+    줄 세운 계정 id를 돌려준다."""
     queued = []
-    for owner_id in _missing_tracking_owner_ids(session):
+    for owner_id in sorted({o.owner_id for o in _open_orders(session)}):
         user = session.get(models.User, owner_id)
         if user is None or not user.active or not user.aside_profile:
             continue
         active = latest_job(session, user)
         if active is not None and active.status in jobs.ACTIVE:
             continue
-        jobs.enqueue(session, user, KIND, {"days": DEFAULT_DAYS, "known": known_orders(session, user), "auto": True})
+        jobs.enqueue(session, user, KIND, import_payload(session, user, auto=True))
         queued.append(owner_id)
     session.flush()
     return queued
@@ -136,11 +153,62 @@ def auto_import(session: Session) -> list[int]:
 schedule.register(AUTO_NAME, AUTO_TIMES, auto_import)
 
 
+def full_state(session: Session, user: models.User) -> dict:
+    """전체 가져오기 상태 {done, after}. jobs 표에서 알아낸다(DB 칸 없음).
+    끝난(done) full 작업 중 가장 최근 것이 목록 끝까지 읽었으면 done. 아니면 그 작업이 마지막으로 읽은 주문부터 이어 읽는다."""
+    rows = session.scalars(
+        select(models.Job)
+        .where(models.Job.owner_id == user.id, models.Job.kind == KIND, models.Job.status == "done")
+        .order_by(models.Job.id.desc())
+    )
+    for job in rows:
+        payload = jobs.loads(job.payload)
+        if payload.get("mode") != "full":
+            continue
+        result = jobs.loads(job.result)
+        if result.get("reached_end") is True:
+            return {"done": True, "after": ""}
+        last = result.get("last_order_no")
+        if isinstance(last, str) and ORDER_NO_RE.fullmatch(last):
+            return {"done": False, "after": last}
+        after = payload.get("after")
+        return {"done": False, "after": after if isinstance(after, str) else ""}
+    return {"done": False, "after": ""}
+
+
+def oldest_open_order_no(session: Session, user: models.User) -> str:
+    """배송이 안 끝난 가장 오래된 주문번호(핀둬둬 주문번호는 앞 6자리가 날짜라 글자 순서가 날짜 순서다)."""
+    nos = [o.pdd_order_no for o in _open_orders(session, user.id) if ORDER_NO_RE.fullmatch(o.pdd_order_no or "")]
+    return min(nos) if nos else ""
+
+
+def import_payload(session: Session, user: models.User, auto: bool = False) -> dict:
+    """첫 작업 payload. 전체 가져오기가 안 끝났으면 full(이어 읽을 위치부터), 끝났으면 update."""
+    full = full_state(session, user)
+    mode = "update" if full["done"] else "full"
+    return {
+        "mode": mode,
+        "after": full["after"] if mode == "full" else "",
+        "stop_after": oldest_open_order_no(session, user) if mode == "update" else "",
+        "stop_run": STOP_RUN,
+        "page": 1,
+        "page_size": PAGE_SIZE[mode],
+        "known": known_orders(session, user),
+        "auto": auto,
+        "totals": {"created": 0, "filled": 0, "tracking_new": 0},
+    }
+
+
 def import_state(session: Session, user: models.User) -> dict:
     job = latest_job(session, user)
     agent = agent_state()
+    payload = jobs.loads(job.payload) if job else {}
     return {
         "job": common.job_view(jobs.job_out(job), user) if job else None,
+        # 전체 가져오기(계정마다 처음 한 번)를 끝냈는가, 지금 작업이 몇 번째 묶음인가
+        "full_done": full_state(session, user)["done"],
+        "mode": payload.get("mode") or "",
+        "page": payload.get("page") if isinstance(payload.get("page"), int) else 1,
         "last_synced_at": last_synced_at(session, user),
         "next_auto_at": next_auto_at(),
         "auto_times": AUTO_TIMES,
@@ -153,17 +221,15 @@ def import_state(session: Session, user: models.User) -> dict:
 
 
 def known_orders(session: Session, user: models.User) -> list[dict]:
-    """이미 있는 주문번호. track=false면 트래킹이 있고 배송이 끝나 Track order를 다시 읽지 않아도 된다."""
+    """이미 있는 주문번호(최근 것부터). track=false면 배송이 끝나(is_delivered) 다시 읽지 않아도 된다."""
     rows = session.scalars(
         select(models.Order)
         .where(models.Order.owner_id == user.id, models.Order.pdd_order_no != "")
-        .order_by(models.Order.id.desc())
+        .options(selectinload(models.Order.bundle))
+        .order_by(models.Order.pdd_order_no.desc())
         .limit(MAX_KNOWN)
     ).all()
-    return [
-        {"order_no": o.pdd_order_no, "track": not (o.tracking_no and DELIVERED_RE.search(o.delivery_status or ""))}
-        for o in rows
-    ]
+    return [{"order_no": o.pdd_order_no, "track": not is_delivered(o)} for o in rows]
 
 
 @router.get("/pdd/import")
@@ -182,7 +248,7 @@ def start_import(user: models.User = Depends(current_user), session: Session = D
             common.notify_admins_once(session, "자동 도우미 프로필이 없어요", f"{user.display_name or user.username} 계정")
             session.commit()
             raise HTTPException(400, common.PROFILE_MISSING_SENT)
-        jobs.enqueue(session, user, KIND, {"days": DEFAULT_DAYS, "known": known_orders(session, user)})
+        jobs.enqueue(session, user, KIND, import_payload(session, user))
     session.commit()
     return import_state(session, user)
 
@@ -434,14 +500,41 @@ def merge_orders(session: Session, owner_id: int, raw_orders: object, skipped_in
     return summary
 
 
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def next_page(session: Session, job: models.Job, result: dict, totals: dict) -> models.Job | None:
+    """더 읽을 것이 있으면 이어 읽을 작업을 줄 세운다. 목록 끝(reached_end), 진전 없음, MAX_PAGES면 None."""
+    payload = jobs.loads(job.payload)
+    page = payload.get("page") if isinstance(payload.get("page"), int) else 1
+    last = result.get("last_order_no")
+    if result.get("reached_end") is True or not isinstance(last, str) or not ORDER_NO_RE.fullmatch(last):
+        return None
+    if last == payload.get("after") or page >= MAX_PAGES:
+        return None
+    owner = session.get(models.User, job.owner_id)
+    if owner is None or not owner.active or not owner.aside_profile:
+        return None
+    nxt = {**payload, "after": last, "page": page + 1, "known": known_orders(session, owner), "totals": totals}
+    return jobs.enqueue(session, owner, KIND, nxt)
+
+
 def handle_import_result(session: Session, job: models.Job, status: str, result: dict) -> None:
-    """가져오기 끝·멈춤 알림. 합치기는 receive_import에서 이미 했다."""
+    """한 묶음(작업)이 끝나면 이어 읽기를 줄 세우고, 마지막 묶음에서만 알림·찾기·영문 이름·품목 채우기를 한다.
+    합치기는 receive_import에서 이미 했다."""
     if status != "done":
         stopped(session, job, status, result, "가져오기", "/orders")
         return
-    created = result.get("created") if isinstance(result.get("created"), int) else 0
-    tracking = result.get("tracking_new") if isinstance(result.get("tracking_new"), int) else 0
-    auto = bool(jobs.loads(job.payload).get("auto"))
+    payload = jobs.loads(job.payload)
+    before = payload.get("totals") if isinstance(payload.get("totals"), dict) else {}
+    totals = {k: _count(before.get(k)) + _count(result.get(k)) for k in ("created", "filled", "tracking_new")}
+    if next_page(session, job, result, totals) is not None:
+        return  # 이어 읽는 중에는 조용히 둔다
+    # 화면(ImportPanel)이 여러 묶음을 합친 수를 보이게 결과에 남긴다
+    job.result = json.dumps({**result, "totals": totals, "pages": payload.get("page") or 1}, ensure_ascii=False)
+    created, tracking = totals["created"], totals["tracking_new"]
+    auto = bool(payload.get("auto"))
     if tracking:
         common.tell(session, job.owner_id, f"운송장 {tracking}건이 들어왔어요", f"새 주문 {created}건도 함께 가져왔어요."
                     if created else "구매 목록에서 볼 수 있어요.", "/orders")
@@ -449,11 +542,13 @@ def handle_import_result(session: Session, job: models.Job, status: str, result:
         common.tell(session, job.owner_id, "가져오기가 끝났어요", f"새 주문 {created}건, 운송장 번호 0건", "/orders")
     elif created:
         common.tell(session, job.owner_id, "새 주문을 가져왔어요", f"새 주문 {created}건", "/orders")
-    if (created or tracking) and has_unmatched(session, job.owner_id):
-        # 이미 에이셉에 신청한 주문일 수 있다. 찾기는 asap_match(asap 담당)가 하고, 진행 중이면 그것을 쓴다.
-        owner = session.get(models.User, job.owner_id)
-        if owner is not None:
+    owner = session.get(models.User, job.owner_id)
+    if owner is not None:
+        if (created or tracking) and has_unmatched(session, job.owner_id):
+            # 이미 에이셉에 신청한 주문일 수 있다. 찾기는 asap_match(asap 담당)가 하고, 진행 중이면 그것을 쓴다.
             jobs.enqueue(session, owner, common.ASAP_MATCH_KIND, {})
+        # 찾기 뒤에 돈다(연결기는 오래된 작업부터 하나씩 한다). 채울 물건은 작업을 시작할 때 고른다(못 찾은 주문만).
+        fill.enqueue_if_needed(session, owner)
     if tracking and ready_to_bundle(session, job.owner_id):
         common.tell(session, job.owner_id, "묶어서 보낼까요?", "결제한 주문에 운송장 번호가 다 들어왔어요.", "/bundles")
 

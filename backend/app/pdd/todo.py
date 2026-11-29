@@ -4,12 +4,10 @@
 - 결제를 기다리는 고르기 후보(action)
 - 진행 중인 고르기·장바구니 불러오기·결제·가져오기(wait)
 - 결제 확인 필요(warn)
-- 세관용 정보(영문상품명·품목번호) 확인 필요(action). 에이셉에 신청한 묶음에 든 주문은 뺀다
+- 영문 이름·품목이 빈 주문(action, fill.needs_fields). 자동으로 채운 칸은 따로 확인하지 않는다(2026-11-29 사용자)
 - 운송장 번호 없는 결제 주문(action, 가져오기로 채움)
-화면 말은 어머니 말로 쓴다(자동 도우미, 운송장 번호, 세관용 정보). 개인정보는 넣지 않는다.
+화면 말은 어머니 말로 쓴다(자동 도우미, 운송장 번호, 영문 이름·품목). 개인정보는 넣지 않는다.
 """
-
-import json
 
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
@@ -19,7 +17,7 @@ from app import models, push_routes
 from app.agent import jobs
 from app.auth import current_user
 from app.db import get_session
-from app.pdd import common
+from app.pdd import fill
 from app.pdd.pick import CART_KIND, PAY_KIND, PICK_KIND
 
 router = APIRouter()
@@ -32,7 +30,7 @@ def _active_kinds(session: Session, user: models.User) -> dict[str, int]:
     rows = session.scalars(
         select(models.Job.kind).where(
             models.Job.owner_id == user.id,
-            models.Job.kind.in_((PICK_KIND, CART_KIND, PAY_KIND, IMPORT_KIND)),
+            models.Job.kind.in_((PICK_KIND, CART_KIND, PAY_KIND, IMPORT_KIND, fill.KIND)),
             models.Job.status.in_(jobs.ACTIVE),
         )
     ).all()
@@ -41,14 +39,6 @@ def _active_kinds(session: Session, user: models.User) -> dict[str, int]:
     return out
 
 
-def _has_ai(order: models.Order) -> bool:
-    for item in order.items:
-        try:
-            if json.loads(item.ai_filled or "[]"):
-                return True
-        except ValueError:
-            continue
-    return False
 
 
 def pdd_todo(session: Session, user: models.User) -> list[dict]:
@@ -89,12 +79,12 @@ def pdd_todo(session: Session, user: models.User) -> list[dict]:
             "url": "/orders",
             "level": "warn",
         })
-    review = [o for o in orders if _has_ai(o) and not common.is_applied(o)]
-    if review:
+    empty = [o for o in orders if fill.needs_fields(o)]
+    if empty and not active.get(fill.KIND):
         items.append({
-            "title": f"세관용 정보 확인이 필요한 주문 {len(review)}건",
-            "detail": "자동 도우미가 채운 영문 이름·품목번호가 맞는지 봐요.",
-            "url": "/orders?filter=review",
+            "title": f"영문 이름·품목이 빈 주문 {len(empty)}건",
+            "detail": "채워야 에이셉에 신청할 수 있어요.",
+            "url": "/orders?filter=missing",
             "level": "action",
         })
     no_tracking = [o for o in orders if o.status == "paid" and not o.tracking_no and o.bundle_id is None]

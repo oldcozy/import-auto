@@ -91,7 +91,9 @@ def test_payload_known_orders(ready):
         s.query(models.Order).filter_by(pdd_order_no="A00000002").one().delivery_status = "已签收"
         s.commit()
     job = start_and_claim(ready)
-    assert job["payload"]["days"] == 30
+    # 전체 가져오기를 아직 안 했으면 처음 한 번은 전체(mode=full)를 맨 위부터 읽는다
+    p = job["payload"]
+    assert (p["mode"], p["after"], p["page"], p["page_size"]) == ("full", "", 1, 20)
     assert sorted(job["payload"]["known"], key=lambda k: k["order_no"]) == [
         {"order_no": "A00000001", "track": True},
         {"order_no": "A00000002", "track": False},
@@ -271,16 +273,13 @@ def test_editing_ai_field_confirms_it(ready):
         assert "hs_no" not in json.loads(it.edited_fields)
 
 
-def test_confirm_ai_and_review_filter(ready):
+def test_confirm_ai_api_still_works(ready):
+    # 화면의 [확인했어요]는 없앴다(2026-11-29 사용자: 자동으로 채운 칸은 따로 확인하지 않음). API는 남아 있다.
     job = start_and_claim(ready)
-    send_orders(ready, job, [pdd_order(), pdd_order("261127-000000000000002", items=[
-        {"title": "x", "qty": 1, "unit_price_cny": "5"}])])
-    needed = ready.get("/api/orders", params={"review": "needed"}).json()
-    assert [o["pdd_order_no"] for o in needed] == ["261127-000000000000001"]
-    order_id = needed[0]["id"]
+    send_orders(ready, job, [pdd_order()])
+    order_id = orders(ready)["261127-000000000000001"]["id"]
     got = ready.post(f"/api/orders/{order_id}/confirm-ai").json()
     assert got["needs_review"] is False and got["items"][0]["ai_filled"] == []
-    assert ready.get("/api/orders", params={"review": "needed"}).json() == []
     with SessionLocal() as s:
         assert json.loads(s.get(models.Order, order_id).items[0].edited_fields) == ["hs_no", "name_en"]
 
