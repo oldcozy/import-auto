@@ -12,7 +12,6 @@ export default function EditOrderPage() {
   const id = Number(params.id);
   const [order, setOrder] = useState<Order | null>(null);
   const [error, setError] = useState("");
-  const [confirming, setConfirming] = useState(false);
 
   useEffect(() => {
     if (!Number.isInteger(id) || id <= 0) {
@@ -42,30 +41,6 @@ export default function EditOrderPage() {
           {order.locked_reason && (
             <div className="notice error" role="note">
               <p>{order.locked_reason}. 결제가 끝나거나 멈춘 뒤에 고칠 수 있어요.</p>
-            </div>
-          )}
-          {order.needs_review && !order.locked_reason && (
-            <div className="notice warn" role="note">
-              <p>자동 도우미가 채운 세관용 정보(영문 이름·품목번호)가 있어요(&apos;확인 필요&apos; 표시). 맞으면 [확인했어요]를 눌러요.</p>
-              <div className="actions">
-                <button
-                  type="button"
-                  className="btn small"
-                  disabled={confirming}
-                  onClick={async () => {
-                    setConfirming(true);
-                    try {
-                      setOrder(await pddApi.confirmAi(order.id));
-                    } catch (e) {
-                      setError(e instanceof Error ? e.message : "확인하지 못했어요.");
-                    } finally {
-                      setConfirming(false);
-                    }
-                  }}
-                >
-                  확인했어요
-                </button>
-              </div>
             </div>
           )}
           {order.excel_missing.length > 0 && (

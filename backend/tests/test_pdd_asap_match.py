@@ -1,7 +1,7 @@
 """이미 에이셉에 신청한 주문 찾기(docs/tasks/asap-match.md pdd 몫).
 
 - 가져오기 뒤 찾아볼 주문이 있으면 asap_match를 한 번만 줄 세운다(진행 중이면 그것을 쓴다).
-- 에이셉에 신청한 묶음(applied 이후)에 든 주문은 '묶음 안 됨'·'세관용 정보 확인' 건수·거르기와 홈 할 일에서 빠진다.
+- 에이셉에 신청한 묶음(applied 이후)에 든 주문은 '묶음 안 됨'·'영문 이름·품목 확인' 건수·거르기와 홈 할 일에서 빠진다.
 - 카드에 '신청함(GR…)'·'받음'을 보일 값을 준다.
 - 찾아보지 않은 주문이 있으면 '묶어서 보낼까요?'를 보내지 않는다.
 """
@@ -128,16 +128,17 @@ def test_failed_import_does_not_queue(ready, sent):
 
 def test_applied_orders_leave_counts_and_filters(logged_in):
     draft = add_order(tracking="SF0000000001", ai=True, bundle_status="draft")
-    loose = add_order(tracking="SF0000000002", ai=True)
+    loose = add_order(tracking="SF0000000002", ai=True, checked=CHECKED)  # 에이셉에서 못 찾음
     applied = {st: add_order(tracking=f"SF00000001{i}", ai=True, bundle_status=st, request_no=f"GR00{i}")
                for i, st in enumerate(common.APPLIED_STATUSES)}
 
     counts = logged_in.get("/api/orders/counts").json()
     assert counts["all"] == 2 + len(applied)
-    assert counts["review"] == 2 and counts["unbundled"] == 1
-    review = {o["id"] for o in logged_in.get("/api/orders", params={"review": "needed"}).json()}
+    # 영문 이름·품목이 빈 주문: 신청한 묶음은 빠진다
+    assert counts["missing"] == 2 and counts["unbundled"] == 1
+    missing = {o["id"] for o in logged_in.get("/api/orders", params={"missing": "fields"}).json()}
     unbundled = {o["id"] for o in logged_in.get("/api/orders", params={"unbundled": "true"}).json()}
-    assert review == {draft, loose} and unbundled == {loose}
+    assert missing == {draft, loose} and unbundled == {loose}
 
     cards = {o["id"]: o for o in logged_in.get("/api/orders").json()}
     assert (cards[draft]["applied"], cards[draft]["bundle_status"]) == (False, "draft")
@@ -152,7 +153,10 @@ def test_home_todo_skips_applied_orders(user):
     add_order(tracking="SF0000000002", ai=True, bundle_status="received", request_no="GR002")
     with SessionLocal() as s:
         assert pdd_todo(s, s.get(models.User, owner_id())) == []
-    add_order(tracking="SF0000000003", ai=True)
+    add_order(tracking="SF0000000003", ai=True)  # 아직 에이셉에서 찾기 전: 알리지 않는다
+    with SessionLocal() as s:
+        assert pdd_todo(s, s.get(models.User, owner_id())) == []
+    add_order(tracking="SF0000000004", checked=CHECKED)
     with SessionLocal() as s:
         titles = [i["title"] for i in pdd_todo(s, s.get(models.User, owner_id()))]
-    assert titles == ["세관용 정보 확인이 필요한 주문 1건"]
+    assert titles == ["영문 이름·품목이 빈 주문 1건"]

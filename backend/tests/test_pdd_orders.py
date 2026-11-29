@@ -1,5 +1,7 @@
 """구매 목록(주문서) API: 만들기, 고치기, 지우기, 검사, 다른 계정 막기, 묶음에 든 주문 막기."""
 
+from datetime import datetime
+
 from app import models
 from app.db import SessionLocal
 
@@ -249,19 +251,21 @@ def test_tracking_blank_saved_and_filter(logged_in):
 def test_order_counts(logged_in):
     from app.db import SessionLocal as SL
 
-    assert logged_in.get("/api/orders/counts").json() == {"all": 0, "tracking": 0, "review": 0, "unbundled": 0}
+    assert logged_in.get("/api/orders/counts").json() == {"all": 0, "tracking": 0, "missing": 0, "unbundled": 0}
     a = logged_in.post("/api/orders", json=order_body()).json()
     b = logged_in.post("/api/orders", json=order_body(tracking_no="")).json()
     logged_in.post("/api/orders", json=order_body(tracking_no=""))
     put_in_bundle(a["id"])
     with SL() as s:
-        s.get(models.Order, b["id"]).items[0].ai_filled = '["name_en"]'
+        order = s.get(models.Order, b["id"])
+        order.items[0].name_en = ""  # 에이셉에서 못 찾았고 영문 이름이 빔
+        order.asap_checked_at = datetime(2026, 11, 29)
         s.commit()
     counts = logged_in.get("/api/orders/counts").json()
-    assert counts == {"all": 3, "tracking": 2, "review": 1, "unbundled": 2}
+    assert counts == {"all": 3, "tracking": 2, "missing": 1, "unbundled": 2}
     # 거르기 목록과 같은 기준
     assert len(logged_in.get("/api/orders", params={"tracking": "missing"}).json()) == counts["tracking"]
-    assert len(logged_in.get("/api/orders", params={"review": "needed"}).json()) == counts["review"]
+    assert len(logged_in.get("/api/orders", params={"missing": "fields"}).json()) == counts["missing"]
     assert len(logged_in.get("/api/orders", params={"unbundled": "true"}).json()) == counts["unbundled"]
 
 

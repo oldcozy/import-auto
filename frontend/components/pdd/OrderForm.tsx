@@ -166,7 +166,7 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onDelete }: 
   const trackingInvalid = !trackingOk(order.tracking_no);
   const orderMoreOpen = Boolean(start.order.carrier || start.order.pdd_order_no || start.order.note);
 
-  // AI가 채운 칸 중 아직 그대로인 칸(바꾸면 저장할 때 서버가 '확인됨'으로 뺀다)
+  // 자동으로 채운 칸 중 아직 그대로인 칸(작은 '자동' 표시만 한다. 바꾸면 저장할 때 서버가 ai_filled에서 뺀다)
   const aiLeft = (index: number, item: ItemDraft): string[] => {
     const original = start.items[index];
     const filled = initial?.items[index]?.ai_filled ?? [];
@@ -373,7 +373,7 @@ function ItemSection({
 
         <div className="field required">
           <label htmlFor={id("name_en")}>
-            세관용 정보: 영문 이름 {ai.includes("name_en") && <span className="badge warn">확인 필요</span>}
+            영문 이름 {ai.includes("name_en") && <span className="badge">자동</span>}
           </label>
           <input
             id={id("name_en")}
@@ -387,7 +387,7 @@ function ItemSection({
 
         <div className="field required">
           <label htmlFor={id("hs_no")}>
-            세관용 정보: 품목번호 {ai.includes("hs_no") && <span className="badge warn">확인 필요</span>}
+            품목 {ai.includes("hs_no") && <span className="badge">자동</span>}
           </label>
           <input
             id={id("hs_no")}

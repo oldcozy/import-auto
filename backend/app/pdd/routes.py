@@ -22,7 +22,7 @@ from app import models
 from app.agent import jobs
 from app.auth import current_user
 from app.db import get_session
-from app.pdd import common
+from app.pdd import common, fill
 
 router = APIRouter(prefix="/api")
 
@@ -172,7 +172,7 @@ def _order_out(order: models.Order, paying: set[int] | frozenset = frozenset()) 
         # 묶음 상태(draft…received)와 에이셉 신청서 번호(GR…). 카드의 '신청함(GR…)'·'받음' 배지에 쓴다.
         "bundle_status": order.bundle.status if order.bundle else None,
         "asap_request_no": order.bundle.asap_request_no if order.bundle else "",
-        # 에이셉에 신청한 묶음에 든 주문(세관 신고가 끝남). '묶음 안 됨'·'세관용 정보 확인'에서 빠진다.
+        # 에이셉에 신청한 묶음에 든 주문(세관 신고가 끝남). '묶음 안 됨'·'영문 이름·품목 비었음'에서 빠진다.
         "applied": common.is_applied(order),
         "tracking_missing": not order.tracking_no,
         # 결제하고 5일이 지나도 운송장 번호가 없음(판매자가 안 보냈을 수 있음). 그 전에는 '운송장 기다림'(정상)
@@ -184,8 +184,10 @@ def _order_out(order: models.Order, paying: set[int] | frozenset = frozenset()) 
         "source": order.source,
         "delivery_status": order.delivery_status,
         "synced_at": _iso(order.synced_at),
-        # AI가 채워 사람 확인이 필요한 칸이 있는가(물건 줄의 ai_filled)
+        # 자동으로 채운 칸이 있는가(물건 줄의 ai_filled). 사람이 따로 확인하지 않아도 된다(2026-11-29 사용자)
         "needs_review": any(_load_list(i.ai_filled) for i in order.items),
+        # 영문 이름·품목이 비어 채워야 신청할 수 있다(fill.needs_fields). 화면 '영문 이름·품목이 비었어요'
+        "needs_fields": fill.needs_fields(order),
         # 비어 있지 않으면 고치기·지우기를 막는다(화면은 이 문구를 보인다).
         "locked_reason": PAY_LOCKED if _pay_locked(order, paying) else "",
         "created_at": _iso(order.created_at),
@@ -233,10 +235,13 @@ def list_orders(
     status: str | None = Query(None, max_length=20),
     unbundled: bool = False,
     tracking: Literal["missing"] | None = None,
-    review: Literal["needed"] | None = None,
+    missing: Literal["fields"] | None = None,
+    limit: int | None = Query(None, ge=1, le=200),
+    offset: int = Query(0, ge=0),
     user: models.User = Depends(current_user),
     session: Session = Depends(get_session),
 ) -> list[dict]:
+    """구매 목록. limit을 주면 거른 뒤 offset부터 limit건(화면 '더 보기'). 건수는 /orders/counts가 같은 기준으로 센다."""
     query = select(models.Order).where(models.Order.owner_id == user.id).options(*_load_options())
     if purpose:
         query = query.where(models.Order.purpose == purpose)
@@ -250,8 +255,10 @@ def list_orders(
     query = query.order_by(models.Order.created_at.desc(), models.Order.id.desc())
     paying = paying_order_ids(session, user.id)
     rows = [_order_out(o, paying) for o in session.scalars(query)]
-    if review == "needed":
-        rows = [o for o in rows if o["needs_review"] and not o["applied"]]
+    if missing == "fields":
+        rows = [o for o in rows if o["needs_fields"]]
+    if limit is not None:
+        rows = rows[offset : offset + limit]
     return rows
 
 
@@ -268,15 +275,14 @@ def create_order(
 
 @router.get("/orders/counts")
 def order_counts(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
-    """거르기 단추 건수(목록 거르기와 같은 기준): 전체, 운송장 기다림, 세관용 정보 확인, 묶음 안 됨.
-    에이셉에 신청한 묶음(applied 이후)에 든 주문은 '세관용 정보 확인'·'묶음 안 됨'에서 뺀다."""
+    """거르기 단추 건수(목록 거르기와 같은 기준): 전체, 운송장 기다림, 영문 이름·품목 비었음(fill.needs_fields), 묶음 안 됨."""
     rows = session.scalars(
         select(models.Order).where(models.Order.owner_id == user.id).options(*_load_options())
     ).all()
     return {
         "all": len(rows),
         "tracking": sum(1 for o in rows if not o.tracking_no),
-        "review": sum(1 for o in rows if any(_load_list(i.ai_filled) for i in o.items) and not common.is_applied(o)),
+        "missing": sum(1 for o in rows if fill.needs_fields(o)),
         "unbundled": sum(1 for o in rows if o.bundle_id is None),
     }
 
@@ -374,3 +380,6 @@ router.include_router(_images.router)
 from app.pdd import repick as _repick  # noqa: E402
 
 router.include_router(_repick.router)
+from app.pdd import fill as _fill  # noqa: E402  (영문 이름·품목 채우기, 가져오기 뒤)
+
+router.include_router(_fill.router)
