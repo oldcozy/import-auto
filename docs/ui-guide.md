@@ -16,7 +16,7 @@
 | `.page-head`, `.back` | 화면 머리(제목 + 오른쪽 작은 버튼), 뒤로 가기 링크 |
 | `.section`, `.section-card` | 화면 안 구역(구역 사이 24px), 구역을 카드로 묶을 때 |
 | `.field`(+`.required`, `.invalid`), `.grid-2` | 입력 한 칸(이름표·입력·안내), 두 칸 나란히(단가·수량 등) |
-| `details.more > summary` | 덜 쓰는 칸 접어 두기('더 적기') |
+| `details.more > summary` | 덜 쓰는 칸 접어 두기(▸ 화살표). 덜 중요한 접힘은 `details.more.plain` |
 | `.sticky-actions > .inner` | 화면 아래에 붙는 저장·엑셀 버튼 줄(아래 탭 바로 위) |
 | `.badge.ok` / `.warn` / `.error` | 상태 배지(예: 트래킹 없음은 `.error`) |
 | `ol.steps > li.done/.current` | 진행 단계(모으는 중 → 엑셀 받음 → 올림 …) |

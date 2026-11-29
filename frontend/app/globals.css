@@ -156,6 +156,8 @@ textarea { min-height: 96px; }
 /* 누르면 펼쳐지는 곳인지 보이게 화살표를 단다 */
 .more > summary::before { content: "▸"; color: var(--accent); transition: transform 0.15s; }
 .more[open] > summary::before { transform: rotate(90deg); }
+/* 덜 중요한 접힘(예: 선택 해제·지우기)은 보통 굵기로: <details className="more plain"> */
+.more.plain > summary { font-weight: normal; color: var(--muted); }
 
 /* 화면 아래에 붙는 버튼 줄(아래 탭 바로 위). 쓰는 화면은 맨 아래에 여백이 자동으로 생긴다 */
 .sticky-actions {
