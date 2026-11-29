@@ -88,7 +88,7 @@ def test_targets_are_unbundled_personal_unchecked_orders(ready):
     client = ready
     a = make_order(pdd_order_no="A", tracking_no="SF0000000000001")
     make_order(pdd_order_no="B", tracking_no="")  # 운송장 없음
-    make_order(pdd_order_no="C", tracking_no="SF0000000000003", purpose="business")  # 판매용은 아직 안 함
+    c = make_order(pdd_order_no="C", tracking_no="SF0000000000003", purpose="business")  # 판매용도 찾는다
     make_order(pdd_order_no="D", tracking_no="SF0000000000004", asap_checked_at=datetime(2026, 11, 1))  # 확인함
     setup_settings(client)
     b = new_bundle(client)
@@ -98,12 +98,12 @@ def test_targets_are_unbundled_personal_unchecked_orders(ready):
     other = make_order(owner="me", pdd_order_no="F", tracking_no="SF0000000000006")  # 다른 사람
 
     job_id, orders = start(client)
-    assert orders == [{"order_id": a, "tracking_no": "SF0000000000001"}]
+    assert orders == [{"order_id": a, "tracking_no": "SF0000000000001"}, {"order_id": c, "tracking_no": "SF0000000000003"}]
     assert other not in [o["order_id"] for o in orders]
     # 같은 작업에서 다시 물으면 같은 목록, 작업 payload에 적혀 있다
     assert targets(client, job_id) == orders
     with SessionLocal() as s:
-        assert json.loads(s.get(models.Job, job_id).payload) == {"order_ids": [a]}
+        assert json.loads(s.get(models.Job, job_id).payload) == {"order_ids": [a, c]}
 
 
 def test_targets_need_running_match_job(ready):
@@ -198,6 +198,58 @@ def test_attaches_to_existing_bundle_with_same_request(ready):
     send(client, job_id, result([found([a], GR1)]))
     assert len(bundle_rows()) == 1
     assert order_row(a).bundle_id == existing_id
+
+
+def test_business_order_found_is_checked_but_not_bundled(ready):
+    client = ready
+    a = make_order(pdd_order_no="A", tracking_no="SF0000000000001")
+    b = make_order(pdd_order_no="B", tracking_no="SF0000000000002", purpose="business")
+    job_id, _ = start(client)
+    send(client, job_id, result([found([a, b], GR1)]), message="찾았어요.")
+    [bundle] = bundle_rows()
+    assert bundle.purpose == "personal"
+    assert order_row(a).bundle_id == bundle.id
+    assert order_row(b).bundle_id is None and order_row(b).asap_checked_at is not None
+    with SessionLocal() as s:
+        assert "판매용 주문 1건" in s.get(models.Job, job_id).message
+
+
+def test_tells_ready_to_bundle_after_match(ready):
+    from app import notify
+
+    notify._sent_for_tests.clear()
+    client = ready
+    a = make_order(pdd_order_no="A", tracking_no="SF0000000000001")
+    b = make_order(pdd_order_no="B", tracking_no="SF0000000000002")
+    job_id, _ = start(client)
+    send(client, job_id, result([found([a])], none=[b]))
+    assert "묶어서 보낼까요?" in [n["title"] for n in notify._sent_for_tests]
+    # 묶을 주문이 없으면 보내지 않는다
+    notify._sent_for_tests.clear()
+    c = make_order(pdd_order_no="C", tracking_no="SF0000000000003")
+    job_id, _ = start(client)
+    send(client, job_id, result([found([c], GR2)]))
+    assert "묶어서 보낼까요?" in [n["title"] for n in notify._sent_for_tests]  # b가 남아 있다
+    notify._sent_for_tests.clear()
+    with SessionLocal() as s:
+        s.get(models.Order, b).asap_checked_at = None
+        s.commit()
+    job_id, _ = start(client)
+    send(client, job_id, result(unknown=[b]))
+    assert notify._sent_for_tests == []
+
+
+def test_home_todo_skips_orders_not_yet_matched(ready):
+    client = ready
+    make_order(pdd_order_no="A", tracking_no="SF0000000000001")  # 아직 찾아보지 않음
+    make_order(pdd_order_no="B", tracking_no="SF0000000000002", asap_checked_at=datetime(2026, 11, 1))
+    make_order(pdd_order_no="C", tracking_no="")  # 운송장 없음(찾을 수 없음)
+    from app.asap import todo
+
+    with SessionLocal() as s:
+        user = s.query(models.User).filter_by(username="mom").one()
+        titles = [i["title"] for i in todo.asap_todo(s, user)]
+    assert "묶음에 안 든 결제 주문 2건" in titles
 
 
 def test_unknown_stays_unchecked_and_ambiguous_is_checked(ready):

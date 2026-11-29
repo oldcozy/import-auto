@@ -4,6 +4,7 @@
 """
 
 import json
+from datetime import datetime
 
 import pytest
 
@@ -118,9 +119,10 @@ def test_todo_empty_for_new_user(logged_in):
 
 
 def test_todo_loose_orders_and_missing_settings(logged_in):
-    make_order()
-    make_order(pdd_order_no="SAMPLE-0002")
-    make_order(purpose="business")  # 판매용은 아직 묶어 보낼 수 없으니 세지 않는다
+    checked = datetime(2026, 11, 1)  # 에이셉 신청 내역에서 찾아본 주문만 센다(asap_match)
+    make_order(asap_checked_at=checked)
+    make_order(pdd_order_no="SAMPLE-0002", asap_checked_at=checked)
+    make_order(purpose="business", asap_checked_at=checked)  # 판매용은 아직 묶어 보낼 수 없으니 세지 않는다
     items = todo_of(logged_in)
     loose = next(i for i in items if "묶음에 안 든" in i["title"])
     assert loose["title"] == "묶음에 안 든 결제 주문 2건"

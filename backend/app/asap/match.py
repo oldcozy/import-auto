@@ -1,6 +1,7 @@
 """이미 에이셉에 신청한 주문 찾기(asap_match). 할 일: docs/tasks/asap-match.md.
 
-- 핀둬둬에서 가져온 주문 중 운송장이 있고 묶음이 없고 아직 확인하지 않은(asap_checked_at 비어 있음) 개인용 주문을 찾는다.
+- 핀둬둬에서 가져온 주문 중 운송장이 있고 묶음이 없고 아직 확인하지 않은(asap_checked_at 비어 있음) 주문을 찾는다.
+  묶음은 개인용 주문만 만든다. 판매용 주문은 찾아도 확인 표시만 남긴다(한 묶음에 섞지 않음).
 - 작업 payload는 {}다(pdd가 가져오기 뒤 jobs.enqueue(..., "asap_match", {})로 줄 세운다).
   연결기는 GET /api/agent/asap/match/orders?job=…로 찾을 주문을 받고, 서버는 그 목록을 작업 payload에 적어 둔다.
   결과는 payload에 적어 둔 주문만 반영한다.
@@ -30,10 +31,10 @@ _KR_TRACKING = re.compile(r"^\d{10,14}$")
 
 
 def candidates_query(owner_id: int):
-    """찾을 주문: 개인용, 운송장 있음, 묶음 없음, 아직 확인 안 함. 판매용은 사업자 통관 준비 뒤에 다룬다."""
+    """찾을 주문: 운송장 있음, 묶음 없음, 아직 확인 안 함(pdd common.needs_asap_match와 같은 기준).
+    판매용도 찾기는 하지만 묶음은 개인용만 만든다(한 묶음에 섞지 않음). 판매용은 확인 표시만 남긴다."""
     return select(models.Order).where(
         models.Order.owner_id == owner_id,
-        models.Order.purpose == Purpose.PERSONAL,
         models.Order.tracking_no != "",
         models.Order.bundle_id.is_(None),
         models.Order.asap_checked_at.is_(None),
@@ -172,9 +173,9 @@ def handle_result(session: Session, job: models.Job, status_: str, result: dict)
         order = session.get(models.Order, order_id)
         if order is None or order.owner_id != job.owner_id or order.bundle_id is not None:
             return None
-        if order.purpose != Purpose.PERSONAL:
-            return None
         return order
+
+    business_found = 0
 
     bundles: dict[str, models.Bundle] = {}
     for raw in result.get("found") or []:
@@ -182,6 +183,11 @@ def handle_result(session: Session, job: models.Job, status_: str, result: dict)
         if found is None:
             continue
         orders = [o for o in (usable(i) for i in found["order_ids"]) if o is not None]
+        # 판매용 주문은 개인용 묶음에 넣지 않는다(섞지 않음). 확인 표시만 남기고 사람이 본다.
+        for order in [o for o in orders if o.purpose != Purpose.PERSONAL]:
+            order.asap_checked_at = now
+            business_found += 1
+        orders = [o for o in orders if o.purpose == Purpose.PERSONAL]
         if not orders:
             continue
         no = found["request_no"]
@@ -199,9 +205,21 @@ def handle_result(session: Session, job: models.Job, status_: str, result: dict)
 
     # 한 번에 다 못 찾았으면 다음 작업을 줄 세운다(이번에 고른 주문은 모두 확인됐거나 '모름'이라 줄어든다)
     progressed = bool(result.get("found") or result.get("none") or result.get("ambiguous"))
+    if business_found:
+        job.message = (job.message + f" 판매용 주문 {business_found}건은 신청 내역에 있었지만 묶지 않았어요.").strip()[:2000]
     owner = session.get(models.User, job.owner_id)
     if progressed and owner is not None and owner.aside_profile:
         enqueue_if_needed(session, owner)
+    if progressed:
+        _tell_ready_to_bundle(session, job.owner_id)
+
+
+def _tell_ready_to_bundle(session: Session, owner_id: int) -> None:
+    """찾기가 끝나 묶을 주문만 남았으면 '묶어서 보낼까요?'를 보낸다(pdd는 찾기 전에는 이 알림을 미룬다)."""
+    from app.pdd import common, imports
+
+    if imports.ready_to_bundle(session, owner_id):
+        common.tell(session, owner_id, "묶어서 보낼까요?", "결제한 주문에 운송장 번호가 다 들어왔어요.", "/bundles")
 
 
 jobs.on_result(KIND, handle_result)
@@ -211,10 +229,9 @@ jobs.on_result(KIND, handle_result)
 
 
 def reset_checked(session: Session, owner_id: int, order_ids: list[int] | None = None) -> int:
-    """확인했다는 표시를 지워 다시 찾게 한다. 묶음이 없는 개인용 주문만."""
+    """확인했다는 표시를 지워 다시 찾게 한다. 묶음이 없는 주문만."""
     query = select(models.Order).where(
         models.Order.owner_id == owner_id,
-        models.Order.purpose == Purpose.PERSONAL,
         models.Order.tracking_no != "",
         models.Order.bundle_id.is_(None),
         models.Order.asap_checked_at.is_not(None),
