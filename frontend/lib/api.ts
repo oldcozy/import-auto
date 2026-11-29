@@ -154,7 +154,7 @@ export type Order = Omit<OrderInput, "items"> & {
   bundle_status: string | null;
   /** 묶음의 에이셉 신청서 번호(GR…, 여러 개면 쉼표). 없으면 "" */
   asap_request_no: string;
-  /** 에이셉에 신청한 묶음(applied 이후)에 든 주문. '묶음 안 됨'·'세관용 정보 확인'에서 빠진다 */
+  /** 에이셉에 신청한 묶음(applied 이후)에 든 주문. '묶음 안 됨'·'영문 이름·품목 확인'에서 빠진다 */
   applied: boolean;
   /** 트래킹 번호가 비었다(에이셉이 물건을 못 찾는다) */
   tracking_missing: boolean;
@@ -172,20 +172,26 @@ export type Order = Omit<OrderInput, "items"> & {
   /** 핀둬둬 Track order 배송 상태 글 */
   delivery_status: string;
   synced_at: string | null;
-  /** AI가 채운 칸이 있어 확인이 필요하다 */
+  /** 자동으로 채운 칸이 있다(사람 확인은 필요 없음, 2026-11-29 사용자) */
   needs_review: boolean;
+  /** 영문 이름·품목이 비어 채워야 신청할 수 있다(자동 채우기 대상이 된 뒤에만 true) */
+  needs_fields: boolean;
   created_at: string | null;
   updated_at: string | null;
 };
 
-export type OrderCounts = { all: number; tracking: number; review: number; unbundled: number };
+export type OrderCounts = { all: number; tracking: number; missing: number; unbundled: number };
 
 export type OrderFilter = {
   purpose?: Purpose;
   status?: string;
   unbundled?: boolean;
   tracking?: "missing";
-  review?: "needed";
+  /** 영문 이름·품목이 비어 채워야 신청할 수 있는 주문만 */
+  missing?: "fields";
+  /** 화면 '더 보기': 거른 뒤 offset부터 limit건 */
+  limit?: number;
+  offset?: number;
 };
 
 export const pddApi = {
@@ -195,20 +201,18 @@ export const pddApi = {
     if (filter.status) params.set("status", filter.status);
     if (filter.unbundled) params.set("unbundled", "true");
     if (filter.tracking) params.set("tracking", filter.tracking);
-    if (filter.review) params.set("review", filter.review);
+    if (filter.missing) params.set("missing", filter.missing);
+    if (filter.limit) params.set("limit", String(filter.limit));
+    if (filter.offset) params.set("offset", String(filter.offset));
     const query = params.toString();
     return request<Order[]>(`/api/orders${query ? `?${query}` : ""}`);
   },
   order: (id: number) => request<Order>(`/api/orders/${id}`),
   /** 거르기 단추 건수(목록 거르기와 같은 기준) */
   orderCounts: () => request<OrderCounts>("/api/orders/counts"),
-  createOrder: (body: OrderInput) =>
-    request<Order>("/api/orders", { method: "POST", body: JSON.stringify(body) }),
   updateOrder: (id: number, body: OrderInput) =>
     request<Order>(`/api/orders/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   deleteOrder: (id: number) => request<void>(`/api/orders/${id}`, { method: "DELETE" }),
-  /** [확인했어요]: AI가 채운 칸을 한 번에 확인 */
-  confirmAi: (id: number) => request<Order>(`/api/orders/${id}/confirm-ai`, { method: "POST" }),
 
   // 핀둬둬에서 가져오기(docs/tasks/pdd-import.md)
   importState: () => request<ImportState>("/api/pdd/import"),
@@ -262,6 +266,12 @@ export type ImportSummary = {
   tracking_diff?: string[];
   skipped?: { pending?: number; cancelled?: number };
   invalid?: number;
+  /** 이번 작업이 마지막으로 본 주문, 더 읽을 것이 없는지(여러 작업에 나눠 읽음) */
+  last_order_no?: string;
+  reached_end?: boolean;
+  /** 마지막 작업에만: 여러 작업을 합친 수와 작업 수 */
+  totals?: { created?: number; filled?: number; tracking_new?: number };
+  pages?: number;
 };
 
 export type ImportState = AgentNotice & {
@@ -274,6 +284,11 @@ export type ImportState = AgentNotice & {
   has_aside_profile: boolean;
   /** [핀둬둬에서 가져오기]를 막는 이유. 비었으면 됨 */
   block: string;
+  /** 전체 가져오기(계정마다 처음 한 번, 내 주문 전체)를 끝냈는가 */
+  full_done: boolean;
+  /** 지금(또는 마지막) 작업: full(전체) / update(새 주문·배송 중), 몇 번째 묶음인지 */
+  mode: "full" | "update" | "";
+  page: number;
 };
 
 export type AgentJob = {

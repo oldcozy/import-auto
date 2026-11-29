@@ -19,7 +19,7 @@
   - `synced_at`: 마지막으로 읽은 시각
   - `edited_fields`: 사람이 고친 칸, JSON
 - `order_items.edited_fields`: 사람이 고친 칸
-- `order_items.ai_filled`: AI가 채워 사람 확인이 필요한 칸, JSON. 예: `["name_en","hs_no"]`
+- `order_items.ai_filled`: 자동으로 채운 칸, JSON. 예: `["name_en","hs_no"]`. 사람이 따로 확인하지 않는다(2026-11-29 사용자). 화면은 작은 '자동' 표시만 한다.
 - 사람이 `/api/orders`로 칸을 고치면 그 칸을 `edited_fields`에 넣는다. `ai_filled`에 있던 칸이면 거기서 뺀다(확인됨).
 - 칸이 더 필요하면 메인에 요청한다.
 
@@ -37,7 +37,7 @@
   3. 영문상품명과 품목번호를 AI가 채운다.
      - 영문상품명: 짧고 흔한 영어로 쓴다(예: `golf bag`, `baseball cap`).
      - 품목번호: 에이셉 품목번호 조회를 읽어 고른다(`https://asap-china.com/service/hs_code_pop.php?value=<검색어>`, 읽기만).
-     - 둘 다 `ai_filled`에 넣어, 사람이 확인하기 전까지 화면에 '확인 필요'로 보인다.
+     - 둘 다 `ai_filled`에 넣는다. 지금은 가져오기가 아니라 `pdd_fill`이 채운다(아래 '전체 가져오기와 이어 읽기').
      - 확신이 없으면 비워 둔다.
 - **금지**
   - Pay now, Cancel, 확인 수령(确认收货), 리뷰, 환불·반품 누르기
@@ -65,10 +65,9 @@
 - 구매 목록 위의 큰 버튼을 **[핀둬둬에서 가져오기]**로 바꾼다(2026-11-27 사용자 결정).
   - 누르면 작업 상태(기다림/진행 중/끝: 새로 N건, 트래킹 M건)를 보인다.
   - 연결기가 꺼져 있거나 프로필이 없으면 이유를 보인다.
-- [주문 적기]는 아래쪽 작은 링크로 내린다. 지우지는 않는다.
+- [주문 적기]는 없앴다(2026-11-29 사용자).
   - Aside가 못 읽을 때(보안 확인, 앱에서만 산 주문)와 읽은 값을 고칠 때 쓴다.
-- 카드와 고치기 화면에서 `ai_filled` 칸은 `.badge.warn` '확인 필요'로 보인다. [확인했어요]로 한 번에 확인할 수 있게 한다.
-- 거르기 단추에 '확인 필요'를 더한다.
+- '확인 필요'·[확인했어요]·'세관용 정보 확인' 거르기는 없앴다(2026-11-29 사용자). 영문 이름이나 품목번호가 빈 주문만 '영문 이름·품목이 비었어요'로 알리고, 거르기 '영문 이름·품목 비었음'(`?missing=fields`, 0건이면 숨김)이 있다. `POST /api/orders/{id}/confirm-ai`는 남아 있지만 화면에서 쓰지 않는다.
 - 배송 상태 글을 카드에 작게 보인다.
 
 ## 묶음(asap)과의 관계
@@ -95,7 +94,7 @@
 - 服务费가 단가에 들어가는지 따로인지
 
 ## 구현 메모 (pdd, 2026-11-27)
-- 파일: `backend/app/pdd/imports.py`(작업·받기·합치기), `backend/app/pdd/routes.py`(edited_fields·ai_filled, `POST /api/orders/{id}/confirm-ai`, `?review=needed`), `scripts/pdd_jobs.py` `run_import`, 화면 `components/pdd/ImportPanel.tsx`
+- 파일: `backend/app/pdd/imports.py`(작업·받기·합치기), `backend/app/pdd/routes.py`(edited_fields·ai_filled, `POST /api/orders/{id}/confirm-ai`, `?missing=fields`), `scripts/pdd_jobs.py` `run_import`, 화면 `components/pdd/ImportPanel.tsx`
 - payload: `{days: 30, known: [{order_no, track}]}`. track=false(트래킹 있고 배송 끝 '签收')면 Track order를 다시 읽지 않는다.
 - 연결기가 보내는 주문 모양: `{order_no, state: paid|pending|cancelled|refunded, items: [{title, option, qty, unit_price_cny, url, image_url, name_en, hs_no, hs_name}], paid_total_cny, service_fee_cny, carrier, tracking_no, delivery_status}`
   - 拼单中은 paid로 보낸다. refunded는 취소처럼 건너뛴다.
@@ -116,3 +115,17 @@
   - 자동 가져오기에서 새것이 없으면 알리지 않는다. 사람이 누른 가져오기는 "가져오기가 끝났어요"를 보낸다.
 - `GET /api/pdd/import`에 `last_synced_at`(마지막으로 끝낸 시각), `next_auto_at`, `auto_times`가 있다.
   - 구매 목록의 가져오기 칸에 작게 보인다.
+
+## 전체 가져오기와 이어 읽기 (pdd, 2026-11-29 사용자)
+- **처음 한 번은 전체**: 계정마다 처음 가져오기는 '내 주문' 전체를 읽는다(payload `mode: "full"`).
+  - 한 작업(aside exec 한 번)은 `page_size`건(전체 20, 이후 30)까지만 읽고, 결과에 `last_order_no`(마지막으로 본 주문)와 `reached_end`(더 읽을 것 없음)를 남긴다.
+  - 서버(`handle_import_result`)가 `after = last_order_no`, `page + 1`로 다음 작업을 줄 세운다. 진전이 없거나(같은 위치) `MAX_PAGES`(100)면 멈춘다.
+  - 끝났는지와 이어 읽을 위치는 jobs 표로 알아낸다: 끝난 full 작업 중 가장 최근 것이 `reached_end`면 끝, 아니면 그 `last_order_no`부터 이어 읽는다(중간에 멈춰도 다음 가져오기가 이어 감). DB 칸은 따로 두지 않았다.
+- **그 뒤는 새 주문·배송 중인 주문만**(`mode: "update"`): 맨 위부터 읽고, `stop_after`(배송이 안 끝난 가장 오래된 주문번호)를 지나면 멈춘다. 없으면 배송이 끝난 아는 주문이 `stop_run`(5)건 연달아 나오면 멈춘다.
+  - 배송이 끝난 주문(운송장 있고 已签收 등, 또는 에이셉에 신청한 묶음에 든 주문)은 `known`에서 `track: false`라 Track order를 다시 열지 않는다.
+  - 자동 가져오기(하루 3번)도 같은 payload를 쓰고, 배송이 안 끝난 결제 주문이 있는 계정만 돈다.
+- **알림·후속 작업은 마지막 묶음에서만**: 여러 묶음을 합친 수(`totals`)로 알리고, 결과에 `totals`·`pages`를 남긴다(화면이 보임). 그다음 `asap_match`(이미 신청한 주문 찾기), 그 뒤 `pdd_fill`을 줄 세운다(연결기는 오래된 작업부터 하나씩 해서 찾기가 먼저 끝난다).
+- **영문 이름·품목 채우기는 따로**(`pdd_fill`, `backend/app/pdd/fill.py`): 가져오기는 목록·운송장만 읽는다. 오래된 주문은 대부분 이미 에이셉으로 받은 것이라 찾기가 '받음'으로 넘기므로 품목번호 조회를 하지 않는다.
+  - 대상: 결제함, 묶음 없음, 에이셉에서 찾아봤는데 못 찾음(`asap_checked_at` 있음), 주문번호 날짜가 60일 안(날짜 없는 번호는 넣음), 빈 칸이고 사람이 고친 칸이 아님. 한 작업에 30개.
+  - 연결기가 `GET /api/agent/pdd/fill/{job_id}`로 대상을 묻고(처음 고른 것을 payload에 적음), 에이셉 품목번호 조회만 읽어 채운다. 핀둬둬는 열지 않는다. 결과는 빈 칸에만 넣고 `ai_filled`에 적는다.
+- 화면: 가져오기 칸에 '처음 한 번은 전체를 읽어요' 안내(`full_done`), 진행 중이면 몇 번째 묶음인지(`page`).
