@@ -26,7 +26,7 @@ aside repl --json 출력은 {"run": {"content": [{"text": ...}], "error": ...}}�
 
 아직 실제로 확인하지 못한 것(첫 시험 올리기 때 메인이 사용자와 본다)
 - 신청 내역에서 결과가 없을 때의 화면 표시(NO_RESULT_PATTERNS·NO_RESULT_SELECTORS).
-- 에이셉 엑셀등록 화면에서 setInputFiles, [신청하기] 버튼 모양(SUBMIT_SELECTOR), 신청 직후 화면의 신청서 번호(GR…).
+- 에이셉 엑셀등록 화면에서 setInputFiles, [신청하기] 버튼 모양(SUBMIT_SELECTORS), 신청 직후 화면의 신청서 번호(GR…).
 """
 
 import base64
@@ -77,11 +77,13 @@ FIELDS = {
     "deposit": {"selector": "#checkboxDP_gume1", "name": "gr_ship_deposit_type__check", "default": True},
 }
 FILE_SELECTOR = 'input[type="file"][name="file"]'
-SUBMIT_SELECTOR = (
-    'form:has(input[type="file"][name="file"]) button[type="submit"], '
-    'form:has(input[type="file"][name="file"]) input[type="submit"], '
-    'form:has(input[type="file"][name="file"]) button:has-text("신청하기")'
-)
+# [신청하기] 단추 후보(앞에서부터). 실제 Aside는 :has-text를 쉼표 목록에 섞으면 DOMException이라
+# 쉼표로 묶지 않고 하나씩 보며, 글자 조건은 locator.filter({hasText})로 건다(.claude/agent-rules.md).
+SUBMIT_SELECTORS = [
+    {"css": 'form:has(input[type="file"][name="file"]) button', "text": "신청하기"},
+    {"css": 'form:has(input[type="file"][name="file"]) button[type="submit"]'},
+    {"css": 'form:has(input[type="file"][name="file"]) input[type="submit"]'},
+]
 # 파일을 넣은 뒤 이 상태여야 한다
 WANTED = {"agree": True, "weihai": True, "japan": False, "korea": True, "deposit": False}
 
@@ -286,8 +288,17 @@ const out = await (async () => {
     if (last[key] !== want) return { stage: "not_ready", reason: key, state: last, dialogs };
   }
   if (last.file_name !== P.fileName) return { stage: "not_ready", reason: "file", state: last, dialogs };
-  const btn = page.locator(P.submitSelector);
-  if ((await btn.count()) !== 1) return { stage: "not_ready", reason: "submit_button", state: last, dialogs };
+  // 실제 Aside는 :has-text를 쉼표 목록에 섞으면 DOMException이라 후보를 하나씩 본다(.claude/agent-rules.md).
+  // 앞의 후보부터: 딱 하나면 그것, 둘 이상이면 멈춘다(어느 단추인지 모름), 없으면 다음 후보.
+  let btn = null;
+  for (const c of P.submitSelectors) {
+    let loc = page.locator(c.css);
+    if (c.text) loc = loc.filter({ hasText: c.text });
+    const n = await loc.count();
+    if (n > 1) return { stage: "not_ready", reason: "submit_button", state: last, dialogs };
+    if (n === 1) { btn = loc; break; }
+  }
+  if (!btn) return { stage: "not_ready", reason: "submit_button", state: last, dialogs };
   acceptDialogs = true;  // [신청하기] 뒤의 확인 창만 받아들인다
   try {
     await btn.click();
@@ -355,7 +366,7 @@ def form_script(content: bytes, file_name: str, submit: bool) -> str:
             "excel": EXCEL_PATH,
             "fields": FIELDS,
             "fileSelector": FILE_SELECTOR,
-            "submitSelector": SUBMIT_SELECTOR,
+            "submitSelectors": SUBMIT_SELECTORS,
             "wanted": WANTED,
             "fileName": file_name,
             "fileBase64": base64.b64encode(content).decode("ascii"),
@@ -623,8 +634,14 @@ const out = await (async () => {
     };
     const imgs = body.locator("img");
     for (let i = 0; i < (await imgs.count()); i++) add((await imgs.nth(i).getAttribute("src")) || "");
-    const links = body.locator('a:has-text("입고사진"), button:has-text("입고사진"), [onclick*="photo" i], [onclick*="img" i]');
-    for (let i = 0; i < (await links.count()); i++) {
+    // 실제 Aside는 :has-text를 쉼표 목록에 섞으면 DOMException이라 선택자마다 따로 모은다(.claude/agent-rules.md)
+    const linkLists = [
+      body.locator("a").filter({ hasText: "입고사진" }),
+      body.locator("button").filter({ hasText: "입고사진" }),
+      body.locator('[onclick*="photo" i]'),
+      body.locator('[onclick*="img" i]'),
+    ];
+    for (const links of linkLists) for (let i = 0; i < (await links.count()); i++) {
       const el = links.nth(i);
       const href = (await el.getAttribute("href")) || "";
       if (href && !href.startsWith("javascript")) add(href);

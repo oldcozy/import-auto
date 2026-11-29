@@ -109,7 +109,16 @@ function screenFor(url) {
   const value = u.searchParams.get("value");
   return { find: u.searchParams.get("find"), value, rows: [], imgs: [], links: [], tbody: true, ...(SCENARIO[value] || {}) };
 }
-const list = (items, fn) => ({ count: async () => items.length, nth: (i) => fn(items[i]) });
+// 실제 Aside처럼 :has-text를 쉼표 목록에 섞은 선택자는 DOMException으로 막는다(.claude/agent-rules.md)
+function checkSelector(sel) {
+  if (/:has-text/.test(sel) && sel.includes(",")) throw new Error("DOMException");
+  if (/:visible|(^|[\s,])text=/.test(sel)) throw new Error("DOMException");
+}
+const list = (items, fn) => ({
+  count: async () => items.length,
+  nth: (i) => fn(items[i]),
+  filter: () => list(items, fn),
+});
 // 줄: 글자(td 하나) 또는 {cells: [td의 innerHTML…]}(실제 목록 모양)
 const strip = (html) => html.replace(/<!--[\s\S]*?-->/g, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 const cellsOf = (row) => (typeof row === "string" ? [row] : row.cells);
@@ -122,11 +131,13 @@ function makePage(url) {
   let here = url;
   current = screenFor(url);
   const loc = (sel) => {
+    checkSelector(sel);
     if (sel === P.listBodySelector) {
       return {
         count: async () => (current.tbody ? 1 : 0),
         innerText: async () => current.rows.map(textOf).join("\n"),
         locator: (child) => {
+          checkSelector(child);
           if (child === ":scope > tr") return list(current.rows, rowOf);
           if (child === "img") return list(current.imgs, (src) => ({ getAttribute: async () => src }));
           if (child === "img") return list(current.imgs, (src) => ({ getAttribute: async () => src }));
@@ -221,3 +232,23 @@ def test_js_status_reads_ship_date_from_real_shape(tmp_path):
     assert first["found"] is True and first["ship_date"] == "2026-11-09"
     assert first["kr_tracking_nos"] == ["000000000011", "000000000012"]
     assert out["bundles"][1] == {"bundle_id": 4, "found": False}
+
+
+def test_scripts_avoid_selectors_real_aside_rejects():
+    """실제 Aside는 :has-text를 쉼표 목록에 섞거나 :visible·text=를 쓰면 DOMException(2026-11-29 메인 재현)."""
+    import re as _re
+
+    targets = asap_jobs.status_targets(status_job()["payload"]["bundles"])
+    codes = [
+        asap_jobs.status_script(targets),
+        asap_jobs.match_script(["SF0000000000001"]),
+        asap_jobs.history_script(TRACKING),
+        asap_jobs.form_script(b"x", "a.xls", submit=True),
+    ]
+    for code in codes:
+        for _, text in _re.findall(r"locator\((['\"])(.*?)\1\)", code):
+            assert not (":has-text" in text and "," in text), text
+            assert ":visible" not in text and "text=" not in text, text
+    params = json.loads(_re.search(r"const P = (\{.*?\});?\n", codes[3], _re.S).group(1))
+    for c in params["submitSelectors"]:
+        assert "," not in c["css"] and ":has-text" not in c["css"]
