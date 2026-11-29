@@ -2,6 +2,7 @@
 
 asap_upload: 서버가 만든 묶음 엑셀을 에이셉 엑셀등록 화면에 올린다(docs/tasks/asap-upload.md).
 asap_status: 에이셉 신청 내역을 읽기만 해서 묶음 배송 상태를 가져온다(아래 run_status, docs/tasks/delivery-tracking.md).
+asap_match: 묶음이 없는 주문의 운송장 번호로 이미 신청한 신청서를 찾는다(읽기만, 아래 run_match, docs/tasks/asap-match.md).
 
 순서
 1. 서버에서 승인한 엑셀을 받는다. 지문(sha256)이 승인 때와 다르면 멈춘다.
@@ -670,4 +671,160 @@ def run_status(job: dict, ctx) -> Outcome:
     return Outcome("done", message, {"stage": "read", "bundles": results})
 
 
-HANDLERS = {"asap_upload": run_upload, "asap_status": run_status}
+# ---------------------------------------------------------------- 이미 신청한 주문 찾기(asap_match, 읽기만)
+# docs/tasks/asap-match.md. 핀둬둬에서 가져온 주문 중 묶음이 없는 것의 운송장 번호로 에이셉 신청 내역을 찾는다.
+# payload는 {}이다. 찾을 주문은 서버에서 받는다(GET /api/agent/asap/match/orders?job=…).
+# 어떤 단추도 누르지 않는다(신청서 수정·삭제, 배송비 결제, 반송·교환 금지).
+
+_MATCH_JS = r"""
+// step: match
+// 읽기만 한다. click·fill·press를 쓰지 않는다.
+const out = await (async () => {
+  const results = [];
+  for (const q of P.searches) {
+    await go(q.url);
+    await settle(15000);
+    const g = await guard();
+    if (g) return { stage: g };
+    const find = page.locator('form[name="search"] select[name="find"]');
+    const value = page.locator('form[name="search"] input[name="value"]');
+    if ((await find.count()) !== 1 || (await value.count()) !== 1)
+      return { stage: "search_form_mismatch", reason: "fields_missing" };
+    if ((await find.inputValue()) !== P.find) return { stage: "search_form_mismatch", reason: "find" };
+    if ((await value.inputValue()) !== q.tracking) return { stage: "search_form_mismatch", reason: "value" };
+
+    const body = page.locator(P.listBodySelector);
+    if ((await body.count()) !== 1) return { stage: "list_missing" };
+    const rows = body.locator(":scope > tr");
+    const n = await rows.count();
+    // 2026-11-27 메인 실제 확인: 결과가 없으면 목록 tbody가 비어 있다
+    if (n === 0) { results.push({ tracking: q.tracking, found: false }); continue; }
+    const all = await body.innerText();
+    const mineTexts = [];
+    for (let i = 0; i < n; i++) {
+      const t = await rows.nth(i).innerText();
+      if (t.includes(q.tracking)) mineTexts.push(t);
+    }
+    // 줄은 있는데 그 번호가 안 보이면 판단하지 않는다(다음에 다시 찾는다)
+    if (!mineTexts.length && !all.includes(q.tracking)) { results.push({ tracking: q.tracking, found: null }); continue; }
+    const grsOf = (t) => [...new Set(t.match(/\bGR\d{6,}\b/g) || [])];
+    const allGrs = grsOf(all);
+    let grs = grsOf(mineTexts.join("\n"));
+    if (!grs.length) grs = allGrs;  // 신청서 번호가 다른 줄(묶음 첫 줄)에만 있을 때
+    // 목록에 신청서가 하나뿐이면 목록 전체를, 아니면 그 번호가 있는 줄만 읽는다
+    const scope = allGrs.length <= 1 ? all : mineTexts.join("\n") || all;
+
+    let stateText = "";
+    for (const w of P.stageWords) {
+      const re = new RegExp(w.split("").join("\\s*"));
+      if (re.test(scope)) stateText = w;  // 뒤(늦은 단계)에 있는 것이 이긴다
+    }
+    const d = scope.match(/출\s*고\s*(?:일자?|완료일?|날짜)?[^\d\n]{0,12}(20\d\d)[.\-\/년]\s*(\d{1,2})[.\-\/월]\s*(\d{1,2})/);
+    const shipDate = d ? `${d[1]}-${d[2].padStart(2, "0")}-${d[3].padStart(2, "0")}` : "";
+    let carrier = "";
+    const krNos = [];
+    for (const c of P.carriers) {
+      const re = new RegExp(c + "[^\\d\\n]{0,20}(\\d{10,14})", "g");
+      let m;
+      while ((m = re.exec(scope))) { carrier = c; if (!krNos.includes(m[1])) krNos.push(m[1]); }
+    }
+    results.push({
+      tracking: q.tracking, found: true, request_nos: grs, state_text: stateText, ship_date: shipDate,
+      kr_carrier: carrier, kr_tracking_nos: krNos,
+    });
+  }
+  return { stage: "read", results };
+})();
+console.log(JSON.stringify(out));
+"""
+
+MATCH_TARGETS_PATH = "/api/agent/asap/match/orders"
+_SHIP_DATE = re.compile(r"^20\d\d-\d\d-\d\d$")
+_KR_NO = re.compile(r"^\d{10,14}$")
+
+
+def match_script(tracking: list[str], today: date | None = None) -> str:
+    return _script(
+        _MATCH_JS,
+        {
+            "searches": [{"tracking": t, "url": search_url(t, today)} for t in tracking],
+            "find": SEARCH_FIND,
+            "listBodySelector": LIST_BODY_SELECTOR,
+            "stageWords": STAGE_WORDS,
+            "carriers": KR_CARRIERS,
+        },
+    )
+
+
+def run_match(job: dict, ctx) -> Outcome:
+    """운송장 번호로 에이셉 신청 내역을 찾아 GR 번호·단계·출고일·한국 운송장을 읽는다(읽기만)."""
+    try:
+        data = ctx.api.json("GET", f"{MATCH_TARGETS_PATH}?job={job['id']}")
+    except urllib.error.HTTPError as e:
+        return _fail("targets", f"서버에서 찾을 주문을 받지 못했어요(HTTP {e.code}).")
+    by_tracking: dict[str, list[int]] = {}
+    for o in (data or {}).get("orders") or []:
+        tracking = str(o.get("tracking_no") or "").strip()
+        if tracking and isinstance(o.get("order_id"), int):
+            by_tracking.setdefault(tracking, []).append(o["order_id"])
+    if not by_tracking:
+        return Outcome("done", "찾을 주문이 없어요.", {"stage": "matched", "found": [], "none": [], "unknown": []})
+
+    tracking = list(by_tracking)
+    read = parse(ctx.aside_repl(match_script(tracking), timeout_s=60 + 30 * len(tracking)))
+    stage = read.get("stage", "")
+    if stop := _stop_for_guard(stage):
+        return stop
+    if stage == "search_form_mismatch":
+        return _fail(stage, "신청 내역 검색 화면이 알던 것과 달라 멈췄어요.", reason=read.get("reason", ""))
+    if stage == "list_missing":
+        return _fail(stage, "신청 내역 목록을 찾지 못해 멈췄어요. 화면이 바뀌었는지 확인해야 해요.")
+    if stage != "read":
+        return _fail("match", "신청 내역을 읽지 못했어요.", error=read.get("error", ""))
+
+    found, none, unknown, ambiguous = [], [], [], []
+    seen = set()
+    for r in read.get("results") or []:
+        if not isinstance(r, dict) or r.get("tracking") not in by_tracking or r["tracking"] in seen:
+            continue
+        t = r["tracking"]
+        seen.add(t)
+        ids = by_tracking[t]
+        if r.get("found") is False:
+            none += ids
+            continue
+        if r.get("found") is not True:
+            unknown += ids
+            continue
+        grs = [g for g in r.get("request_nos") or [] if isinstance(g, str) and REQUEST_NO.fullmatch(g)]
+        if len(set(grs)) != 1:
+            ambiguous += ids  # 신청서가 없거나 여러 개면 사람이 본다
+            continue
+        ship_date = str(r.get("ship_date") or "")
+        found.append(
+            {
+                "order_ids": ids,
+                "tracking_no": t,
+                "request_no": grs[0],
+                "state_text": str(r.get("state_text") or "")[:50],
+                "ship_date": ship_date if _SHIP_DATE.match(ship_date) else "",
+                "kr_carrier": str(r.get("kr_carrier") or "")[:50],
+                "kr_tracking_nos": [n for n in r.get("kr_tracking_nos") or [] if isinstance(n, str) and _KR_NO.match(n)][:5],
+            }
+        )
+    for t, ids in by_tracking.items():
+        if t not in seen:
+            unknown += ids
+    requests = {f["request_no"] for f in found}
+    message = f"에이셉 신청서 {len(requests)}개에서 주문 {sum(len(f['order_ids']) for f in found)}건을 찾았어요."
+    if none:
+        message += f" 신청 내역에 없는 주문 {len(none)}건."
+    if ambiguous:
+        message += f" 신청서를 하나로 정하지 못한 주문 {len(ambiguous)}건(직접 확인해 주세요)."
+    if unknown:
+        message += f" 확인하지 못한 주문 {len(unknown)}건(다음에 다시 찾아요)."
+    result = {"stage": "matched", "found": found, "none": none, "unknown": unknown, "ambiguous": ambiguous}
+    return Outcome("done", message, result)
+
+
+HANDLERS = {"asap_upload": run_upload, "asap_status": run_status, "asap_match": run_match}
