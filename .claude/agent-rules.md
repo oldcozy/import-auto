@@ -56,3 +56,11 @@
 2. 실행한 확인과 결과(실패가 있으면 그대로)
 3. 확인하지 못한 것, 메인이나 사용자에게 필요한 것(공통 파일 변경 요청 포함)
 4. `발견:` 일하다 본 다른 문제. 없으면 '발견: 없음'
+
+## 실제 Aside에서 확인한 브라우저 도구 제약 (메인, 2026-11-29)
+- `page.locator`는 브라우저 기본 CSS에 가깝다. 실제로 돌려 본 결과:
+  - 됨: `a:has-text("x")`(혼자 쓸 때), `form:has(input)`, `[onclick*="photo" i]`, `:scope > tr`, `getByText`, `locator(...).filter({ hasText })`
+  - **안 됨(DOMException)**: `:visible`, `text=...`, 그리고 **`:has-text(...)`를 쉼표로 다른 선택자와 묶은 목록**(예: `'a:has-text("입고사진"), [onclick*="photo" i]'`)
+- 여러 조건은 선택자를 따로 만들어 각각 센다. `:has-text`가 필요하면 `locator("a").filter({ hasText: "…" })`를 쓴다.
+- `page.context()`는 없다. 새 페이지는 `openTab(url)`.
+- 가짜 aside는 이런 오류를 내지 않으니, 선택자를 새로 쓰면 이 목록과 맞춰 본다.
