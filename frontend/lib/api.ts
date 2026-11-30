@@ -238,6 +238,12 @@ export const pddApi = {
     request<Candidate>(`/api/picks/candidates/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   /** [장바구니 불러오기]: 자동 도우미가 핀둬둬 장바구니를 읽기만 해서 후보로 넣는다 */
   importCart: () => request<PickState>("/api/picks/cart", { method: "POST" }),
+  /** [찜하러 가기]·[다음 상품]: 앱으로 연 후보 표시(opened) */
+  wishOpen: (candidateId: number) =>
+    request<Candidate>("/api/picks/wish/open", { method: "POST", body: JSON.stringify({ candidate_id: candidateId }) }),
+  /** [찜 다 했어요]: 자동 도우미가 웹 찜 목록을 읽기만 해서 찜됐는지 본다 */
+  wishCheck: (candidateIds: number[]) =>
+    request<PickState>("/api/picks/wish/check", { method: "POST", body: JSON.stringify({ candidate_ids: candidateIds }) }),
   /** [다시 고르기]: 체크한 후보는 남기고 나머지는 빼고, 이미 본 상품을 빼고 새로 고른다 */
   repick: (body: { prompt: string; max_count: number; keep_candidate_ids: number[] }) =>
     request<PickState>("/api/picks/repick", { method: "POST", body: JSON.stringify(body) }),
@@ -349,6 +355,10 @@ export type Candidate = {
   chosen_option: string;
   chosen_qty: number;
   order_id: number | null;
+  /** 앱 찜: ''(아직) / opened(앱에서 열어 봄) / wished(찜됨) / missing(찜 안 됨) */
+  wish_status: "" | "opened" | "wished" | "missing";
+  wish_price_cny: string | null;
+  wish_checked_at: string | null;
 };
 
 /** 고르기에서 승인해 만든 주문서와 그 결제 작업 상태. */
@@ -398,6 +408,20 @@ export type SpendInfo = {
   krw_per_cny?: string;
 };
 
+/** 찜 확인 요약(서버 wish.summary_of). 합계는 찜 목록 가격 기준 대략값 */
+export type WishSummary = {
+  stage?: string;
+  checked: number;
+  wished: number;
+  missing: number;
+  missing_names?: string[];
+  no_price: number;
+  total_cny: string;
+  total_usd: string | null;
+  duty_free_usd: string;
+  over_limit: boolean;
+};
+
 export type PickState = AgentNotice & {
   pick: Pick | null;
   agent_online: boolean;
@@ -409,6 +433,8 @@ export type PickState = AgentNotice & {
   /** 상품 페이지에서 사진을 더 가져오는 중인 후보 id */
   images_pending?: number[];
   images_job_active?: boolean;
+  /** 마지막 찜 확인(pdd_wish_check) 작업과 요약 */
+  wish_job?: (AgentJob & { result: WishSummary }) | null;
 };
 
 export type CheckoutInput = {

@@ -436,6 +436,10 @@ def candidate_out(c: models.Candidate) -> dict:
         "chosen_option": c.chosen_option,
         "chosen_qty": c.chosen_qty,
         "order_id": c.order_id,
+        # 앱 찜: ''(아직) / opened(앱에서 열어 봄) / wished(찜됨) / missing(찜 안 됨)
+        "wish_status": c.wish_status or "",
+        "wish_price_cny": _money(c.wish_price_cny),
+        "wish_checked_at": c.wish_checked_at.isoformat() if c.wish_checked_at else None,
     }
 
 

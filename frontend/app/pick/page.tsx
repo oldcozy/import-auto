@@ -6,8 +6,9 @@ import CandidateRow from "../../components/pdd/CandidateRow";
 import CheckoutConfirm from "../../components/pdd/CheckoutConfirm";
 import PickOrders from "../../components/pdd/PickOrders";
 import { AgentStatus, JobStopped, WAIT_HINT } from "../../components/pdd/AgentNotice";
+import { WishProgress, WishResult } from "../../components/pdd/WishPanel";
 import { pddApi, type Candidate, type PickState } from "../../lib/api";
-import { checkoutBlocks, checkoutNotices, estimate, krwText, type Choice } from "../../components/pdd/checkout";
+import { checkoutNotices, estimate, krwText, type Choice } from "../../components/pdd/checkout";
 import { displayName } from "../../components/pdd/names";
 
 const POLL_MS = 5000;
@@ -22,6 +23,9 @@ export default function PickPage() {
   const [choices, setChoices] = useState<Record<number, Choice>>({});
   const [confirming, setConfirming] = useState(false);
   const [clearing, setClearing] = useState(false);
+  // 찜하러 가는 중: 체크한 후보 차례(앱으로 하나씩 연다). null이면 찜하러 가는 중이 아님
+  const [wishQueue, setWishQueue] = useState<number[] | null>(null);
+  const [wishIndex, setWishIndex] = useState(0);
 
   const load = useCallback(async () => {
     try {
@@ -42,13 +46,14 @@ export default function PickPage() {
   const picking = pick?.job?.status === "queued" || pick?.job?.status === "running";
   const paying = (pick?.orders ?? []).some((o) => o.pay_job && ["queued", "running"].includes(o.pay_job.status));
   const loadingImages = Boolean(state?.images_job_active);
+  const checkingWish = state?.wish_job?.status === "queued" || state?.wish_job?.status === "running";
 
   // 진행 중이면 몇 초마다 새로 읽는다
   useEffect(() => {
-    if (!picking && !paying && !loadingImages) return;
+    if (!picking && !paying && !loadingImages && !checkingWish) return;
     const timer = setInterval(() => void load(), POLL_MS);
     return () => clearInterval(timer);
-  }, [picking, paying, loadingImages, load]);
+  }, [picking, paying, loadingImages, checkingWish, load]);
 
   // 후보마다 고른 옵션·수량(서버에 기억된 값에서 시작)
   useEffect(() => {
@@ -68,7 +73,6 @@ export default function PickPage() {
   const chosen = live.filter((c) => selected.has(c.id));
   const est = state ? estimate(chosen, choices, state) : null;
   // 고르기 결제는 항상 개인용이다(2026-11-27 사용자). 판매용은 구매 목록에서 주문서마다 바꾼다.
-  const blocks = state && pick ? checkoutBlocks(chosen, choices, state, "personal") : [];
   const notices = state && pick && est ? checkoutNotices(est, state, "personal") : [];
 
   async function startPick(event: FormEvent<HTMLFormElement>) {
@@ -150,6 +154,44 @@ export default function PickPage() {
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "바꾸지 못했어요.");
+    }
+  }
+
+  // 앱 찜(docs/tasks/pdd-wishlist.md). 웹 상품 페이지가 가격·구매 단추를 가려서 [결제하기](Aside Pay Now)는 화면에서 뺐다.
+  function openInApp(id: number) {
+    const c = live.find((x) => x.id === id);
+    if (!c) return;
+    // 누른 순간 새 창으로 연다(휴대폰은 '핀둬둬에서 여시겠습니까?' → 앱 상품 페이지)
+    window.open(c.url, "_blank", "noopener");
+    pddApi.wishOpen(id).then(() => void load(), () => {});
+  }
+
+  function startWish() {
+    const queue = chosen.map((c) => c.id);
+    if (!queue.length) return;
+    setWishQueue(queue);
+    setWishIndex(0);
+    openInApp(queue[0]);
+  }
+
+  function nextWish() {
+    if (!wishQueue) return;
+    const next = wishIndex + 1;
+    if (next >= wishQueue.length) return;
+    setWishIndex(next);
+    openInApp(wishQueue[next]);
+  }
+
+  async function finishWish() {
+    const ids = (wishQueue ?? chosen.map((c) => c.id)).filter((id) => live.some((c) => c.id === id));
+    if (!ids.length) return;
+    setError("");
+    try {
+      setState(await pddApi.wishCheck(ids));
+      setWishQueue(null);
+      setWishIndex(0);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "확인을 시작하지 못했어요.");
     }
   }
 
@@ -286,6 +328,9 @@ export default function PickPage() {
         />
       )}
 
+      {state && <WishResult state={state} />}
+      {wishQueue && pick && <WishProgress queue={wishQueue} index={wishIndex} candidates={live} />}
+
       {pick && (pick.orders?.length ?? 0) > 0 && (
         <PickOrders orders={pick.orders ?? []} isAdmin={state?.is_admin ?? false} onChanged={() => void load()} />
       )}
@@ -380,14 +425,6 @@ export default function PickPage() {
         </details>
       )}
 
-      {chosen.length > 0 && blocks.length > 0 && (
-        <div className="notice warn" role="alert">
-          {blocks.map((b) => (
-            <p key={b}>{b}</p>
-          ))}
-        </div>
-      )}
-
       {chosen.length > 0 && notices.length > 0 && (
         <div className="notice" role="note">
           {notices.map((n) => (
@@ -408,14 +445,31 @@ export default function PickPage() {
                 이번 결제 약 {est.usd.toFixed(0)}달러 / {est.dutyFreeUsd}달러 미만
               </span>
             </span>
-            <button
-              type="button"
-              className="btn primary"
-              disabled={chosen.length === 0 || blocks.length > 0}
-              onClick={() => setConfirming(true)}
-            >
-              결제하기
-            </button>
+            {wishQueue ? (
+              <>
+                {wishIndex < wishQueue.length - 1 && (
+                  <button type="button" className="btn primary" onClick={nextWish}>
+                    다음 상품
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className={wishIndex < wishQueue.length - 1 ? "btn" : "btn primary"}
+                  onClick={() => void finishWish()}
+                >
+                  찜 다 했어요
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn primary"
+                disabled={chosen.length === 0 || checkingWish}
+                onClick={startWish}
+              >
+                찜하러 가기
+              </button>
+            )}
           </div>
         </div>
       )}

@@ -479,6 +479,7 @@ def merge_orders(session: Session, owner_id: int, raw_orders: object, skipped_in
                 skipped[key] = value
     now = jobs.now()
     seen: set[str] = set()
+    touched: list[tuple[models.Order, list[str]]] = []  # 찜한 후보와 잇기(wish.link_wished)
     for raw in (raw_orders if isinstance(raw_orders, list) else [])[:MAX_ORDERS]:
         data, why = clean_order(raw)
         if data is None:
@@ -514,6 +515,7 @@ def merge_orders(session: Session, owner_id: int, raw_orders: object, skipped_in
             for values in data["items"]:
                 order.items.append(_new_item(values))
             session.add(order)
+            touched.append((order, [v["goods_id"] for v in data["items"]]))
             summary["created"] += 1
             if data["tracking_no"]:
                 summary["tracking_new"] += 1
@@ -545,9 +547,16 @@ def merge_orders(session: Session, owner_id: int, raw_orders: object, skipped_in
         for item, values in _match_items(order, data["items"]):
             changed = _fill_item(item, values) or changed
         order.synced_at = now
+        touched.append((order, [v["goods_id"] for v in data["items"]]))
         if changed:
             summary["filled"] += 1
     summary["skipped"] = skipped
+    session.flush()
+    from app.pdd import wish  # 찜한 후보 → '샀어요'(docs/tasks/pdd-wishlist.md 6)
+
+    linked = sum(wish.link_wished(session, owner_id, o, ids) for o, ids in touched)
+    if linked:
+        summary["wish_linked"] = linked
     session.flush()
     return summary
 

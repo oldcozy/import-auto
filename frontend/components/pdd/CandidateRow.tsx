@@ -29,6 +29,9 @@ export default function CandidateRow({ candidate: c, checked, choice, onCheck, o
         <span className="body">
           {/* 이름은 짧은 한국어 이름 먼저(원문 제목은 [핀둬둬에서 보기]에서 본다) */}
           <span className="title-wrap">{displayName(c, `상품 ${c.goods_id}`)}</span>
+          {c.wish_status === "wished" && <span className="badge ok">찜됨</span>}
+          {c.wish_status === "missing" && <span className="badge warn">찜 안 됨</span>}
+          {c.wish_status === "opened" && <span className="badge">앱에서 열어 봄</span>}
           {/* 사진을 눌러도 체크가 바뀌지 않는다(ImageViewer가 preventDefault·stopPropagation) */}
           <ImageViewer images={c.images.length ? c.images : c.image_url ? [c.image_url] : []} alt={displayName(c, "상품 사진")} />
           {loadingImages && <span className="card-sub">사진 가져오는 중…</span>}

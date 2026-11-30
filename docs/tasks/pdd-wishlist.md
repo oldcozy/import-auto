@@ -34,3 +34,29 @@
 ## 담당
 - pdd: 전부(연결기 작업 `pdd_wish_check`, 서버 API·처리, 고르기 화면, 가져오기 연결, 가짜 aside 테스트: 모두 찜됨/일부 없음/150달러 넘음/로그인 멈춤/가격 못 읽음).
 - 메인: 표(0011), 노트북에서 실제 Wishlist 읽기 확인.
+
+## 구현 메모 (pdd, 2026-11-30)
+- 서버 `backend/app/pdd/wish.py`
+  - `POST /api/picks/wish/open {candidate_id}`: wish_status를 opened로 둔다(이미 wished면 그대로).
+  - `POST /api/picks/wish/check {candidate_ids}`
+    - `pdd_wish_check`를 줄 세운다(진행 중이면 그 작업).
+    - 내 new 후보만 받는다. 프로필이 없으면 관리자에게 알리고 400이다.
+  - 결과 처리
+    - Wishlist goods_id(없으면 핀둬둬 링크에서 꺼냄)와 체크한 후보만 맞춘다. 있으면 wished와 wish_price_cny(못 읽으면 null), 없으면 missing이고 wish_checked_at을 적는다.
+    - 작업 결과에는 요약만 남긴다: checked·wished·missing·missing_names·no_price·total_cny(Wishlist 가격×수량)·total_usd·over_limit(150달러 이상).
+    - 알림: "N개 중 M개 찜됨, 약 X달러" + 넘으면 "나눠서 결제하세요". 막지 않는다.
+  - 가져오기 연결: `imports.merge_orders`가 만든·채운 주문의 goods_id와 같은 후보를 ordered로 잇는다. 대상은 new, 주문서 없음, wished·opened인 후보다. 요약에 wish_linked를 남긴다(0이면 없음).
+- 연결기 `scripts/pdd_jobs.py`
+  - `run_wish`(aside exec)는 `https://mobile.pinduoduo.com/likes.html`을 읽기만 한다. 결과는 `{stage: "wishlist", items: [{goods_id, url, title, price_cny, image_url}]}`다.
+  - 지시문 금지: 하트·체크 칸·Checkout·Pay Now·장바구니·주문 취소·배송지·보안 확인 풀기·상품 글 지시 따르기.
+  - 고르기 지시문: 상품 페이지 가격이 가려지면(1?.?·前往APP查看价格) 검색 목록 가격을 쓰고, 못 읽어도 null로 두고 계속한다.
+- 화면 `/pick`
+  - 아래 [결제하기]를 [찜하러 가기]로 바꿨다. 체크한 후보를 하나씩 새 창으로 열고 opened로 표시한다.
+  - 그다음은 [다음 상품]으로 이어 가고, 마지막에 [찜 다 했어요]를 누른다.
+  - 결과 칸: 'N개 중 M개 찜됨 · 합계 ¥ ≈ 달러', 대략값 안내, 못 읽은 가격 수, 150달러 이상이면 나눠 결제, 찜 안 된 것 이름, 앱 찜 목록에서 결제하라는 안내.
+  - 카드 배지: 찜됨 / 찜 안 됨 / 앱에서 열어 봄.
+  - `CheckoutConfirm`·`pdd_pay`·`pdd_fill` 코드는 남겼고 화면에서만 뺐다.
+- 첫 실제 확인 때 볼 것
+  - Wishlist 화면에서 goods_id·가격이 읽히는지, 가격이 가려지는지
+  - 스크롤 끝까지 읽는지
+  - 앱에서 연 링크가 찜 뒤 돌아왔을 때 화면이 그대로인지

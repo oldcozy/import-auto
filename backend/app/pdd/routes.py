@@ -413,3 +413,6 @@ router.include_router(_repick.router)
 from app.pdd import fill as _fill  # noqa: E402  (영문 이름·품목 채우기, 가져오기 뒤)
 
 router.include_router(_fill.router)
+from app.pdd import wish as _wish  # noqa: E402  (앱 찜으로 사기)
+
+router.include_router(_wish.router)
