@@ -43,7 +43,7 @@
 - WSL은 virtioproxy라서 127.0.0.1로 연 포트가 Windows로 넘어오지 않는다. `.env`에 `PUBLISH_HOST=0.0.0.0`을 넣고 Windows 방화벽으로 바깥을 막는다(써봄과 같음).
 - 메모리 12GB, WSL 4GB 제한(써봄과 같이 씀). 루다 컨테이너 한도는 백엔드 300MB·프런트 400MB·cloudflared 128MB.
 - 이 노트북에서 PowerShell 창이 켜진 채 입력을 받지 않은 적이 있다(2026-11-30). 그래서 설정은 cmd와 WSL로 한다. `scripts/server_setup.ps1`·`.cmd`는 Docker Desktop을 가정한 옛 파일이라 쓰지 않는다.
-- 저장소: `D:\prod\ruda`. DB는 Docker 볼륨 `import-auto_appdata` 안 `app.db`(WSL에서 Windows 드라이브 위 SQLite는 잠금이 불안정해서).
+- 저장소: `D:\prod\ruda`. 써봄 저장소는 `D:\prod\app` 자체라서 그 안에 두지 않는다(2026-11-30 `D:\prod\app\import-auto`에서 옮김). 폴더 이름이 바뀌어도 compose 이름은 `import-auto`(docker-compose.yml `name:`)라 볼륨·컨테이너는 그대로다. DB는 Docker 볼륨 `import-auto_appdata` 안 `app.db`(WSL에서 Windows 드라이브 위 SQLite는 잠금이 불안정해서).
 
 처음 올리기(cmd에 한 줄씩 붙여 넣기)
 ```
