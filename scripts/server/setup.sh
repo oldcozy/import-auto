@@ -15,7 +15,11 @@ git log --oneline -1 2>/dev/null || true
 
 echo; echo "== .env"
 [ -f .env ] || cp .env.example .env
-grep -q '^PUBLISH_HOST=' .env || printf '\nPUBLISH_HOST=0.0.0.0\n' >> .env
+# 노트북 WSL(virtioproxy)은 127.0.0.1로 연 포트가 Windows로 넘어오지 않아 연결기가 서버에 못 닿는다
+# (2026-12-01: .env.example에서 온 빈 'PUBLISH_HOST='가 남아 127.0.0.1로 열려 있었음)
+if grep -q '^PUBLISH_HOST=[^[:space:]]' .env; then :
+elif grep -q '^PUBLISH_HOST=' .env; then sed -i 's/^PUBLISH_HOST=[[:space:]]*$/PUBLISH_HOST=0.0.0.0/' .env
+else printf '\nPUBLISH_HOST=0.0.0.0\n' >> .env; fi
 echo "PUBLISH_HOST: $(grep '^PUBLISH_HOST=' .env | cut -d= -f2)"
 
 echo; echo "== Docker 빌드 (처음엔 몇 분 걸려요)"
