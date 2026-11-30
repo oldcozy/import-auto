@@ -91,7 +91,7 @@ def test_login_stop_tells_mom_admin_was_told(client, user):
     client.post(f"/api/bundles/{b['id']}/upload")
     send(client, claim(client)["id"], "failed", {"stage": "login", "need_admin": True}, "로그인이 풀렸어요")
     [mom] = sent_to("mom")
-    assert "관리자(아들)에게 알렸어요" in mom["body"]
+    assert "알렸어요" not in mom["body"]
     assert sent_to("son")  # 메인 jobs가 need_admin이면 관리자에게 보낸다
 
 
@@ -182,7 +182,7 @@ def test_admin_notes_only_for_admin(client, user):
         assert detail["has_aside_profile"] is False
         if name == "mom":
             assert detail["is_admin"] is False and detail["admin_notes"] == []
-            assert detail["upload_block"] == "자동 도우미가 아직 준비되지 않았어요. 관리자(아들)에게 알렸어요."
+            assert detail["upload_block"] == "자동 도우미가 아직 준비되지 않았어요."
         else:
             assert detail["is_admin"] is True
             assert any("aside_profile" in n for n in detail["admin_notes"])

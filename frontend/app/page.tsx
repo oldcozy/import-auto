@@ -55,7 +55,7 @@ export default function Home() {
       {error && <p className="notice error">{error}</p>}
       {home && !home.agent.online && (
         <p className="notice warn">
-          자동 도우미가 잠시 쉬고 있어요. 아들에게 알렸어요.
+          자동 도우미가 잠시 쉬고 있어요.
           {home.user.is_admin && " 서버 노트북의 연결기와 Aside를 확인해 주세요."}
         </p>
       )}

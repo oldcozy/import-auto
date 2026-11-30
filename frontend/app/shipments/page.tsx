@@ -221,7 +221,7 @@ export default function ShipmentsPage() {
         <Working className="notice">
           {data?.status_job?.status === "queued" ? "도우미 차례를 기다려요. " : "에이셉에서 확인하는 중이에요. "}
           화면을 닫아도 돼요. 바뀐 것이 있으면 알림이 와요.
-          {data && !data.agent_online && " PC가 꺼져 있어요. 관리자(아들)에게 알렸어요."}
+          {data && !data.agent_online && " PC가 꺼져 있어요."}
         </Working>
       )}
       {error && (

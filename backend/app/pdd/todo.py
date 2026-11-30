@@ -77,7 +77,7 @@ def pdd_todo(session: Session, user: models.User) -> list[dict]:
     if check:
         items.append({
             "title": f"결제됐는지 확인할 물건 {len(check)}개",
-            "detail": "결제됐는지 몰라요. 핀둬둬 내 주문에서 확인해 주세요. 아들에게도 알렸어요.",
+            "detail": "결제됐는지 몰라요. 핀둬둬 내 주문에서 확인해 주세요.",
             "url": "/orders",
             "level": "warn",
         })

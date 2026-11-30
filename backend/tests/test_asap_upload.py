@@ -99,7 +99,7 @@ def test_approve_blocked_without_profile(ready):
     client, b = ready
     set_profile(profile="")
     detail = client.get(f"/api/bundles/{b['id']}").json()
-    assert "관리자(아들)에게 알렸어요" in detail["upload_block"]
+    assert detail["upload_block"] == "자동 도우미가 아직 준비되지 않았어요."
     assert detail["has_aside_profile"] is False
     assert client.post(f"/api/bundles/{b['id']}/upload").status_code == 400
     assert jobs_of(b["id"]) == []
@@ -438,7 +438,7 @@ def test_asap_rejected_shows_and_allows_retry(ready):
     send(client, job["id"], "failed",
          {"stage": "asap_rejected", "errors": ["3행 품목번호[General] 입력오류"], "need_admin": True,
           "admin_detail": "에이셉 오류안내: 3행 품목번호[General] 입력오류"},
-         "에이셉이 신청서를 받지 않았어요. 아들에게 알렸어요.")
+         "에이셉이 신청서를 받지 않았어요.")
     detail = client.get(f"/api/bundles/{b['id']}").json()
     assert detail["upload"]["view"] == "rejected"
     assert detail["upload"]["admin_detail"] == ""  # 어머니에게는 오류 줄을 보이지 않는다

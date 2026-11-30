@@ -382,7 +382,7 @@ def test_fill_name_ko_for_every_order_including_received(ready, monkeypatch):
 
 
 def test_stopped_job_text_hidden_from_mom(ready, sent):
-    """멈춘 작업의 원문은 관리자에게만. 어머니 화면·알림에는 '잠시 멈췄어요. 아들에게 알렸어요.'"""
+    """멈춘 작업의 원문은 관리자에게만. 어머니 화면·알림에는 '잠시 멈췄어요.'"""
     raw = "연결기를 다시 켜는 사이에 끊김(메인)"
     ready.post("/api/pdd/import")
     job = claim(ready)

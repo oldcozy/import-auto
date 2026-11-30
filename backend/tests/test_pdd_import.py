@@ -72,7 +72,7 @@ def orders(client):
 def test_start_blocked_and_returns_running_job(logged_in):
     agent_routes._last_seen.clear()
     r = logged_in.post("/api/pdd/import")
-    assert r.status_code == 400 and "관리자(아들)에게 알렸어요" in r.json()["detail"]  # 프로필 없음
+    assert r.status_code == 400 and "준비가 아직 안 됐어요" in r.json()["detail"]  # 프로필 없음
     set_profile()
     state = logged_in.get("/api/pdd/import").json()
     assert state["block"] == "" and state["agent_notice"].startswith("PC가 꺼져 있어요")  # PC가 꺼져도 막지 않음

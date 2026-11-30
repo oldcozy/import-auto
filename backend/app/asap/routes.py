@@ -50,7 +50,7 @@ router = APIRouter(prefix="/api", route_class=_QuietValidationRoute)
 
 EDITABLE_STATUSES = ("draft", "excel_made")  # 이 상태에서만 주문·항구를 바꾼다
 LOCKED_MESSAGE = "에이셉에 이미 올린 상자라 바꿀 수 없어요."
-NO_PROFILE_MESSAGE = "자동 도우미가 아직 준비되지 않았어요. 관리자(아들)에게 알렸어요."
+NO_PROFILE_MESSAGE = "자동 도우미가 아직 준비되지 않았어요."
 UPLOADING_MESSAGE = "에이셉에 올리는 중이라 바꿀 수 없어요. 올리기를 멈추거나 끝난 뒤에 바꿔 주세요."
 
 

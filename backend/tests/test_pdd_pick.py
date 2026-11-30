@@ -74,7 +74,7 @@ def test_settings_default_and_auto_pay_needs_confirm(logged_in):
 def test_pick_blocked_without_profile_but_not_when_pc_off(logged_in):
     agent_routes._last_seen.clear()
     r = logged_in.post("/api/picks", json={"prompt": "티셔츠"})
-    assert r.status_code == 400 and "관리자(아들)에게 알렸어요" in r.json()["detail"]
+    assert r.status_code == 400 and "준비가 아직 안 됐어요" in r.json()["detail"]
     state = logged_in.get("/api/picks/current").json()
     assert "자동 도우미" in state["pick_block"] and "admin_detail" not in state  # 어머니 화면에 기술 설명 없음
     set_profile()
@@ -83,7 +83,7 @@ def test_pick_blocked_without_profile_but_not_when_pc_off(logged_in):
     assert r.status_code == 201
     state = r.json()
     assert state["pick"]["job"]["status"] == "queued"
-    assert state["agent_notice"].startswith("PC가 꺼져 있어요") and "관리자(아들)에게 알렸어요" in state["agent_notice"]
+    assert state["agent_notice"].startswith("PC가 꺼져 있어요") and "알렸어요" not in state["agent_notice"]
     assert "연결기" not in state["agent_notice"] and "Aside" not in state["agent_notice"]
 
 

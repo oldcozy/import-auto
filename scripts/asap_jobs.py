@@ -92,8 +92,8 @@ WANTED = {"agree": True, "weihai": True, "japan": False, "korea": True, "deposit
 REQUEST_NO = re.compile(r"\bGR\d{6,}\b")
 
 STOP_MESSAGES = {
-    "login": "에이셉 로그인이 풀려서 멈췄어요. 관리자(아들)에게 알렸어요.",
-    "security": "에이셉에 보안 확인이 나와서 멈췄어요. 관리자(아들)에게 알렸어요.",
+    "login": "에이셉 로그인이 풀려서 멈췄어요.",
+    "security": "에이셉에 보안 확인이 나와서 멈췄어요.",
 }
 
 
@@ -669,7 +669,7 @@ def diagnosis_line(diag: dict) -> str:
 # '오류안내 / 3행 품목번호[General] 입력오류 / … / 확인 후 신청해주세요.' 거절이면 아무것도 등록되지 않는다.
 _REJECT_MARK = re.compile(r"오류\s*안내")
 _REJECT_LINE = re.compile(r"\d+\s*행.{0,80}?입력\s*오류")
-REJECTED_MESSAGE = "에이셉이 신청서를 받지 않았어요. 아들에게 알렸어요."
+REJECTED_MESSAGE = "에이셉이 신청서를 받지 않았어요."
 
 
 def rejected_lines(text: str) -> list[str]:

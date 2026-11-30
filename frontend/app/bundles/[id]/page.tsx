@@ -49,19 +49,19 @@ const UPLOAD_VIEW: Record<UploadJob["view"], { label: string; tone: string; help
   already_applied: {
     label: "이미 신청함",
     tone: "warn",
-    help: "에이셉 신청 내역에 이 상자의 트래킹 넘버가 이미 있어요. 관리자(아들)에게 알렸어요.",
+    help: "에이셉 신청 내역에 이 상자의 트래킹 넘버가 이미 있어요.",
   },
   needs_check: {
     label: "확인 필요",
     tone: "error",
-    help: "신청까지 됐는지 몰라요. 다시 올리지 마세요. 관리자(아들)에게도 알렸어요.",
+    help: "신청까지 됐는지 몰라요. 다시 올리지 마세요.",
   },
   rejected: {
     label: "에이셉이 안 받음",
     tone: "error",
     help: "신청은 되지 않았어요. 고친 뒤 신청서 미리 채워 보기부터 다시 할 수 있어요.",
   },
-  failed: { label: "멈춤", tone: "error", help: "중간에 멈췄어요. 관리자(아들)에게 알렸어요." },
+  failed: { label: "멈춤", tone: "error", help: "중간에 멈췄어요." },
   cancelled: { label: "멈춤(직접 멈춤)", tone: "", help: "올리기를 멈췄어요. 다시 할 수 있어요." },
 };
 
@@ -282,8 +282,8 @@ export default function BundleDetailPage() {
   const pcNote = bundle.agent_online
     ? ""
     : working
-      ? "PC가 꺼져 있어요. 관리자(아들)에게 알렸어요. PC가 켜지면 이어서 해요."
-      : "PC가 꺼져 있어요. 눌러 두면 PC가 켜질 때 올리고, 관리자(아들)에게 알려요.";
+      ? "PC가 꺼져 있어요. PC가 켜지면 이어서 해요."
+      : "PC가 꺼져 있어요. 눌러 두면 PC가 켜질 때 올려요.";
 
   return (
     <main>

@@ -121,15 +121,15 @@ def result_notice(bundle: models.Bundle, job: models.Job, status: str, result: d
         request_no = str(result.get("request_no") or "").strip()
         return "에이셉에 신청했어요", f"{name}" + (f" · 신청서 {request_no}" if request_no else "")
     if status == "needs_check":
-        return "확인이 필요해요", f"{name}: 에이셉에 신청됐는지 몰라요. 관리자(아들)에게도 알렸어요."
+        return "확인이 필요해요", f"{name}: 에이셉에 신청됐는지 몰라요."
     if status == "failed" and stage == STAGE_ALREADY:
         return "이미 신청된 상자예요", f"{name}: 에이셉 신청 내역에 이미 있어서 올리지 않았어요."
     if status == "failed" and stage == STAGE_REJECTED:
-        return "에이셉이 신청서를 받지 않았어요", f"{name}: 아들에게 알렸어요."
+        return "에이셉이 신청서를 받지 않았어요", f"{name}"
     if status == "failed":
         reason = (job.message or "").strip()
         if result.get("need_admin"):
-            reason = "관리자(아들)에게 알렸어요."
+            reason = "로그인이나 보안 확인이 필요해요."
         return "에이셉 올리기가 멈췄어요", f"{name}: {reason}"[:200]
     return "", ""
 

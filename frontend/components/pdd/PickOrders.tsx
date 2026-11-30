@@ -24,7 +24,7 @@ function payState(o: PickOrder): { badge: string; cls: string; text: string } {
     };
   }
   if (job.status === "needs_check" || o.status === "needs_check") {
-    return { badge: "확인 필요", cls: "warn", text: "결제됐는지 몰라요. 핀둬둬 내 주문에서 확인해 주세요. 아들에게도 알렸어요." };
+    return { badge: "확인 필요", cls: "warn", text: "결제됐는지 몰라요. 핀둬둬 내 주문에서 확인해 주세요." };
   }
   if (job.status === "failed" || o.status === "failed") {
     // 원문(job.message)은 관리자에게만(아래 '관리자용' 줄). 어머니에게는 '아들에게 알렸어요'까지만

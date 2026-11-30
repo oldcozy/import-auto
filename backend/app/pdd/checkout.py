@@ -427,7 +427,7 @@ def handle_pay_result(session: Session, job: models.Job, status: str, result: di
     elif order.status == "needs_check":
         common.tell(
             session, job.owner_id, "결제 확인이 필요해요",
-            f"{name}: 결제됐는지 몰라요. 관리자(아들)에게 알렸어요.", "/pick",
+            f"{name}: 결제됐는지 몰라요.", "/pick",
         )
     elif order.status == "failed":
         # 원문(작업 메시지)은 관리자에게만 보낸다. 어머니에게는 '아들에게 알렸어요'까지만(docs/ui-guide.md)
