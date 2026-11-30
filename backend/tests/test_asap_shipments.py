@@ -339,7 +339,9 @@ def test_shipments_box_name_items_and_is_admin(shipping):
     assert data["is_admin"] is False
     card = data["active"][0]
     assert card["box_name"].endswith("상자 · 물건 1개") and b["bundle_no"] not in card["box_name"]
-    assert card["items"] == [{"name": "Cotton T-shirt 1", "image_url": ""}]
+    item = card["items"][0]
+    assert len(card["items"]) == 1 and item["name"] == "Cotton T-shirt 1" and item["image_url"] == ""
+    assert item["arrived"] is False and item["photos"] == [] and item["arrived_at"] is None
 
 
 def test_todo_priority_and_buttons(shipping):
@@ -401,3 +403,96 @@ def test_receive_check_is_one_card(shipping):
         items = status.shipment_todo(s, user)
         s.rollback()
     assert [i["title"] for i in items] == ["받았는지 확인할 상자 2개"]
+
+
+# ---------------------------------------------------------------- 물건(운송장)별 입고와 입고 사진(2026-11-30)
+
+PHOTO = "https://asap-china.com/data/member/xx/fake0000"
+NINE = [f"SF00000000000{i:02d}" for i in range(1, 10)]
+
+
+def nine_order_bundle(client) -> dict:
+    """주문 9개(운송장 9개)를 넣고 신청한 묶음."""
+    b = new_bundle(client)
+    ids = [make_order(pdd_order_no=f"SAMPLE-{i:04d}", tracking_no=t) for i, t in enumerate(NINE)]
+    add(client, b["id"], *ids)
+    assert client.post(f"/api/bundles/{b['id']}/excel").status_code == 200
+    assert client.put(f"/api/bundles/{b['id']}", json={"status": "applied"}).json()["status"] == "applied"
+    return b
+
+
+def item(t: str, code: str, arrived: bool, photos=()) -> dict:
+    return {"it_code": code, "tracking": t, "arrived": arrived, "photos": list(photos)}
+
+
+def test_nine_orders_two_arrived_photos_on_orders(logged_in):
+    client = logged_in
+    set_profile()
+    setup_settings(client)
+    b = nine_order_bundle(client)
+    items = [item(t, f"IT00000000{i:02d}", False) for i, t in enumerate(NINE)]
+    items[4] = item(NINE[4], "IT0000000004", True, [f"{PHOTO}_IT0000000004_{n}.jpg" for n in (1, 2, 3)])
+    # 다른 물건 번호가 든 사진·국기·핀둬둬 사진은 서버도 버린다
+    items[5] = item(NINE[5], "IT0000000005", True, [f"{PHOTO}_IT0000000005_1.png", f"{PHOTO}_IT0000000004_1.jpg",
+                                                    "https://asap-china.com/img/cn_co.gif"])
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(
+        b["id"], state_text="입고대기", arrived_count=1, items=items,
+        photos=[f"{PHOTO}_box_1.jpg", "https://img.pddpic.com/mms-goods-image/x.jpeg"]))
+    row = bundle_row(b["id"])
+    assert row.arrived_count == 2  # 입고된 주문 수(연결기가 보낸 1이 아니라)
+    assert row.status == "arrived"  # 단계 글이 입고대기여도 물건이 들어왔으면 창고 도착
+    assert json.loads(row.photos_json) == [f"{PHOTO}_box_1.jpg"]
+    with SessionLocal() as s:
+        orders = {o.tracking_no: o for o in s.query(models.Order).filter_by(bundle_id=b["id"])}
+        assert [t for t in NINE if orders[t].asap_arrived_at] == [NINE[4], NINE[5]]
+        assert json.loads(orders[NINE[4]].asap_photos_json) == [f"{PHOTO}_IT0000000004_{n}.jpg" for n in (1, 2, 3)]
+        assert json.loads(orders[NINE[5]].asap_photos_json) == [f"{PHOTO}_IT0000000005_1.png"]
+        assert json.loads(orders[NINE[0]].asap_photos_json) == []
+
+    card = client.get("/api/shipments").json()["active"][0]
+    assert card["order_count"] == 9 and card["arrived_count"] == 2
+    assert [i["arrived"] for i in card["items"]] == [n in (4, 5) for n in range(9)]
+    assert card["items"][4]["photos"] == [f"{PHOTO}_IT0000000004_{n}.jpg" for n in (1, 2, 3)]
+    assert card["photos"] == [f"{PHOTO}_box_1.jpg"]
+
+    detail = client.get(f"/api/bundles/{b['id']}").json()
+    assert detail["arrival"]["arrived_count"] == 2 and detail["arrival"]["order_count"] == 9
+    assert detail["arrival"]["items"] == card["items"]
+
+    # 다음 읽기에서 '아직'으로 보여도 입고는 되돌리지 않는다
+    items[4] = item(NINE[4], "IT0000000004", False)
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], items=items))
+    assert bundle_row(b["id"]).arrived_count == 2
+
+
+def test_nothing_arrived_and_old_junk_photos_hidden(shipping):
+    client, b = shipping
+    # 예전 연결기가 모은 국기·핀둬둬 사진이 묶음 사진에 남아 있어도 화면에는 안 보인다
+    with SessionLocal() as s:
+        s.get(models.Bundle, b["id"]).photos_json = json.dumps(
+            ["https://asap-china.com/img/cn_co.gif", "https://img.pddpic.com/x.jpeg", f"{PHOTO}_old_1.jpg"])
+        s.commit()
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], items=[item("SF0000000000001", "IT0000000001", False)]))
+    row = bundle_row(b["id"])
+    assert row.arrived_count == 0 and row.status == "applied"
+    assert json.loads(row.photos_json) == []  # 물건별로 읽었으면 남은 사진으로 정리
+    card = client.get("/api/shipments").json()["active"][0]
+    assert card["items"][0]["arrived"] is False and card["photos"] == []
+
+
+def test_old_junk_photos_filtered_on_display(shipping):
+    client, b = shipping
+    with SessionLocal() as s:
+        s.get(models.Bundle, b["id"]).photos_json = json.dumps(
+            ["https://asap-china.com/img/cn_co.gif", f"{PHOTO}_old_1.jpg"])
+        s.commit()
+    assert client.get("/api/shipments").json()["active"][0]["photos"] == [f"{PHOTO}_old_1.jpg"]
+    assert client.get(f"/api/bundles/{b['id']}").json()["arrival"]["photos"] == [f"{PHOTO}_old_1.jpg"]
+
+
+def test_draft_bundle_has_no_arrival(logged_in):
+    b = new_bundle(logged_in)
+    assert logged_in.get(f"/api/bundles/{b['id']}").json()["arrival"] is None

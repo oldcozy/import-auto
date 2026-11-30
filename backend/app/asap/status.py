@@ -38,6 +38,13 @@ STATE_RULES: list[tuple[str, str]] = [
 ]
 
 _URL = re.compile(r"^https?://[^\s\"'<>]{1,500}$")
+# 입고 사진 주소 모양(연결기 scripts/asap_jobs.py ARRIVAL_PHOTO_PATTERN과 같음, docs/tasks/asap-arrival.md).
+# 국기(/img/cn_co.gif)·아이콘·핀둬둬 상품 사진(img.pddpic.com)은 맞지 않아 빠진다.
+ARRIVAL_PHOTO = re.compile(
+    r"^https://([a-z0-9-]+\.)*asap-china\.com/data/[^\s\"'<>?#]{1,400}\.(?:jpe?g|png|webp)$", re.IGNORECASE
+)
+_IT_CODE = re.compile(r"^IT\d{6,20}$")
+ITEM_PHOTOS = 20  # 물건 하나에 남기는 입고 사진 수
 _KR_TRACKING = re.compile(r"^\d{10,14}$")
 _REQUEST_NO = re.compile(r"^GR\d{6,}$")
 
@@ -134,7 +141,7 @@ def _text(value, limit: int) -> str:
 
 def clean_read(raw: dict) -> dict:
     """연결기가 읽은 값 하나를 거른다. 정해진 칸만, 정해진 모양만 남긴다."""
-    photos = [p for p in (raw.get("photos") or []) if isinstance(p, str) and _URL.match(p)][:30]
+    photos = arrival_photos(raw.get("photos"))[:30]
     numbers = [
         n for n in (re.sub(r"\D", "", str(x)) for x in (raw.get("kr_tracking_nos") or [])) if _KR_TRACKING.match(n)
     ]
@@ -143,8 +150,9 @@ def clean_read(raw: dict) -> dict:
     return {
         "found": raw.get("found") is True,
         "state_text": _text(raw.get("state_text"), 50),
-        "arrived_count": arrived if isinstance(arrived, int) and 0 <= arrived <= 500 else None,
-        "photos": list(dict.fromkeys(photos)),
+        "arrived_count": arrived if isinstance(arrived, int) and not isinstance(arrived, bool) and 0 <= arrived <= 500 else None,
+        "photos": photos,
+        "items": clean_items(raw.get("items")),
         "weight_text": _text(raw.get("weight_text"), 50),
         "fee_text": _text(raw.get("fee_text"), 100),
         "kr_carrier": _text(raw.get("kr_carrier"), 50),
@@ -153,6 +161,72 @@ def clean_read(raw: dict) -> dict:
         "ship_date": ship_date_of(raw.get("ship_date")),
         "ship_method": ship_method_of(raw.get("ship_method")),
     }
+
+
+def arrival_photos(value) -> list[str]:
+    """입고 사진 주소만(모양이 다른 주소는 버린다), 같은 주소는 한 번."""
+    if not isinstance(value, list):
+        return []
+    return list(dict.fromkeys(p for p in value if isinstance(p, str) and ARRIVAL_PHOTO.match(p)))
+
+
+def clean_items(value) -> list[dict] | None:
+    """신청서 안 물건(운송장)별 입고. 연결기가 물건 줄을 못 읽었으면 None(옛 연결기 포함)."""
+    if not isinstance(value, list) or not value:
+        return None
+    from app.asap.service import normalize_tracking_no
+
+    items = []
+    for raw in value[:200]:
+        if not isinstance(raw, dict):
+            continue
+        code = str(raw.get("it_code") or "").strip()
+        tracking = normalize_tracking_no(str(raw.get("tracking") or ""))[:50]
+        if not tracking and not _IT_CODE.match(code):
+            continue
+        photos = arrival_photos(raw.get("photos"))
+        if _IT_CODE.match(code):
+            photos = [p for p in photos if code in p]  # 그 물건 번호가 든 사진만
+        items.append(
+            {
+                "it_code": code if _IT_CODE.match(code) else "",
+                "tracking": tracking,
+                "arrived": raw.get("arrived") is True,
+                "photos": photos[:ITEM_PHOTOS],
+            }
+        )
+    return items or None
+
+
+def apply_items(bundle: models.Bundle, items: list[dict], now: datetime) -> tuple[list[str], int]:
+    """물건(운송장)별 입고를 그 주문에 적는다. 입고는 되돌리지 않는다.
+    어느 주문에도 안 붙은 입고 사진과, 주문에 못 맞춘 입고 운송장 수를 돌려준다."""
+    from app.asap.service import normalize_tracking_no
+
+    by_tracking: dict[str, list[models.Order]] = {}
+    for order in bundle.orders:
+        number = normalize_tracking_no(order.tracking_no)
+        if number:
+            by_tracking.setdefault(number, []).append(order)
+    photos_for: dict[int, list[str]] = {}
+    leftover: list[str] = []
+    unmatched: set[str] = set()
+    for item in items:
+        orders = by_tracking.get(item["tracking"]) if item["tracking"] else None
+        if not orders:
+            leftover += item["photos"]
+            if item["arrived"]:
+                unmatched.add(item["tracking"] or item["it_code"])
+            continue
+        for order in orders:
+            if item["arrived"] and order.asap_arrived_at is None:
+                order.asap_arrived_at = now
+            photos_for.setdefault(order.id, []).extend(item["photos"])
+    for order in bundle.orders:
+        photos = list(dict.fromkeys(photos_for.get(order.id, [])))[:ITEM_PHOTOS]
+        if photos:
+            order.asap_photos_json = json.dumps(photos, ensure_ascii=False)
+    return list(dict.fromkeys(leftover)), len(unmatched)
 
 
 def ship_method_of(value) -> int | None:
@@ -184,10 +258,19 @@ def apply_read(session: Session, bundle: models.Bundle, read: dict, now: datetim
         return None
     if read["state_text"]:
         bundle.asap_state = read["state_text"]
-    if read["arrived_count"] is not None:
-        bundle.arrived_count = read["arrived_count"]
-    if read["photos"]:
-        bundle.photos_json = json.dumps(read["photos"], ensure_ascii=False)
+    items = read.get("items")
+    if items:
+        # 물건별로 읽었으면: 입고 수는 입고된 주문 수, 묶음 사진은 어느 주문에도 안 붙은 입고 사진만
+        leftover, unmatched_arrived = apply_items(bundle, items, now)
+        photos = list(dict.fromkeys(leftover + read["photos"]))[:30]
+        bundle.photos_json = json.dumps(photos, ensure_ascii=False)
+        matched = sum(1 for o in bundle.orders if o.asap_arrived_at is not None)
+        bundle.arrived_count = matched + unmatched_arrived
+    else:
+        if read["arrived_count"] is not None:
+            bundle.arrived_count = read["arrived_count"]
+        if read["photos"]:
+            bundle.photos_json = json.dumps(read["photos"], ensure_ascii=False)
     if read["weight_text"]:
         bundle.weight_text = read["weight_text"]
     if read["fee_text"]:
@@ -206,6 +289,8 @@ def apply_read(session: Session, bundle: models.Bundle, read: dict, now: datetim
     new = status_for(read["state_text"])
     if new is None and read["kr_tracking_nos"]:
         new = "shipped"  # 한국 운송장이 생겼으면 출고된 것
+    if (bundle.arrived_count or 0) > 0 and (new is None or rank(new) < rank("arrived")):
+        new = "arrived"  # 물건 하나라도 창고에 들어왔으면 '창고 도착'(나머지는 물건마다 '아직')
     if new is None or bundle.status == "received" or rank(new) <= rank(bundle.status):
         return None
     bundle.status = new
@@ -277,12 +362,54 @@ jobs.on_result(KIND, handle_result)
 # ---------------------------------------------------------------- 화면
 
 
-def photos_of(bundle: models.Bundle) -> list[str]:
+def _photo_list(text: str | None) -> list[str]:
+    """저장된 사진 JSON에서 입고 사진 주소만. 예전에 잘못 모인 국기·핀둬둬 사진은 여기서 빠진다."""
     try:
-        value = json.loads(bundle.photos_json or "[]")
+        value = json.loads(text or "[]")
     except ValueError:
         return []
-    return [p for p in value if isinstance(p, str) and _URL.match(p)] if isinstance(value, list) else []
+    return arrival_photos(value)
+
+
+def photos_of(bundle: models.Bundle) -> list[str]:
+    """묶음 사진: 어느 물건에도 안 붙은 입고 사진만(물건별 사진은 arrival_items)."""
+    attached = {p for o in bundle.orders for p in _photo_list(o.asap_photos_json)}
+    return [p for p in _photo_list(bundle.photos_json) if p not in attached]
+
+
+def item_option(item: models.OrderItem) -> str:
+    return " / ".join(x.strip() for x in (item.color, item.size, item.option3, item.option4) if x and x.strip())
+
+
+def arrival_items(bundle: models.Bundle) -> list[dict]:
+    """[물건 보기]: 물건마다 사진·한국어 이름·옵션·도착 여부, 도착한 물건은 그 주문의 입고 사진.
+    한 주문(운송장)에 물건이 여럿이면 입고 사진은 그 주문의 첫 물건에만 붙인다."""
+    out = []
+    for order in sorted(bundle.orders, key=lambda o: o.id):
+        photos = _photo_list(order.asap_photos_json)
+        for index, item in enumerate(order.items):
+            out.append(
+                {
+                    "order_id": order.id,
+                    "name": item_name(item),
+                    "image_url": item.image_url if _URL.match(item.image_url or "") else "",
+                    "option": item_option(item)[:100],
+                    "arrived": order.asap_arrived_at is not None,
+                    "arrived_at": _iso(order.asap_arrived_at),
+                    "photos": photos if index == 0 else [],
+                }
+            )
+    return out[:50]
+
+
+def arrival_out(bundle: models.Bundle) -> dict:
+    """상자 보기(app/asap/service.bundle_detail)와 배송내역이 같이 쓰는 창고 도착 정보."""
+    return {
+        "order_count": len(bundle.orders),
+        "arrived_count": bundle.arrived_count,
+        "items": arrival_items(bundle),
+        "photos": photos_of(bundle),
+    }
 
 
 def kr_tracking_url(carrier: str, number: str) -> str:
@@ -337,12 +464,8 @@ def shipment_out(bundle: models.Bundle, now: datetime | None = None) -> dict:
         "bundle_no": bundle.bundle_no,
         "title": shipment_title(bundle),
         "box_name": box_name(bundle),
-        # [물건 보기]: 물건 이름과 사진만(어머니 화면)
-        "items": [
-            {"name": item_name(i), "image_url": i.image_url if _URL.match(i.image_url or "") else ""}
-            for o in sorted(bundle.orders, key=lambda o: o.id)
-            for i in o.items
-        ][:50],
+        # [물건 보기]: 물건마다 사진·이름·옵션·도착 여부·입고 사진(어머니 화면)
+        "items": arrival_items(bundle),
         "item_images": images[:SHIPMENT_IMAGES],
         "item_image_count": len(images),
         "purpose": bundle.purpose,

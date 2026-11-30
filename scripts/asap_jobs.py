@@ -734,10 +734,85 @@ STAGE_WORDS = [
     "배송완료",
 ]
 KR_CARRIERS = ["CJ대한통운", "우체국", "롯데택배", "한진택배", "로젠택배"]
+# 입고 사진 주소 모양(2026-11-30 실제 확인: https://asap-china.com/data/member/<2글자>/<회원>_IT…_<번호>.jpg|png).
+# 서버(app/asap/status.py ARRIVAL_PHOTO)도 같은 모양으로 다시 거른다. 국기(/img/cn_co.gif)·아이콘·핀둬둬 사진은 안 맞는다.
+ARRIVAL_PHOTO_PATTERN = r"^https://([a-z0-9-]+\.)*asap-china\.com/data/[^\s\"'<>?#]+\.(?:jpe?g|png|webp)$"
+PHOTO_POPUP_PATH = "/guide/img_slide_01.php"
 
 _STATUS_JS = r"""
 // step: status
 // 읽기만 한다. click·fill·press를 쓰지 않는다.
+// 신청서 안 물건 모양(2026-11-30 asap가 GR261129932939를 읽기만 해서 확인, docs/tasks/asap-arrival.md):
+// 신청서 둘째 tr 안 table.item_info의 tr 하나가 물건(운송장) 하나다. td.nodata_img: 핀둬둬 사진(.thumb-box 첫 img)과
+// 입고 사진(.sub-thumbnails img, asap-china.com/data/member/…_IT코드_….jpg), td.tracking-cell: .code-text(IT코드),
+// .info-header에 '입고완료' 글, 입고 전에는 input.tracking-input 값이 트래킹 번호, 입고 뒤에는 .action-area 글.
+// 창고 칸의 /img/cn_co.gif가 중국 국기다(사진으로 잡으면 안 됨).
+function absUrl(u) {
+  try { return new URL(u, page.url()).href; } catch (e) { return ""; }
+}
+const PHOTO_RE = new RegExp(P.photoPattern, "i");
+function isArrivalPhoto(u, code) {
+  if (!PHOTO_RE.test(u)) return false;
+  return !code || u.includes(code);
+}
+const ARRIVED_RE = /입고\s*완료|무게\s*측정|결제|출고/;
+async function readItems(body) {
+  const rows = body.locator(":scope > tr");
+  const n = await rows.count();
+  const items = [];
+  let gr = "";
+  for (let i = 0; i < n; i++) {
+    const r = rows.nth(i);
+    const tdn = await r.locator(":scope > td").count();
+    const head = tdn <= 1 ? await r.innerText() : "";
+    const g = (head.match(/\bGR\d{6,}\b/) || [])[0];
+    if (g) { gr = g; continue; }
+    const lines = r.locator("table.item_info > tbody > tr");
+    const m = await lines.count();
+    for (let j = 0; j < m; j++) {
+      const line = lines.nth(j);
+      const codeText = (await line.locator(".code-text").first().innerText().catch(() => "")).replace(/\s+/g, "");
+      const itCode = (codeText.match(/IT\d+/) || [])[0] || "";
+      if (!itCode) continue;
+      const headerText = await line.locator(".info-header").first().innerText().catch(() => "");
+      const arrived = ARRIVED_RE.test(headerText) && !/입고\s*대기/.test(headerText);
+      let tracking = "";
+      const input = line.locator("input.tracking-input");
+      if (await input.count()) tracking = (await input.first().inputValue().catch(() => "")).trim();
+      if (!tracking) {
+        const area = await line.locator(".action-area").first().innerText().catch(() => "");
+        tracking = (area.match(/[A-Za-z0-9]{8,}/) || [])[0] || "";
+      }
+      const photos = [];
+      const subs = line.locator(".sub-thumbnails img");
+      for (let k = 0; k < (await subs.count()); k++) {
+        const u = absUrl((await subs.nth(k).getAttribute("src")) || "");
+        if (u && isArrivalPhoto(u, itCode) && !photos.includes(u)) photos.push(u);
+      }
+      const links = await line.locator('[onclick*="' + P.photoPopupPath + '"]').count();
+      const state = (headerText.replace(itCode, "").replace(/IT\d+/g, "").trim().match(/[가-힣 ]+/) || [""])[0].trim();
+      items.push({ gr, it_code: itCode, tracking, arrived, state_text: state, photos, has_photo_link: photos.length > 0 || (arrived && links > 0) });
+    }
+  }
+  return items;
+}
+// 입고사진 창(img_slide_01.php?it_code=…)의 내용을 받아 alt="입고사진" 사진 주소만 꺼낸다(창을 열거나 누르지 않는다)
+async function popupPhotos(itCode) {
+  try {
+    const res = await fetch(absUrl(P.photoPopupPath + "?it_code=" + encodeURIComponent(itCode)));
+    if (!res.ok) return [];
+    const html = await res.text();
+    const found = [];
+    for (const tag of html.match(/<img\b[^>]*>/gi) || []) {
+      const src = (tag.match(/\bsrc\s*=\s*["']([^"']+)["']/i) || [])[1] || "";
+      const u = absUrl(src);
+      if (u && isArrivalPhoto(u, itCode) && !found.includes(u)) found.push(u);
+    }
+    return found;
+  } catch (e) {
+    return [];
+  }
+}
 const out = await (async () => {
   const results = [];
   for (const q of P.targets) {
@@ -766,11 +841,6 @@ const out = await (async () => {
       const re = new RegExp(w.split("").join("\\s*"));
       if (re.test(text)) stateText = w;  // 뒤(늦은 단계)에 있는 것이 이긴다
     }
-    let arrived = 0;
-    for (let i = 0; i < n; i++) {
-      const t = await rows.nth(i).innerText();
-      if (/입고\s*완료|무게\s*측정|결제|출고/.test(t) && !/입고\s*대기/.test(t)) arrived++;
-    }
     const weight = (text.match(/(\d+(?:\.\d+)?)\s*kg/i) || [])[0] || "";
     const feeNear = text.match(/배송비[^\d\n]{0,20}([\d,]{3,})\s*(KRW|원)?/);
     const feeAny = text.match(/([\d,]{3,})\s*KRW/);
@@ -783,33 +853,31 @@ const out = await (async () => {
     const shipDate = groups.map((g) => g.ship_date).filter(Boolean).sort().slice(-1)[0] || "";
     const shipPorts = [...new Set(groups.map((g) => g.ship_method).filter(Boolean))];
     const requestNos = [...new Set(text.match(/\bGR\d{6,}\b/g) || [])];
-    // 입고 사진: 줄 안의 사진과 '입고사진' 링크 주소만 모은다(누르지 않는다)
+    // 물건(운송장)별 입고와 입고 사진(아래 readItems). 이 묶음의 신청서에 든 물건만 쓴다.
+    const mineGrs = new Set(groups.map((g) => g.gr));
+    const allItems = await readItems(body);
+    const items = allItems.filter((it) => mineGrs.has(it.gr) || q.keys.some((k) => k && it.tracking === k));
+    for (const it of items) {
+      if (!it.arrived && !it.has_photo_link) continue;
+      // 목록에는 사진이 2장까지만 보여서, 입고사진 창 주소를 열지 않고 내용만 받아 읽는다(GET, 누르지 않음)
+      const more = await popupPhotos(it.it_code);
+      for (const p of more) if (!it.photos.includes(p)) it.photos.push(p);
+      it.photos = it.photos.slice(0, 20);
+      delete it.has_photo_link;
+    }
+    // 입고 수: 입고된 운송장 수. 물건 줄을 못 읽었으면 null(서버는 전 값을 둔다)
+    const arrived = items.length ? new Set(items.filter((it) => it.arrived).map((it) => it.tracking || it.it_code)).size : null;
+    // 물건 줄 밖(어느 물건에도 안 붙은) 입고 사진만 묶음 사진으로 남긴다
+    const used = new Set(items.flatMap((it) => it.photos));
     const photos = [];
-    const base = page.url();
-    const add = (u) => {
-      try {
-        const abs = new URL(u, base).href;
-        if (/^https?:/.test(abs) && !/icon|btn|blank|logo/i.test(abs) && !photos.includes(abs)) photos.push(abs);
-      } catch (e) {}
-    };
     const imgs = body.locator("img");
-    for (let i = 0; i < (await imgs.count()); i++) add((await imgs.nth(i).getAttribute("src")) || "");
-    // 실제 Aside는 :has-text를 쉼표 목록에 섞으면 DOMException이라 선택자마다 따로 모은다(.claude/agent-rules.md)
-    const linkLists = [
-      body.locator("a").filter({ hasText: "입고사진" }),
-      body.locator("button").filter({ hasText: "입고사진" }),
-      body.locator('[onclick*="photo" i]'),
-      body.locator('[onclick*="img" i]'),
-    ];
-    for (const links of linkLists) for (let i = 0; i < (await links.count()); i++) {
-      const el = links.nth(i);
-      const href = (await el.getAttribute("href")) || "";
-      if (href && !href.startsWith("javascript")) add(href);
-      const onclick = (await el.getAttribute("onclick")) || "";
-      for (const m of onclick.match(/['"]([^'"]+\.(?:jpe?g|png|gif|webp)[^'"]*)['"]/gi) || []) add(m.slice(1, -1));
+    for (let i = 0; i < (await imgs.count()); i++) {
+      const u = absUrl((await imgs.nth(i).getAttribute("src")) || "");
+      if (u && isArrivalPhoto(u) && !used.has(u) && !photos.includes(u)) photos.push(u);
     }
     results.push({
       bundle_id: q.bundle_id, found: true, state_text: stateText, arrived_count: arrived, photos: photos.slice(0, 30),
+      items: items.slice(0, 100).map(({ gr, ...rest }) => rest),
       weight_text: weight, fee_text: fee, kr_carrier: carrier, kr_tracking_nos: krNos, request_nos: requestNos,
       ship_date: shipDate,
       ship_method: shipPorts.length === 1 ? shipPorts[0] : null,
@@ -853,11 +921,14 @@ def status_script(targets: list[dict]) -> str:
             "listBodySelector": LIST_BODY_SELECTOR,
             "stageWords": STAGE_WORDS,
             "carriers": KR_CARRIERS,
+            "photoPattern": ARRIVAL_PHOTO_PATTERN,
+            "photoPopupPath": PHOTO_POPUP_PATH,
         },
     )
 
 
 _READ_KEYS = (
+    "items",
     "bundle_id",
     "found",
     "state_text",

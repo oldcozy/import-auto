@@ -124,6 +124,7 @@
 - 할 일: `docs/tasks/delivery-tracking.md` asap 절. 서버 `backend/app/asap/status.py`, 연결기 `scripts/asap_jobs.py`의 `run_status`, 화면 `/shipments`(배송내역).
 - 하루 3번(09:00·13:00·18:00, `app/schedule.py`)과 배송내역의 [지금 확인하기]. 계정마다 작업 하나(applied~shipped 묶음 모두).
 - 묶음마다 신청서 번호가 있으면 `find=or_gr_code`, 없으면 첫 운송장 번호로 `find=it_local_invoice` 주소를 바로 연다. 읽기만 하고 아무 단추도 누르지 않는다.
+- 물건(운송장)별 입고와 입고 사진은 `docs/tasks/asap-arrival.md`(2026-11-30 실제 확인)를 따른다.
 - 목록(`tbody#nt_order_list_member`) 글에서 읽는 것: 단계 글(가장 늦은 것), 입고 줄 수, 무게(`kg`), 배송비(`배송비 … KRW/원`), 한국 택배사 뒤 10~14자리 운송장, `GR…`, 목록 안 사진·`입고사진` 링크 주소(누르지 않음).
 - 서버는 값을 다시 거른다(사진은 http(s) 주소만, 한국 운송장은 숫자 10~14자리만, 글 길이 제한). 단계는 앞으로만 간다. received는 사람이 [받았어요]로만.
 - 단계 글 → 상태: 입고대기·미트레킹 → applied, 입고완료·무게측정 → arrived, 결제대기 → payment_wait, 결제확인·출고준비 → shipping_paid, 출고완료(또는 한국 운송장 생김) → shipped.

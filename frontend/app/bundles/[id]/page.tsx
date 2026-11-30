@@ -7,6 +7,7 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import ImageViewer from "../../../components/ImageViewer";
+import ArrivalItems, { arrivalSummary } from "../../../components/asap/ArrivalItems";
 import Steps from "../../../components/asap/Steps";
 import {
   asapApi,
@@ -307,6 +308,15 @@ export default function BundleDetailPage() {
           <strong>배송내역에서 보기</strong>
           <span className="card-sub">창고 도착·창고 사진·배송비·한국 트래킹 넘버를 따라가요.</span>
         </Link>
+      )}
+      {bundle.arrival && (
+        <section className="section">
+          {arrivalSummary(bundle.arrival) && <p>{arrivalSummary(bundle.arrival)}</p>}
+          <ArrivalItems
+            arrival={bundle.arrival}
+            showPending={bundle.status === "applied" || bundle.status === "arrived"}
+          />
+        </section>
       )}
       <p>
         물건 {bundle.item_count}개 · <strong>약 {bundle.approx_krw}원</strong>

@@ -582,6 +582,27 @@ export type BundleDetail = BundleSummary & {
   agent_online: boolean;
   has_aside_profile: boolean;
   auto_submit: boolean;
+  /** 신청한 뒤에만: 배송내역과 같은 창고 도착 정보 */
+  arrival: Arrival | null;
+};
+
+/** [물건 보기] 한 줄: 물건 사진·한국어 이름·옵션·창고 도착 여부, 도착했으면 그 물건(운송장)의 입고 사진 */
+export type ArrivalItem = {
+  order_id: number;
+  name: string;
+  image_url: string;
+  option: string;
+  arrived: boolean;
+  arrived_at: string | null;
+  photos: string[];
+};
+
+/** 상자의 창고 도착: 주문(운송장) N개 중 M개 도착, 물건 줄, 어느 물건에도 안 붙은 입고 사진 */
+export type Arrival = {
+  order_count: number;
+  arrived_count: number;
+  items: ArrivalItem[];
+  photos: string[];
 };
 
 /** 올리기 작업 상태. view: 기다림/진행 중/신청 직전에서 멈춤/신청됨/이미 신청됨/확인 필요/실패/멈춤 */
@@ -633,8 +654,8 @@ export type Shipment = {
   title: string;
   /** 화면 이름: '11월 29일 상자 · 물건 5개' */
   box_name: string;
-  /** [물건 보기]: 물건 이름과 사진 */
-  items: { name: string; image_url: string }[];
+  /** [물건 보기]: 물건마다 사진·이름·옵션·도착 여부·입고 사진 */
+  items: ArrivalItem[];
   /** 물건 사진 주소(최대 12장)와 전체 장수 */
   item_images: string[];
   item_image_count: number;
@@ -649,6 +670,7 @@ export type Shipment = {
   /** 화면용 원화(대략, '12,300') */
   approx_krw: string;
   arrived_count: number;
+  /** 어느 물건에도 안 붙은 입고 사진(물건별 사진은 items[].photos) */
   photos: string[];
   weight_text: string;
   shipping_fee_text: string;

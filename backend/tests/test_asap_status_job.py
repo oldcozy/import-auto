@@ -133,13 +133,37 @@ const cellsOf = (row) => (typeof row === "string" ? [row] : row.cells);
 const inputsOf = (row) => (typeof row === "string" ? [] : row.inputs || []);
 const textOf = (row) => cellsOf(row).map(strip).join("\t");
 const inputList = (values) => list(values, (v) => ({ inputValue: async () => v, getAttribute: async () => v }));
+// 물건 줄(2026-11-30 실제 모양, table.item_info > tbody > tr): {it_code, header, tracking(입고 전 입력칸), action(입고 뒤 글),
+// subs(.sub-thumbnails img src), popup(입고사진 창 onclick 있음)}
+const one = (text) => ({ first: () => ({ innerText: async () => text, inputValue: async () => text }), count: async () => (text === null ? 0 : 1) });
+const itemLine = (it) => ({
+  locator: (sel) => {
+    checkSelector(sel);
+    if (sel === ".code-text") return one(it.it_code || "");
+    if (sel === ".info-header") return one(`${it.it_code || ""} ${it.header || ""}`);
+    if (sel === "input.tracking-input") return one(it.tracking === undefined ? null : it.tracking);
+    if (sel === ".action-area") return one(it.action || "");
+    if (sel === ".sub-thumbnails img") return list(it.subs || [], (src) => ({ getAttribute: async () => src }));
+    if (sel.startsWith("[onclick*=")) return { count: async () => (it.popup ? 1 : 0) };
+    throw new Error("unknown item selector " + sel);
+  },
+});
 const rowOf = (row) => ({
   innerText: async () => textOf(row),
   locator: (sel) =>
     sel === "input"
       ? inputList(inputsOf(row))
-      : list(cellsOf(row), (html) => ({ innerHTML: async () => html, innerText: async () => strip(html) })),
+      : sel === "table.item_info > tbody > tr"
+        ? list((typeof row === "string" ? [] : row.items) || [], itemLine)
+        : list(cellsOf(row), (html) => ({ innerHTML: async () => html, innerText: async () => strip(html) })),
 });
+// 입고사진 창(img_slide_01.php?it_code=…): SCENARIO.popups[IT코드] = 사진 주소 목록. 다른 그림(로고)도 섞어 둔다
+globalThis.fetch = async (url) => {
+  const code = new URL(url).searchParams.get("it_code");
+  const srcs = (SCENARIO.popups || {})[code] || [];
+  const html = ['<img src="/img/logo.png">', ...srcs.map((s) => `<img src="${s}" alt="입고사진">`)].join("\n");
+  return { ok: true, text: async () => html };
+};
 function makePage(url) {
   let here = url;
   current = screenFor(url);
@@ -211,8 +235,9 @@ def test_js_reads_shipped_application(tmp_path):
     assert first["weight_text"] == "3.2kg" and first["fee_text"] == "27,450KRW"
     assert first["kr_carrier"] == "CJ대한통운" and first["kr_tracking_nos"] == ["000000000001", "000000000002"]
     assert first["request_nos"] == [GR]
-    assert first["arrived_count"] == 3
-    assert first["photos"] == ["https://asap-china.com/data/item/photo1.jpg", "https://asap-china.com/data/item/photo2.jpg"]
+    # 물건 줄(table.item_info)이 없는 옛 모양: 입고 수는 모름(null), 사진은 입고 사진 모양인 것만
+    assert first["arrived_count"] is None and first["items"] == []
+    assert first["photos"] == ["https://asap-china.com/data/item/photo1.jpg"]
     assert second == {"bundle_id": 4, "found": False}
 
 
@@ -222,7 +247,7 @@ def test_js_waiting_for_arrival(tmp_path):
     out = run_status_js(tmp_path, {GR: {"rows": rows}, "YT0000000000003": {"rows": []}})
     first = out["bundles"][0]
     assert first["state_text"] == "미트레킹 입고대기"
-    assert first["arrived_count"] == 0 and first["kr_tracking_nos"] == [] and first["fee_text"] == ""
+    assert first["arrived_count"] is None and first["kr_tracking_nos"] == [] and first["fee_text"] == ""
 
 
 @needs_node
@@ -327,3 +352,74 @@ def test_after_submit_search_retries():
     code = asap_jobs.history_script(TRACKING, attempts=asap_jobs.AFTER_SUBMIT_ATTEMPTS, wait_ms=asap_jobs.AFTER_SUBMIT_WAIT_MS)
     assert params(code)["attempts"] >= 3 and params(code)["waitMs"] >= 2000
     assert params(asap_jobs.history_script(TRACKING))["attempts"] == 1
+
+
+# ---------------------------------------------------------------- 물건(운송장)별 입고와 입고 사진(2026-11-30 실제 모양)
+
+PHOTO_BASE = "https://asap-china.com/data/member/xx/fake0000"
+NINE = [f"SF00000000000{i:02d}" for i in range(1, 10)]
+
+
+def item_rows(gr: str, tracking: list[str], arrived: set[str], state: str = "입고대기") -> list:
+    """신청서 첫 tr(머리) + 둘째 tr(창고 칸 국기 + table.item_info 물건 줄들) + 빈 tr."""
+    items = []
+    for i, t in enumerate(tracking):
+        code = f"IT00000000{i:02d}"
+        if t in arrived:
+            items.append({
+                "it_code": code, "header": "입고완료", "action": f"{t}（已验11.29小件5）", "popup": True,
+                "subs": [f"{PHOTO_BASE}_{code}_1.jpg", f"{PHOTO_BASE}_{code}_2.jpg",
+                         "https://asap-china.com/img/cn_co.gif"],
+            })
+        else:
+            items.append({"it_code": code, "header": "", "tracking": t, "subs": []})
+    head = f"[배송대행 ] {gr} {state} 신청서조회 통관번호 P000000000000"
+    body = {"cells": ["웨이하이 SH0000001 복사", " ".join(f"{x['it_code']} {x.get('header', '')}" for x in items),
+                      "2026-11-29 11:48:27", "받는분(가짜) (평택-해운 (平泽海运))"], "items": items}
+    return [{"cells": [head]}, body, {"cells": [""]}]
+
+
+@needs_node
+def test_js_nine_items_two_arrived_photos_on_their_item(tmp_path):
+    arrived = {NINE[4], NINE[5]}
+    scenario = {
+        GR: {"rows": item_rows(GR, NINE, arrived),
+             # 목록 안 다른 그림: 국기, 아이콘, 핀둬둬 상품 사진, 그리고 물건 줄 밖 입고 사진 하나
+             "imgs": ["/img/cn_co.gif", "/img/icon_photo.png", "https://img.pddpic.com/mms-goods-image/x.jpeg",
+                      f"{PHOTO_BASE}_IT0000000004_1.jpg", f"{PHOTO_BASE}_box_9.jpg"]},
+        "popups": {"IT0000000004": [f"{PHOTO_BASE}_IT0000000004_1.jpg", f"{PHOTO_BASE}_IT0000000004_2.jpg",
+                                    f"{PHOTO_BASE}_IT0000000004_3.jpg", "/img/btn_close.png"],
+                   "IT0000000005": [f"{PHOTO_BASE}_IT0000000005_3.png"]},
+        "YT0000000000003": {"rows": []},
+    }
+    bundles = [{"bundle_id": 3, "bundle_no": "261129-1", "request_no": GR, "tracking_nos": NINE}]
+    first = run_status_js(tmp_path, scenario, bundles=bundles)["bundles"][0]
+    assert first["found"] is True and first["arrived_count"] == 2
+    items = {it["tracking"]: it for it in first["items"]}
+    assert set(items) == set(NINE)
+    assert [t for t in NINE if items[t]["arrived"]] == [NINE[4], NINE[5]]
+    # 목록의 2장 + 입고사진 창의 나머지. 국기·로고·닫기 단추는 빠진다
+    assert items[NINE[4]]["photos"] == [f"{PHOTO_BASE}_IT0000000004_{n}.jpg" for n in (1, 2, 3)]
+    assert items[NINE[5]]["photos"] == [
+        f"{PHOTO_BASE}_IT0000000005_1.jpg", f"{PHOTO_BASE}_IT0000000005_2.jpg", f"{PHOTO_BASE}_IT0000000005_3.png"]
+    assert all(items[t]["photos"] == [] for t in NINE if t not in arrived)
+    # 묶음 사진: 어느 물건에도 안 붙은 입고 사진만(국기·아이콘·핀둬둬 사진·물건 사진은 빠진다)
+    assert first["photos"] == [f"{PHOTO_BASE}_box_9.jpg"]
+    assert "cn_co" not in json.dumps(first) and "pddpic" not in json.dumps(first)
+    assert "P000000000000" not in json.dumps(first)
+
+
+@needs_node
+def test_js_nothing_arrived_yet(tmp_path):
+    scenario = {GR: {"rows": item_rows(GR, TRACKING, set())}, "YT0000000000003": {"rows": []}}
+    first = run_status_js(tmp_path, scenario)["bundles"][0]
+    assert first["arrived_count"] == 0 and first["photos"] == []
+    assert [(it["tracking"], it["arrived"], it["photos"]) for it in first["items"]] == [(t, False, []) for t in TRACKING]
+
+
+def test_status_items_pass_through(fake):
+    item = {"it_code": "IT0000000001", "tracking": TRACKING[0], "arrived": True, "photos": [f"{PHOTO_BASE}_IT0000000001_1.jpg"]}
+    read = {"stage": "read", "bundles": [{"bundle_id": 3, "found": True, "arrived_count": 1, "items": [item]}]}
+    body = fake.run({"status": [read]}, job=status_job())
+    assert body["status"] == "done"
+    assert body["result"]["bundles"][0]["items"] == [item]

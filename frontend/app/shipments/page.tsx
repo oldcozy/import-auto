@@ -7,6 +7,7 @@
 import Link from "next/link";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import ImageViewer from "../../components/ImageViewer";
+import ArrivalItems, { arrivalSummary } from "../../components/asap/ArrivalItems";
 import Steps, { asapStyles } from "../../components/asap/Steps";
 import { BUNDLE_STATUS_LABEL, shipmentApi, type Shipment, type ShipmentList } from "../../lib/api";
 
@@ -32,26 +33,6 @@ const ASAP_LIST_URL = "https://asap-china.com/mypage/service_list.php"; // 에�
 // 앱에서 올리지 않고 에이셉 신청 내역에서 찾아 만든 상자(관리자에게만)
 function FoundBadge({ s, isAdmin }: { s: Shipment; isAdmin: boolean }) {
   return isAdmin && s.found_in_asap ? <span className="badge">에이셉에서 찾음</span> : null;
-}
-
-// [물건 보기]: 물건 사진과 이름만
-function Items({ s }: { s: Shipment }) {
-  if (s.items.length === 0) return null;
-  return (
-    <details className="more">
-      <summary>물건 보기({s.items.length}개)</summary>
-      <div className="stack">
-        {s.items.map((item, i) => (
-          <div key={i} className="media">
-            {item.image_url && <ImageViewer images={[item.image_url]} alt={item.name || "물건 사진"} max={1} />}
-            <div className="body">
-              <span className="title-wrap">{item.name || "이름 없음"}</span>
-            </div>
-          </div>
-        ))}
-      </div>
-    </details>
-  );
 }
 
 // 카드 머리: 물건 이름(제목), 물건 사진 몇 장. 신청서 번호는 관리자에게만 작은 글씨로
@@ -113,7 +94,7 @@ function ShipmentCard({
       {(s.arrived_count > 0 || s.weight_text || (isAdmin && s.asap_state)) && (
         <span className="card-sub">
           {[
-            s.arrived_count > 0 && `중국 창고에 ${s.arrived_count}개 도착`,
+            arrivalSummary(s),
             s.weight_text,
             isAdmin && s.asap_state && `에이셉: ${s.asap_state}`,
           ]
@@ -122,13 +103,7 @@ function ShipmentCard({
         </span>
       )}
 
-      {s.photos.length > 0 && (
-        <>
-          <span className="card-sub">중국 창고에서 찍은 사진(눌러서 크게 보기)</span>
-          <ImageViewer images={s.photos} alt="중국 창고 사진" max={30} />
-        </>
-      )}
-      {s.status === "arrived" && s.photos.length === 0 && (
+      {s.status === "arrived" && s.photos.length === 0 && !s.items.some((i) => i.photos.length > 0) && (
         <span className="card-sub">중국 창고에서 찍은 사진은 에이셉 신청 내역에서 볼 수 있어요.</span>
       )}
 
@@ -177,7 +152,7 @@ function ShipmentCard({
           </Link>
         )}
       </div>
-      <Items s={s} />
+      <ArrivalItems arrival={s} showPending={s.status === "applied" || s.status === "arrived"} />
     </div>
   );
 }

@@ -305,6 +305,10 @@ def bundle_detail(
         auto_ship_method_name=SHIP_METHODS.get(next_ship_method(previous), ""),
         check=bundle_check(bundle, settings),
     )
+    from app.asap import status  # status가 service를 가져다 써서 여기서 가져온다
+
+    # 신청한 뒤에는 배송내역과 같은 창고 도착 정보(물건마다 도착·입고 사진)
+    data["arrival"] = status.arrival_out(bundle) if status.is_applied(bundle.status) else None
     return data
 
 
