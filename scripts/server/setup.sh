@@ -1,6 +1,6 @@
 #!/bin/sh
 # 써봄 서버 노트북의 WSL(우분투)에서 루다를 처음 올리거나 다시 올린다. 여러 번 실행해도 된다.
-#   (Windows cmd) wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- sh scripts/server/setup.sh [https://ruda.oldcozy.com]
+#   (Windows cmd) wsl -d Ubuntu --cd /mnt/d/prod/ruda -- sh scripts/server/setup.sh [https://ruda.oldcozy.com]
 # 코드 받기(git pull)는 Windows 쪽에서 먼저 한다(저장소는 Windows git으로 받았다).
 # 써봄 컨테이너는 건드리지 않는다. 비밀값은 화면에 찍지 않는다.
 set -e

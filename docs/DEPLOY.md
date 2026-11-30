@@ -43,35 +43,35 @@
 - WSL은 virtioproxy라서 127.0.0.1로 연 포트가 Windows로 넘어오지 않는다. `.env`에 `PUBLISH_HOST=0.0.0.0`을 넣고 Windows 방화벽으로 바깥을 막는다(써봄과 같음).
 - 메모리 12GB, WSL 4GB 제한(써봄과 같이 씀). 루다 컨테이너 한도는 백엔드 300MB·프런트 400MB·cloudflared 128MB.
 - 이 노트북에서 PowerShell 창이 켜진 채 입력을 받지 않은 적이 있다(2026-11-30). 그래서 설정은 cmd와 WSL로 한다. `scripts/server_setup.ps1`·`.cmd`는 Docker Desktop을 가정한 옛 파일이라 쓰지 않는다.
-- 저장소: `D:\prod\app\import-auto`. DB는 Docker 볼륨 `import-auto_appdata` 안 `app.db`(WSL에서 Windows 드라이브 위 SQLite는 잠금이 불안정해서).
+- 저장소: `D:\prod\ruda`. DB는 Docker 볼륨 `import-auto_appdata` 안 `app.db`(WSL에서 Windows 드라이브 위 SQLite는 잠금이 불안정해서).
 
 처음 올리기(cmd에 한 줄씩 붙여 넣기)
 ```
-git clone https://github.com/oldcozy/import-auto.git D:\prod\app\import-auto
-wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- sh scripts/server/setup.sh
+git clone https://github.com/oldcozy/import-auto.git D:\prod\ruda
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- sh scripts/server/setup.sh
 ```
 - `setup.sh`가 하는 일: 상태 점검 → `.env` 만들기(`PUBLISH_HOST=0.0.0.0`) → 빌드 → 비밀값·알림 키 채우기(`scripts/make_env.py`, 화면에 안 보임) → 켜기 → 백엔드 8100·프런트 3100 응답과 메모리 확인.
-- 다시 올리기(코드 고친 뒤): `cd /d D:\prod\app\import-auto && git pull --ff-only && wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- sh scripts/server/setup.sh`
+- 다시 올리기(코드 고친 뒤): `cd /d D:\prod\ruda && git pull --ff-only && wsl -d Ubuntu --cd /mnt/d/prod/ruda -- sh scripts/server/setup.sh`
 
 계정(비밀번호는 명령이 물으면 직접 입력)
 ```
-wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- docker compose exec backend python -m app.users create --username son --display-name 아들 --admin
-wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- docker compose exec backend python -m app.users create --username mom --display-name 엄마
-wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- docker compose exec backend python -m app.users set-profile --username son --profile <Aside 프로필 id>
-wsl -d Ubuntu --cd /mnt/d/prod/app/import-auto -- docker compose exec backend python -m app.users set-profile --username mom --profile <Aside 프로필 id>
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app.users create --username son --display-name 아들 --admin
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app.users create --username mom --display-name 엄마
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app.users set-profile --username son --profile <Aside 프로필 id>
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app.users set-profile --username mom --profile <Aside 프로필 id>
 ```
 - Aside 프로필은 사용자 이름 프로필 하나를 두 계정이 같이 쓴다(2026-11-30 사용자). 그 프로필에서 핀둬둬·에이셉에 로그인해 둔다.
 
 루다 전용 터널(2026-11-30 사용자: 써봄 터널과 따로)
-1. (사용자) Cloudflare **네트워킹 → 터널 → 만들기 → Cloudflared**, 이름 `ruda-laptop`. Docker 안내의 `--token` 값만 메모장으로 노트북 `D:\prod\app\import-auto\.env`의 `CLOUDFLARE_TUNNEL_TOKEN=` 뒤에 붙이고, `COMPOSE_PROFILES=tunnel`을 넣는다(채팅·화면 출력 금지).
+1. (사용자) Cloudflare **네트워킹 → 터널 → 만들기 → Cloudflared**, 이름 `ruda-laptop`. Docker 안내의 `--token` 값만 메모장으로 노트북 `D:\prod\ruda\.env`의 `CLOUDFLARE_TUNNEL_TOKEN=` 뒤에 붙이고, `COMPOSE_PROFILES=tunnel`을 넣는다(채팅·화면 출력 금지).
 2. (사용자) Access 먼저: **Zero Trust → 액세스 제어 → 애플리케이션 → 자체 호스팅**, 공개 호스트 이름 `ruda.oldcozy.com`, 정책 허용(어머니·아들 이메일), 세션 1개월, 로그인은 One-time PIN만(써봄 9절의 주의 그대로).
 3. (사용자) 터널 → 경로 추가 → 게시된 애플리케이션: `ruda` / `oldcozy.com` → 서비스 URL `http://frontend:3100`.
 4. `setup.sh https://ruda.oldcozy.com`을 다시 돌린다(PUBLIC_URL이 들어가고 cloudflared가 뜬다).
 
 연결기(Windows, Python 3.12 필요)
 - `.env`의 `AGENT_TOKEN`과 같은 값을 연결기가 쓴다(같은 `.env`를 읽는다). 서버 주소는 `http://127.0.0.1:8100`.
-- 확인: `cd /d D:\prod\app\import-auto & set AGENT_SERVER=http://127.0.0.1:8100 & python scripts\agent.py ping`(2026-11-30 노트북에서 됨)
-- 등록(cmd, PowerShell 없이): `D:\prod\app\import-auto\scripts\server\install_tasks.cmd` → 연결기(로그인 때, `scripts\server\run_agent.cmd`, 꺼지면 다시 켬)와 DB 백업(매일 04:00, `scripts/server/backup.sh`, `backups\`에 14일치)
+- 확인: `cd /d D:\prod\ruda & set AGENT_SERVER=http://127.0.0.1:8100 & python scripts\agent.py ping`(2026-11-30 노트북에서 됨)
+- 등록(cmd, PowerShell 없이): `D:\prod\ruda\scripts\server\install_tasks.cmd` → 연결기(로그인 때, `scripts\server\run_agent.cmd`, 꺼지면 다시 켬)와 DB 백업(매일 04:00, `scripts/server/backup.sh`, `backups\`에 14일치)
 - 지금 켜기: `schtasks /run /tn "import-auto 연결기"`. 기록은 `%LOCALAPPDATA%\import-auto\agent.log`.
 - WSL·Docker는 써봄의 'WSL 시작' 작업이 로그인 때 띄운다. 루다 컨테이너는 `restart: unless-stopped`라 같이 뜬다.
 - `scripts\install_tasks.ps1`·`backup_db.ps1`은 Docker Desktop을 가정한 옛 파일이라 노트북에서는 쓰지 않는다.

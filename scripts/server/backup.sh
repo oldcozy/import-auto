@@ -1,6 +1,6 @@
 #!/bin/sh
 # 루다 SQLite DB를 백업한다(서버 노트북 WSL). 쓰는 중에도 깨지지 않게 SQLite 백업 명령을 쓴다.
-# 백업 위치: 저장소의 backups/ (D:\prod\app\import-auto\backups, 사진 보호 규칙상 D:\prod 안). 14일치만 남긴다.
+# 백업 위치: 저장소의 backups/ (D:\prod\ruda\backups, 사진 보호 규칙상 D:\prod 안). 14일치만 남긴다.
 set -e
 cd "$(dirname "$0")/../.."
 mkdir -p backups
