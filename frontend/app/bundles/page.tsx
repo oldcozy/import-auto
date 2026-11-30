@@ -60,9 +60,6 @@ export default function BundlesPage() {
   const applying = bundles?.filter((b) => APPLY_STATUSES.includes(b.status)) ?? [];
   // 비어 있는 모으는 중 상자가 있으면 새로 만들지 않고 그것을 연다(빈 상자가 계속 생기지 않게)
   const emptyDraft = bundles?.find((b) => b.status === "draft" && b.order_count === 0) ?? null;
-  // 배송내역 카드: 신청한 뒤 아직 안 받은 상자(오는 중)와 받은 상자를 따로 센다
-  const coming = bundles?.filter((b) => b.status !== "draft" && b.status !== "excel_made" && b.status !== "received").length ?? 0;
-  const receivedCount = bundles?.filter((b) => b.status === "received").length ?? 0;
   // 넣을 물건이 없으면 새 상자를 만들 수 없게 흐리게 한다(모르면 막지 않음)
   const nothingToAdd = available !== null && available.item_count === 0;
 
@@ -157,16 +154,6 @@ export default function BundlesPage() {
         </div>
       </section>
 
-      {(coming > 0 || receivedCount > 0) && (
-        <section className="section">
-          <Link href="/shipments" className="card link-card">
-            <strong>배송내역에서 보기</strong>
-            <span className="card-sub">
-              {[coming > 0 && `오는 중 ${coming}개`, receivedCount > 0 && `받은 상자 ${receivedCount}개`].filter(Boolean).join(" · ")}
-            </span>
-          </Link>
-        </section>
-      )}
     </main>
   );
 }
