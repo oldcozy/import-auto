@@ -6,13 +6,14 @@ import CandidateRow from "../../components/pdd/CandidateRow";
 import CheckoutConfirm from "../../components/pdd/CheckoutConfirm";
 import PickOrders from "../../components/pdd/PickOrders";
 import { AgentStatus, JobStopped, WAIT_HINT } from "../../components/pdd/AgentNotice";
-import { WishProgress, WishResult } from "../../components/pdd/WishPanel";
+import { WishResult, WishSheet } from "../../components/pdd/WishPanel";
 import { pddApi, type Candidate, type PickState } from "../../lib/api";
 import { checkoutNotices, estimate, krwText, type Choice } from "../../components/pdd/checkout";
 import { displayName } from "../../components/pdd/names";
 import Spinner, { Working } from "../../components/Spinner";
 
 const POLL_MS = 5000;
+const WISH_KEY = "ruda.wishQueue"; // 찜하러 가기 목록(이 브라우저에만)
 
 export default function PickPage() {
   const [state, setState] = useState<PickState | null>(null);
@@ -26,8 +27,17 @@ export default function PickPage() {
   const [confirming, setConfirming] = useState(false);
   const [clearing, setClearing] = useState(false);
   // 찜하러 가는 중: 체크한 후보 차례(앱으로 하나씩 연다). null이면 찜하러 가는 중이 아님
-  const [wishQueue, setWishQueue] = useState<number[] | null>(null);
-  const [wishIndex, setWishIndex] = useState(0);
+  // 찜하러 가기 목록(체크한 후보 id). 앱에 다녀오면 휴대폰 브라우저가 화면을 새로 띄울 수 있어서 저장해 둔다
+  const [wishQueue, setWishQueueState] = useState<number[] | null>(null);
+  const setWishQueue = useCallback((queue: number[] | null) => {
+    setWishQueueState(queue);
+    try {
+      if (queue) localStorage.setItem(WISH_KEY, JSON.stringify(queue));
+      else localStorage.removeItem(WISH_KEY);
+    } catch {
+      // 저장이 막힌 브라우저면 이 화면에서만 기억한다
+    }
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -71,6 +81,20 @@ export default function PickPage() {
   }, [pick]);
 
   const live = useMemo(() => (pick?.candidates ?? []).filter((c) => c.status === "new"), [pick]);
+  // 저장해 둔 찜하러 가기 목록을 되살린다(앱에 다녀오며 화면이 새로 떴을 때)
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(WISH_KEY) ?? "null");
+      if (Array.isArray(saved) && saved.every((x) => typeof x === "number")) setWishQueueState(saved);
+    } catch {
+      // 못 읽으면 없는 것으로
+    }
+  }, []);
+  // 목록에 남은(아직 고른 물건인) 것만. 하나도 없으면 칸을 닫는다
+  const activeQueue = useMemo(() => {
+    const ids = (wishQueue ?? []).filter((id) => live.some((c) => c.id === id));
+    return ids.length ? ids : null;
+  }, [wishQueue, live]);
   const removed = useMemo(() => (pick?.candidates ?? []).filter((c) => c.status === "removed"), [pick]);
   const chosen = live.filter((c) => selected.has(c.id));
   const est = state ? estimate(chosen, choices, state) : null;
@@ -168,31 +192,21 @@ export default function PickPage() {
     pddApi.wishOpen(id).then(() => void load(), () => {});
   }
 
+  // [찜하러 가기]: 체크한 물건 목록 칸을 연다. 앱으로 여는 것은 목록의 [열기]로 하나씩(아무 순서나)
   function startWish() {
     const queue = chosen.map((c) => c.id);
     if (!queue.length) return;
     setWishQueue(queue);
-    setWishIndex(0);
-    openInApp(queue[0]);
-  }
-
-  function nextWish() {
-    if (!wishQueue) return;
-    const next = wishIndex + 1;
-    if (next >= wishQueue.length) return;
-    setWishIndex(next);
-    openInApp(wishQueue[next]);
   }
 
   async function finishWish() {
-    const ids = (wishQueue ?? chosen.map((c) => c.id)).filter((id) => live.some((c) => c.id === id));
+    const ids = activeQueue ?? chosen.map((c) => c.id).filter((id) => live.some((c) => c.id === id));
     if (!ids.length) return;
     setError("");
     setSendingWish(true);
     try {
       setState(await pddApi.wishCheck(ids));
       setWishQueue(null);
-      setWishIndex(0);
     } catch (e) {
       setError(e instanceof Error ? e.message : "확인을 시작하지 못했어요.");
     } finally {
@@ -339,7 +353,6 @@ export default function PickPage() {
       )}
 
       {state && <WishResult state={state} />}
-      {wishQueue && pick && <WishProgress queue={wishQueue} index={wishIndex} candidates={live} />}
 
       {pick && (pick.orders?.length ?? 0) > 0 && (
         <PickOrders orders={pick.orders ?? []} isAdmin={state?.is_admin ?? false} onChanged={() => void load()} />
@@ -445,6 +458,7 @@ export default function PickPage() {
 
       {pick && live.length > 0 && est && (
         <div className="sticky-actions">
+          {activeQueue && <WishSheet queue={activeQueue} candidates={live} onOpen={openInApp} />}
           <div className="inner">
             <span>
               {chosen.length === 0 ? "살 물건을 체크해요" : `${chosen.length}개 · ¥${est.cny.toFixed(2)}`}
@@ -455,19 +469,12 @@ export default function PickPage() {
                 이번 결제 약 {est.usd.toFixed(0)}달러 / {est.dutyFreeUsd}달러 미만
               </span>
             </span>
-            {wishQueue ? (
+            {activeQueue ? (
               <>
-                {wishIndex < wishQueue.length - 1 && (
-                  <button type="button" className="btn primary" onClick={nextWish}>
-                    다음 상품
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className={wishIndex < wishQueue.length - 1 ? "btn" : "btn primary"}
-                  disabled={sendingWish}
-                  onClick={() => void finishWish()}
-                >
+                <button type="button" className="btn ghost" disabled={sendingWish} onClick={() => setWishQueue(null)}>
+                  닫기
+                </button>
+                <button type="button" className="btn primary" disabled={sendingWish} onClick={() => void finishWish()}>
                   {sendingWish ? (
                     <>
                       <Spinner />
