@@ -5,7 +5,7 @@
 ### 지금 상태
 - `main` = GitHub = 노트북(마지막 올림 73916f5 직전까지 사용자가 노트북에 반영함, 73916f5는 push만 함). pdd·asap 브랜치는 모두 합쳐짐. 백엔드 테스트 530개.
 - mom 계정에 실제 데이터: 핀둬둬 가져오기 끝, 11-29 에이셉 신청(9개, 묶음 GR261129932939)이 배송신청·배송내역에 보인다. 에이셉에서 9개 중 2개 입고완료가 앱에도 '9개 중 2개 창고 도착'·물건별 사진으로 나온다(사용자 확인).
-- 노트북 다시 올리기(코드만 바뀌었을 때): `cd /d D:\produda & git pull --ff-only & wsl -d Ubuntu --cd /mnt/d/prod/ruda -- sh scripts/server/setup.sh https://ruda.oldcozy.com`
+- 노트북 다시 올리기(코드만 바뀌었을 때): `cd /d D:\prod\ruda & git pull --ff-only & wsl -d Ubuntu --cd /mnt/d/prod/ruda -- sh scripts/server/setup.sh https://ruda.oldcozy.com`
   - **`scripts/asap_jobs.py`·`pdd_jobs.py`·`agent.py`가 바뀌면 연결기도 다시 켠다.** 연결기는 Docker가 아니라 노트북 Windows에서 돌고, 켜질 때 코드를 읽는다. `tasklist /fi "imagename eq python.exe"` → `taskkill /pid <번호> /f` → `run_agent.cmd`가 30초 뒤 새 코드로 다시 켠다. 이걸 안 해서 물건별 도착이 '1개'·전부 '아직'으로 보였다.
 - Access: 허용 메일은 사용자 Gmail 하나, 세션 1개월. Access 메일 코드는 문자로 못 받는다. 어머니는 이메일이 없어서, 어머니 휴대폰도 처음 한 번 사용자 Gmail로 코드를 받아 들어간다(어머니 메일이 생기면 `ruda-allow`에 더하기). 루다 계정에는 이메일 칸이 없다.
 
