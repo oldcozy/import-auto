@@ -188,7 +188,7 @@ export type Order = Omit<OrderInput, "items"> & {
   updated_at: string | null;
 };
 
-export type OrderCounts = { all: number; tracking: number; missing: number; unbundled: number };
+export type OrderCounts = { all: number; tracking: number; missing: number; unbundled: number; applied: number; received: number };
 
 export type OrderFilter = {
   purpose?: Purpose;
@@ -197,6 +197,8 @@ export type OrderFilter = {
   tracking?: "missing";
   /** 영문 이름·품목이 비어 채워야 신청할 수 있는 주문만 */
   missing?: "fields";
+  /** 에이셉에 신청함(받기 전) / 받음 */
+  sent?: "applied" | "received";
   /** 화면 '더 보기': 거른 뒤 offset부터 limit건 */
   limit?: number;
   offset?: number;
@@ -210,6 +212,7 @@ export const pddApi = {
     if (filter.unbundled) params.set("unbundled", "true");
     if (filter.tracking) params.set("tracking", filter.tracking);
     if (filter.missing) params.set("missing", filter.missing);
+    if (filter.sent) params.set("sent", filter.sent);
     if (filter.limit) params.set("limit", String(filter.limit));
     if (filter.offset) params.set("offset", String(filter.offset));
     const query = params.toString();

@@ -251,7 +251,7 @@ def test_tracking_blank_saved_and_filter(logged_in):
 def test_order_counts(logged_in):
     from app.db import SessionLocal as SL
 
-    assert logged_in.get("/api/orders/counts").json() == {"all": 0, "tracking": 0, "missing": 0, "unbundled": 0}
+    assert logged_in.get("/api/orders/counts").json() == {"all": 0, "tracking": 0, "missing": 0, "unbundled": 0, "applied": 0, "received": 0}
     a = logged_in.post("/api/orders", json=order_body()).json()
     b = logged_in.post("/api/orders", json=order_body(tracking_no="")).json()
     logged_in.post("/api/orders", json=order_body(tracking_no=""))
@@ -262,11 +262,27 @@ def test_order_counts(logged_in):
         order.asap_checked_at = datetime(2026, 11, 29)
         s.commit()
     counts = logged_in.get("/api/orders/counts").json()
-    assert counts == {"all": 3, "tracking": 2, "missing": 1, "unbundled": 2}
+    assert counts == {"all": 3, "tracking": 2, "missing": 1, "unbundled": 2, "applied": 0, "received": 0}
     # 거르기 목록과 같은 기준
     assert len(logged_in.get("/api/orders", params={"tracking": "missing"}).json()) == counts["tracking"]
     assert len(logged_in.get("/api/orders", params={"missing": "fields"}).json()) == counts["missing"]
     assert len(logged_in.get("/api/orders", params={"unbundled": "true"}).json()) == counts["unbundled"]
+
+
+def test_sent_filters(logged_in):
+    """'신청함'(에이셉 신청 뒤, 받기 전)과 '받음' 거르기·건수."""
+    ids = [logged_in.post("/api/orders", json=order_body()).json()["id"] for _ in range(4)]
+    for order_id, (no, status) in zip(ids, [("B1", "applied"), ("B2", "shipped"), ("B3", "received"), ("B4", "draft")]):
+        bundle_id = put_in_bundle(order_id, bundle_no=no)
+        with SessionLocal() as s:
+            s.get(models.Bundle, bundle_id).status = status
+            s.commit()
+    counts = logged_in.get("/api/orders/counts").json()
+    assert (counts["applied"], counts["received"]) == (2, 1)
+    applied = {o["id"] for o in logged_in.get("/api/orders", params={"sent": "applied"}).json()}
+    received = {o["id"] for o in logged_in.get("/api/orders", params={"sent": "received"}).json()}
+    assert applied == {ids[0], ids[1]}
+    assert received == {ids[2]}
 
 
 def test_order_counts_only_mine(client, user):

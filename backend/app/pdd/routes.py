@@ -257,6 +257,7 @@ def list_orders(
     unbundled: bool = False,
     tracking: Literal["missing"] | None = None,
     missing: Literal["fields"] | None = None,
+    sent: Literal["applied", "received"] | None = None,
     limit: int | None = Query(None, ge=1, le=200),
     offset: int = Query(0, ge=0),
     user: models.User = Depends(current_user),
@@ -282,6 +283,8 @@ def list_orders(
     rows = [_order_out(o, paying) for o in session.scalars(query)]
     if missing == "fields":
         rows = [o for o in rows if o["needs_fields"]]
+    if sent:
+        rows = [o for o in rows if _sent_of(o) == sent]
     if limit is not None:
         rows = rows[offset : offset + limit]
     return rows
@@ -296,6 +299,22 @@ def create_order(
     session.add(order)
     session.commit()
     return _order_out(_get_own(session, user, order.id))
+
+
+def _sent_of(row: dict) -> str | None:
+    """_order_out 결과로 sent_state와 같은 값."""
+    if row.get("bundle_status") == "received":
+        return "received"
+    return "applied" if row.get("applied") else None
+
+
+def sent_state(order: models.Order) -> str | None:
+    """거르기 '받음'(묶음 received)·'신청함'(에이셉에 신청한 뒤, 받기 전). 카드 배지와 같은 기준."""
+    if order.bundle is not None and order.bundle.status == "received":
+        return "received"
+    if common.is_applied(order):
+        return "applied"
+    return None
 
 
 @router.get("/orders/counts")
@@ -314,6 +333,8 @@ def order_counts(user: models.User = Depends(current_user), session: Session = D
         "tracking": sum(1 for o in rows if not o.tracking_no and o.status != NO_TRACKING),
         "missing": sum(1 for o in rows if fill.needs_fields(o)),
         "unbundled": sum(1 for o in rows if o.bundle_id is None and o.status != NO_TRACKING),
+        "applied": sum(1 for o in rows if sent_state(o) == "applied"),
+        "received": sum(1 for o in rows if sent_state(o) == "received"),
     }
 
 

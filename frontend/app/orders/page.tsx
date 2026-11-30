@@ -6,13 +6,15 @@ import ImportPanel from "../../components/pdd/ImportPanel";
 import { displayName, wonText } from "../../components/pdd/names";
 import { PURPOSE_LABEL, pddApi, type ImportState, type Order, type OrderCounts, type OrderFilter } from "../../lib/api";
 
-type FilterKey = "all" | "tracking" | "missing" | "unbundled";
+type FilterKey = "all" | "tracking" | "missing" | "unbundled" | "applied" | "received";
 
 const FILTERS: { key: FilterKey; label: string; filter: OrderFilter }[] = [
   { key: "all", label: "전체", filter: {} },
   { key: "tracking", label: "트래킹 넘버 기다림", filter: { tracking: "missing" } },
   { key: "missing", label: "영문 이름·품목 비었음", filter: { missing: "fields" } },
   { key: "unbundled", label: "아직 안 보낸 것", filter: { unbundled: true } },
+  { key: "applied", label: "신청함", filter: { sent: "applied" } },
+  { key: "received", label: "받음", filter: { sent: "received" } },
 ];
 
 /** 한 번에 보이는 주문 수. 더 있으면 [더 보기]로 이어 붙인다 */
@@ -24,6 +26,8 @@ const EMPTY_TEXT: Record<FilterKey, string> = {
   missing: "영문 이름·품목이 빈 물건이 없어요.",
   tracking: "트래킹 넘버를 기다리는 물건이 없어요.",
   unbundled: "아직 안 보낸 물건이 없어요. 보낸 물건은 [배송내역]에서 봐요.",
+  applied: "에이셉에 신청하고 아직 안 받은 물건이 없어요.",
+  received: "받은 물건이 없어요.",
 };
 
 /** 카드 제목: 한국어 이름 → 영문 이름 → 원문 순서(names.ts). 물건이 여럿이면 '외 N개'. */
