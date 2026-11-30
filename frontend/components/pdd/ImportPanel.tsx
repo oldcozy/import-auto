@@ -140,7 +140,7 @@ export default function ImportPanel({ onFinished, onState }: Props) {
       </div>
       {state && <AgentStatus state={state} />}
       {state && <JobStopped job={state.job} what="가져오기" isAdmin={state.is_admin} />}
-      {block && (
+      {block && block !== state.agent_notice && (
         <div className="notice warn" role="note">
           <p>{block}</p>
         </div>
