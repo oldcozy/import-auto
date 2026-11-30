@@ -116,8 +116,11 @@ export default function ImportPanel({ onFinished, onState }: Props) {
         : "아직 확인한 적이 없어요"
     : "";
 
-  // 어머니에게는 '마지막 확인 오늘 12:30' 한 줄만(가져오기는 하루 3번 저절로 돈다). 단추·안내·결과는 관리자에게만
-  if (!state?.is_admin) return lastLine ? <p className="muted">{lastLine}</p> : null;
+  // 어머니에게는 '마지막 확인 오늘 12:30' 한 줄만(가져오기는 하루 3번 저절로 돈다). 단추·안내·결과는 관리자에게만.
+  // 다만 처음 한 번(전체 가져오기가 안 끝났을 때)은 어머니 계정에도 단추를 보인다. 하루 3번 자동은 배송이 안 끝난
+  // 주문이 있는 계정만 돌아서, 처음은 누가 눌러야 시작된다(2026-11-30 서버 첫 가져오기).
+  if (!state?.is_admin && (!state || state.full_done)) return lastLine ? <p className="muted">{lastLine}</p> : null;
+  if (!state) return null;
 
   return (
     <div className="section-card">
