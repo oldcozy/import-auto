@@ -88,10 +88,7 @@ def _ship_date(value) -> date | None:
 
 def status_from(state_text: str, kr_tracking: list[str], ship_day: date | None, today: date) -> str:
     """에이셉 단계 → 묶음 상태. 출고된 지 7일이 넘었거나 배송완료면 받은 것으로 둔다."""
-    new = status.status_for(state_text)
-    if new is None and kr_tracking:
-        new = "shipped"
-    new = new or "applied"  # 신청 내역에 있으면 적어도 신청은 됐다
+    new = status.stage_of(state_text, kr_tracking) or "applied"  # 신청 내역에 있으면 적어도 신청은 됐다
     if new == "shipped":
         if DELIVERED.search(state_text or ""):
             return "received"

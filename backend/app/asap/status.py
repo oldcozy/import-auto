@@ -59,6 +59,14 @@ def status_for(state_text: str) -> str | None:
     return None
 
 
+def stage_of(state_text: str, kr_tracking: list[str]) -> str | None:
+    """단계 글이 있으면 단계 글만 따른다. 에이셉은 입고대기 때부터 신청서 머리에 한국 택배 번호를 미리 붙여 두므로
+    (2026-11-30 실제 확인) 한국 운송장은 단계 글을 못 읽었을 때만 '출고됨'의 근거로 쓴다."""
+    if (state_text or "").strip():
+        return status_for(state_text)
+    return "shipped" if kr_tracking else None
+
+
 def rank(status: str) -> int:
     return ORDER.index(status) if status in ORDER else -1
 
@@ -286,9 +294,7 @@ def apply_read(session: Session, bundle: models.Bundle, read: dict, now: datetim
     if read.get("ship_method"):
         bundle.ship_method = read["ship_method"]  # 에이셉 화면의 실제 항구(다음 상자 기본 항구의 기준)
 
-    new = status_for(read["state_text"])
-    if new is None and read["kr_tracking_nos"]:
-        new = "shipped"  # 한국 운송장이 생겼으면 출고된 것
+    new = stage_of(read["state_text"], read["kr_tracking_nos"])
     if (bundle.arrived_count or 0) > 0 and (new is None or rank(new) < rank("arrived")):
         new = "arrived"  # 물건 하나라도 창고에 들어왔으면 '창고 도착'(나머지는 물건마다 '아직')
     if new is None or bundle.status == "received" or rank(new) <= rank(bundle.status):
@@ -456,7 +462,9 @@ def shipment_images(bundle: models.Bundle) -> list[str]:
 
 def shipment_out(bundle: models.Bundle, now: datetime | None = None) -> dict:
     now = now or datetime.now()
-    numbers = [n for n in (bundle.kr_tracking_no or "").split(",") if n]
+    # 한국 운송장은 출고 뒤에만 보인다(입고대기 때부터 미리 붙은 번호는 아직 조회가 안 된다)
+    shipped = rank(bundle.status) >= rank("shipped")
+    numbers = [n for n in (bundle.kr_tracking_no or "").split(",") if n] if shipped else []
     deadline = storage_deadline(bundle, now) if bundle.status == "payment_wait" else None
     images = shipment_images(bundle)
     return {
@@ -481,7 +489,7 @@ def shipment_out(bundle: models.Bundle, now: datetime | None = None) -> dict:
         "weight_text": bundle.weight_text,
         "shipping_fee_text": bundle.shipping_fee_text,
         "storage_deadline": deadline.date().isoformat() if deadline else None,
-        "kr_carrier": bundle.kr_carrier,
+        "kr_carrier": bundle.kr_carrier if shipped else "",
         "kr_tracking": [{"number": n, "url": kr_tracking_url(bundle.kr_carrier, n)} for n in numbers],
         "applied_at": _iso(bundle.applied_at),
         "arrived_at": _iso(bundle.arrived_at),

@@ -496,3 +496,60 @@ def test_old_junk_photos_filtered_on_display(shipping):
 def test_draft_bundle_has_no_arrival(logged_in):
     b = new_bundle(logged_in)
     assert logged_in.get(f"/api/bundles/{b['id']}").json()["arrival"] is None
+
+
+# ---------------------------------------------------------------- 미리 붙은 한국 운송장(2026-11-30 실제: 입고대기 때부터 머리에 CJ 번호)
+
+
+def test_waiting_with_kr_tracking_stays_applied_and_hidden(shipping):
+    client, b = shipping
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="입고대기", kr_carrier="CJ대한통운",
+                                                  kr_tracking_nos=["000000000021"]))
+    row = bundle_row(b["id"])
+    assert row.status == "applied" and "한국으로 출발했어요" not in sent_titles()
+    card = client.get("/api/shipments").json()["active"][0]
+    assert card["kr_tracking"] == [] and card["kr_carrier"] == ""  # 출고 전에는 안 보인다
+
+    # 단계 글이 있으면 모르는 글이어도 한국 번호로 출고라고 하지 않는다
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="처리중", kr_tracking_nos=["000000000021"]))
+    assert bundle_row(b["id"]).status == "applied"
+
+
+def test_arrived_with_kr_tracking_is_not_shipped(shipping):
+    client, b = shipping
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="입고완료", kr_tracking_nos=["000000000022"]))
+    assert bundle_row(b["id"]).status == "arrived"
+
+
+def test_shipped_with_kr_tracking_shows_number(shipping):
+    client, b = shipping
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="출고완료", kr_carrier="CJ대한통운",
+                                                  kr_tracking_nos=["000000000023"]))
+    assert bundle_row(b["id"]).status == "shipped"
+    card = client.get("/api/shipments").json()["active"][0]
+    assert card["kr_carrier"] == "CJ대한통운" and [t["number"] for t in card["kr_tracking"]] == ["000000000023"]
+
+
+def test_stage_of_rules():
+    assert status.stage_of("입고대기", ["000000000021"]) == "applied"
+    assert status.stage_of("입고완료", ["000000000021"]) == "arrived"
+    assert status.stage_of("출고완료", ["000000000021"]) == "shipped"
+    assert status.stage_of("", ["000000000021"]) == "shipped"
+    assert status.stage_of("알 수 없는 글", ["000000000021"]) is None
+    assert status.stage_of("", []) is None
+
+
+def test_match_status_ignores_kr_tracking_when_stage_read():
+    from datetime import date
+
+    from app.asap import match
+
+    today = date(2026, 11, 30)
+    assert match.status_from("입고대기", ["000000000021"], None, today) == "applied"
+    assert match.status_from("출고완료", ["000000000021"], None, today) == "shipped"
+    assert match.status_from("", ["000000000021"], None, today) == "shipped"
+    assert match.status_from("모르는 글", ["000000000021"], None, today) == "applied"

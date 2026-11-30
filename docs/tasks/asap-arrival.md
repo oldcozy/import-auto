@@ -17,6 +17,8 @@
 - 옛 코드가 '1개'로 센 까닭: 물건 9개가 모두 둘째 tr 하나에 들어 있어서, tr마다 '입고완료'를 세면 1이 된다.
 - 국기가 섞인 까닭: 목록의 모든 img를 모아서(`cn_co.gif`, 핀둬둬 사진까지).
 - 머리에 CJ대한통운 번호가 입고대기 때부터 있다(미리 배정). 지금 krOf는 줄바꿈 때문에 이 번호를 안 잡는다.
+  그래서 단계 글이 있으면 단계 글만 따르고, 한국 운송장은 단계 글을 못 읽었을 때만 '출고'의 근거로 쓴다
+  (`status.stage_of`, asap_status와 asap_match 둘 다). 배송내역의 한국 트래킹 넘버·택배 조회는 출고(shipped) 뒤에만 보인다.
 
 ## 읽는 법 (`scripts/asap_jobs.py` run_status, 읽기만)
 - 물건 줄마다 `{it_code, tracking, arrived, state_text, photos}`를 보낸다. 묶음 `arrived_count`는 입고된 운송장 수,
