@@ -245,6 +245,11 @@ class Candidate(Base):
     chosen_option: Mapped[str] = mapped_column(String(200), default="")
     chosen_qty: Mapped[int] = mapped_column(default=1)
     order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"), default=None)
+    # 앱 찜(Wishlist)으로 사기(2026-11-30, docs/tasks/pdd-wishlist.md)
+    # ''(아직) → opened(앱에서 열어 봄) → wished(웹 Wishlist에서 찾음) / missing(찾아봤는데 없음)
+    wish_status: Mapped[str] = mapped_column(String(20), default="", server_default="")
+    wish_checked_at: Mapped[datetime | None] = mapped_column(default=None)  # Wishlist를 마지막으로 읽은 시각
+    wish_price_cny: Mapped[Decimal | None] = mapped_column(Money, default=None)  # Wishlist에 보인 가격
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
     pick: Mapped[PickRequest] = relationship(back_populates="candidates")
