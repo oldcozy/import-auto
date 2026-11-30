@@ -95,8 +95,11 @@ function TrackingLine({ order }: { order: BundleOrder }) {
 }
 
 // 물건 한 줄: 사진 + 이름 + 영문 이름 + 품목(번호와 이름) + 단가·수량. 신청 전에 훑어보고 이상한 것만 고친다.
-function ItemLine({ item }: { item: BundleItem }) {
-  const empty = !item.name_en.trim() || item.hs_no === null;
+// 이미 신청한 상자(에이셉에서 찾은 상자 포함)는 영문 이름·품목이 필요 없으니, 빈 칸은 '비었어요' 없이 줄을 숨긴다.
+function ItemLine({ item, editable }: { item: BundleItem; editable: boolean }) {
+  const empty = editable && (!item.name_en.trim() || item.hs_no === null);
+  const showName = editable || Boolean(item.name_en.trim());
+  const showHs = editable || item.hs_no !== null;
   return (
     <div className="media">
       {item.image_url && <ImageViewer images={[item.image_url]} alt={item.name_en || item.title || "물건 사진"} max={1} />}
@@ -105,10 +108,12 @@ function ItemLine({ item }: { item: BundleItem }) {
           <span className="title-line">{item.name_ko || item.name_en || item.title || "이름 없음"}</span>
           {empty && <span className="badge error">비었어요</span>}
         </span>
-        <span className="muted">영문 이름: {item.name_en || "비었어요"}</span>
-        <span className="muted">
-          품목: {item.hs_no !== null ? `${item.hs_no}${item.hs_name ? ` ${item.hs_name}` : ""}` : "비었어요"}
-        </span>
+        {showName && <span className="muted">영문 이름: {item.name_en || "비었어요"}</span>}
+        {showHs && (
+          <span className="muted">
+            품목: {item.hs_no !== null ? `${item.hs_no}${item.hs_name ? ` ${item.hs_name}` : ""}` : "비었어요"}
+          </span>
+        )}
         <span className="muted">
           약 {item.unit_price_krw}원 × {item.qty}개
           {[item.color, item.size].filter(Boolean).length > 0 && ` · ${[item.color, item.size].filter(Boolean).join(" / ")}`}
@@ -118,7 +123,7 @@ function ItemLine({ item }: { item: BundleItem }) {
   );
 }
 
-function OrderBody({ order }: { order: BundleOrder }) {
+function OrderBody({ order, editable = true }: { order: BundleOrder; editable?: boolean }) {
   return (
     <>
       <div className="row">
@@ -129,7 +134,7 @@ function OrderBody({ order }: { order: BundleOrder }) {
       </div>
       <TrackingLine order={order} />
       {order.items.map((item) => (
-        <ItemLine key={item.id} item={item} />
+        <ItemLine key={item.id} item={item} editable={editable} />
       ))}
     </>
   );
@@ -418,7 +423,7 @@ export default function BundleDetailPage() {
         <div className="stack">
           {bundle.orders.map((order) => (
             <div key={order.id} className="card">
-              <OrderBody order={order} />
+              <OrderBody order={order} editable={editable} />
               <div className="actions">
                 <Link href={`/orders/${order.id}`} className="btn ghost small">
                   {!editable ? "주문 보기" : order.tracking_problem ? "트래킹 넘버 적기" : "주문 고치기"}
