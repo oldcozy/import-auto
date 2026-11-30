@@ -121,6 +121,9 @@ class Order(Base):
     synced_at: Mapped[datetime | None] = mapped_column(default=None)
     # 에이셉 신청 내역에서 이 주문의 운송장을 찾아본 시각(이미 신청한 주문인지 확인, asap 담당)
     asap_checked_at: Mapped[datetime | None] = mapped_column(default=None)
+    # 에이셉 창고 입고(주문=운송장 하나 단위, 2026-11-30). 입고되면 시각과 그 물건의 입고 사진 주소 목록(JSON)
+    asap_arrived_at: Mapped[datetime | None] = mapped_column(default=None)
+    asap_photos_json: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
     # 사람이 고친 칸 이름 목록(JSON). 가져오기는 이 칸을 덮어쓰지 않는다.
     edited_fields: Mapped[str] = mapped_column(Text, default="[]", server_default="[]")
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
