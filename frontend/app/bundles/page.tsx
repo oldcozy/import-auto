@@ -15,6 +15,7 @@ import {
   type BundleSummary,
   type Purpose,
 } from "../../lib/api";
+import { Working } from "../../components/Spinner";
 
 // 상태 배지 색: 사람이 할 일이 남았으면 warn, 끝났으면 ok
 const STATUS_TONE: Partial<Record<BundleStatus, string>> = {
@@ -120,7 +121,7 @@ export default function BundlesPage() {
       )}
 
       <section className="section">
-        {bundles === null && !error && <p className="muted">불러오는 중…</p>}
+        {bundles === null && !error && <Working>불러오는 중…</Working>}
         {bundles !== null && applying.length === 0 && (
           <p className="muted">
             {nothingToAdd ? "신청할 상자가 없어요." : "신청할 상자가 없어요. [새 상자 만들기]를 눌러 아직 안 보낸 물건을 모아요."}

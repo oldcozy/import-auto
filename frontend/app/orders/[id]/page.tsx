@@ -8,6 +8,7 @@ import OrderForm from "../../../components/pdd/OrderForm";
 import RetryPay from "../../../components/pdd/RetryPay";
 import { displayName, wonText } from "../../../components/pdd/names";
 import { PURPOSE_LABEL, pddApi, type Order } from "../../../lib/api";
+import { Working } from "../../../components/Spinner";
 
 /** 맨 위 보기: 사진·이름·가격, 상자 상태, 트래킹 넘버. 고치는 칸은 아래 '고치기'에 접어 둔다. */
 function OrderView({ order }: { order: Order }) {
@@ -101,7 +102,7 @@ export default function EditOrderPage() {
           </p>
         </div>
       )}
-      {!order && !error && <p className="muted">불러오는 중…</p>}
+      {!order && !error && <Working>불러오는 중…</Working>}
       {order && (
         <>
           {order.locked_reason && (

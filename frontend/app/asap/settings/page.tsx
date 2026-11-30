@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { useIsAdmin } from "../../../components/asap/useIsAdmin";
 import { asapApi, type AsapSettings, type AsapSettingsInput } from "../../../lib/api";
+import { Working } from "../../../components/Spinner";
 
 type TextField = Exclude<keyof AsapSettingsInput, "personal_customs_no" | "auto_submit">;
 type FieldDef = {
@@ -137,7 +138,7 @@ export default function AsapSettingsPage() {
       </div>
       <p className="muted">에이셉에 보낼 받는 사람 정보예요. 한 번만 적어 두면 돼요.</p>
 
-      {!form && !error && <p className="muted">불러오는 중…</p>}
+      {!form && !error && <Working>불러오는 중…</Working>}
       {!form && error && (
         <p className="notice error" role="alert">
           {error}

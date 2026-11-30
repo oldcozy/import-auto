@@ -19,6 +19,7 @@ import {
   type BundleStatus,
   type UploadJob,
 } from "../../../lib/api";
+import { Working } from "../../../components/Spinner";
 
 function message(e: unknown, fallback: string) {
   return e instanceof Error ? e.message : fallback;
@@ -189,7 +190,7 @@ export default function BundleDetailPage() {
             {error}
           </p>
         ) : (
-          <p className="muted">불러오는 중…</p>
+          <Working>불러오는 중…</Working>
         )}
       </main>
     );
@@ -378,7 +379,11 @@ export default function BundleDetailPage() {
             </button>
           </div>
         )}
-        {working && <p className="notice">화면을 닫아도 돼요. 끝나면 알림이 와요.</p>}
+        {working && (
+          <Working className="notice">
+            {uploadView === "waiting" ? "도우미 차례를 기다려요." : "자동 도우미가 에이셉에 올리는 중이에요."} 화면을 닫아도 돼요. 끝나면 알림이 와요.
+          </Working>
+        )}
         {bundle.upload?.view === "waiting" && (
           <div className="actions">
             <button type="button" className="btn ghost small" disabled={busy} onClick={() => cancelUpload(bundle.upload!.id)}>

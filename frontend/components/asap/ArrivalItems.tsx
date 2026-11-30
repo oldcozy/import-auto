@@ -1,7 +1,7 @@
 "use client";
 
 // [물건 보기]: 배송내역 카드와 상자 보기(신청한 뒤)가 같이 쓴다. 처음부터 펼쳐 둔다.
-// 물건마다 사진·한국어 이름·옵션·'도착'(초록)/'아직'(회색), 도착한 물건은 그 칸 안에 중국 창고 사진 줄(누르면 크게).
+// 물건마다 사진·한국어 이름·옵션·'11월 30일 도착'(초록)/'아직'(회색), 도착한 물건은 그 칸 안에 중국 창고 사진 줄(누르면 크게).
 // 어느 물건에도 안 붙은 창고 사진이 있을 때만 아래에 따로 보인다. 할 일: docs/tasks/asap-arrival.md
 
 import ImageViewer from "../ImageViewer";
@@ -11,6 +11,13 @@ import type { Arrival } from "../../lib/api";
 export function arrivalSummary(a: Pick<Arrival, "order_count" | "arrived_count">): string {
   if (!a.arrived_count) return "";
   return `${Math.max(a.order_count, a.arrived_count)}개 중 ${a.arrived_count}개 창고 도착`;
+}
+
+/** '11월 30일 도착'(물건별 창고 도착 날) */
+function arrivedText(iso: string | null): string {
+  if (!iso) return "도착";
+  const d = new Date(iso);
+  return `${d.getMonth() + 1}월 ${d.getDate()}일 도착`;
 }
 
 export default function ArrivalItems({ arrival, showPending = true }: { arrival: Arrival; showPending?: boolean }) {
@@ -29,7 +36,7 @@ export default function ArrivalItems({ arrival, showPending = true }: { arrival:
                   <span className="row">
                     <span className="title-wrap">{item.name || "이름 없음"}</span>
                     {item.arrived ? (
-                      <span className="badge ok">도착</span>
+                      <span className="badge ok">{arrivedText(item.arrived_at)}</span>
                     ) : (
                       showPending && <span className="badge">아직</span>
                     )}

@@ -678,6 +678,9 @@ export type Shipment = {
   storage_deadline: string | null;
   kr_carrier: string;
   kr_tracking: { number: string; url: string }[];
+  /** 주문일 범위(YYYY-MM-DD). 하루면 둘이 같다 */
+  ordered_from: string | null;
+  ordered_to: string | null;
   applied_at: string | null;
   arrived_at: string | null;
   shipped_at: string | null;

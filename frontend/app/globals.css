@@ -231,3 +231,15 @@ textarea { min-height: 96px; }
 .body .body { gap: 2px; }
 .thumbs { max-width: 100%; min-width: 0; scrollbar-width: thin; }
 .card { min-width: 0; overflow-wrap: anywhere; }
+
+/* 도는 표시(components/Spinner.tsx): 단추 안이면 글자색, 글 앞이면 강조색 */
+.spinner {
+  display: inline-block; flex: none; width: 1em; height: 1em; vertical-align: -0.15em;
+  border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+.working { display: flex; align-items: center; gap: 8px; }
+.working > .spinner, .notice .spinner { color: var(--accent); }
+.btn .spinner { margin-right: 6px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }

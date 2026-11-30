@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 import ImportPanel from "../../components/pdd/ImportPanel";
 import { displayName, wonText } from "../../components/pdd/names";
 import { PURPOSE_LABEL, pddApi, type ImportState, type Order, type OrderCounts, type OrderFilter } from "../../lib/api";
+import { Working } from "../../components/Spinner";
 
 type FilterKey = "all" | "tracking" | "missing" | "unbundled" | "applied" | "received";
 
@@ -174,7 +175,7 @@ export default function OrdersPage() {
           <p>{error}</p>
         </div>
       )}
-      {orders === null && !error && <p className="muted">불러오는 중…</p>}
+      {orders === null && !error && <Working>불러오는 중…</Working>}
       {orders?.length === 0 && <p className="muted">{EMPTY_TEXT[filterKey]}</p>}
 
       <div className="stack">

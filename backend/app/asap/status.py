@@ -460,6 +460,26 @@ def shipment_images(bundle: models.Bundle) -> list[str]:
     return list(dict.fromkeys(u for u in urls if u and _URL.match(u)))
 
 
+_ORDER_DAY = re.compile(r"^(\d{2})(\d{2})(\d{2})-")  # 핀둬둬 주문번호 앞 6자리(YYMMDD), app/pdd/fill.ORDER_DATE_RE와 같다
+
+
+def order_day(order: models.Order) -> date | None:
+    """주문한 날: 핀둬둬 주문번호 앞 6자리. 모양이 다르면 앱에 적힌 날."""
+    m = _ORDER_DAY.match(order.pdd_order_no or "")
+    if m:
+        try:
+            return date(2000 + int(m[1]), int(m[2]), int(m[3]))
+        except ValueError:
+            pass
+    return order.created_at.date() if order.created_at else None
+
+
+def order_days(bundle: models.Bundle) -> tuple[str | None, str | None]:
+    """묶음 주문일 범위(가장 이른 날, 가장 늦은 날)."""
+    days = sorted(d for d in (order_day(o) for o in bundle.orders) if d)
+    return (days[0].isoformat(), days[-1].isoformat()) if days else (None, None)
+
+
 def shipment_out(bundle: models.Bundle, now: datetime | None = None) -> dict:
     now = now or datetime.now()
     # 한국 운송장은 출고 뒤에만 보인다(입고대기 때부터 미리 붙은 번호는 아직 조회가 안 된다)
@@ -467,6 +487,7 @@ def shipment_out(bundle: models.Bundle, now: datetime | None = None) -> dict:
     numbers = [n for n in (bundle.kr_tracking_no or "").split(",") if n] if shipped else []
     deadline = storage_deadline(bundle, now) if bundle.status == "payment_wait" else None
     images = shipment_images(bundle)
+    ordered_from, ordered_to = order_days(bundle)
     return {
         "id": bundle.id,
         "bundle_no": bundle.bundle_no,
@@ -491,6 +512,9 @@ def shipment_out(bundle: models.Bundle, now: datetime | None = None) -> dict:
         "storage_deadline": deadline.date().isoformat() if deadline else None,
         "kr_carrier": bundle.kr_carrier if shipped else "",
         "kr_tracking": [{"number": n, "url": kr_tracking_url(bundle.kr_carrier, n)} for n in numbers],
+        # 주문일(카드 머리): 'YYYY-MM-DD'. 하루면 둘이 같다
+        "ordered_from": ordered_from,
+        "ordered_to": ordered_to,
         "applied_at": _iso(bundle.applied_at),
         "arrived_at": _iso(bundle.arrived_at),
         "shipped_at": _iso(bundle.shipped_at),

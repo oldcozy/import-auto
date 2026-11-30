@@ -3,6 +3,7 @@
 import type { Candidate, PickState } from "../../lib/api";
 import { JobStopped, WAIT_HINT } from "./AgentNotice";
 import { displayName } from "./names";
+import { Working } from "../Spinner";
 
 // 앱 찜(Wishlist)으로 사기(docs/tasks/pdd-wishlist.md): 찜하러 가는 중인 상품 안내와 찜 확인 결과.
 
@@ -29,7 +30,7 @@ export function WishResult({ state }: { state: PickState }) {
   if (job.status === "queued" || job.status === "running") {
     return (
       <div className="notice" role="status">
-        <p>찜했는지 확인하는 중이에요.</p>
+        <Working className="">{job.status === "queued" ? "도우미 차례를 기다려요." : "찜했는지 확인하는 중이에요."}</Working>
         <p>{WAIT_HINT}</p>
       </div>
     );

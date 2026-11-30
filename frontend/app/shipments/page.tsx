@@ -6,12 +6,10 @@
 
 import Link from "next/link";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import ImageViewer from "../../components/ImageViewer";
 import ArrivalItems, { arrivalSummary } from "../../components/asap/ArrivalItems";
-import Steps, { asapStyles } from "../../components/asap/Steps";
+import Steps from "../../components/asap/Steps";
 import { BUNDLE_STATUS_LABEL, shipmentApi, type Shipment, type ShipmentList } from "../../lib/api";
-
-const THUMBS = 4; // 카드에 보이는 물건 사진 수(나머지는 마지막 사진 위에 +N)
+import Spinner, { Working } from "../../components/Spinner";
 
 function shortDate(iso: string | null): string {
   if (!iso) return "";
@@ -35,9 +33,19 @@ function FoundBadge({ s, isAdmin }: { s: Shipment; isAdmin: boolean }) {
   return isAdmin && s.found_in_asap ? <span className="badge">에이셉에서 찾음</span> : null;
 }
 
-// 카드 머리: 물건 이름(제목), 물건 사진 몇 장. 신청서 번호는 관리자에게만 작은 글씨로
+/** 주문일: '11월 27일 주문' 또는 '11월 25일~28일 주문' */
+function orderedText(s: Shipment): string {
+  if (!s.ordered_from) return "";
+  const from = shortDate(s.ordered_from);
+  if (!s.ordered_to || s.ordered_to === s.ordered_from) return `${from} 주문`;
+  const a = new Date(s.ordered_from);
+  const b = new Date(s.ordered_to);
+  const to = a.getMonth() === b.getMonth() ? `${b.getDate()}일` : shortDate(s.ordered_to);
+  return `${from}~${to} 주문`;
+}
+
+// 카드 머리: 물건 이름(제목), 주문일·대략 금액. 물건 사진은 [물건 보기]에 있다. 신청서 번호는 관리자에게만 작은 글씨로
 function ShipmentHead({ s, badge, isAdmin }: { s: Shipment; badge: ReactNode; isAdmin: boolean }) {
-  const more = s.item_image_count - Math.min(THUMBS, s.item_images.length);
   return (
     <>
       <div className="row">
@@ -45,18 +53,8 @@ function ShipmentHead({ s, badge, isAdmin }: { s: Shipment; badge: ReactNode; is
         {badge}
         <FoundBadge s={s} isAdmin={isAdmin} />
       </div>
-      {s.item_images.length > 0 && (
-        <div className={asapStyles.photos}>
-          <ImageViewer images={s.item_images} alt="물건 사진" max={THUMBS} />
-          {more > 0 && (
-            <span className={asapStyles.more} aria-label={`사진 ${more}장 더 있어요`}>
-              +{more}
-            </span>
-          )}
-        </div>
-      )}
       <span className="card-sub">
-        {s.box_name} · 약 {s.approx_krw}원
+        {[orderedText(s), `물건 ${s.item_count}개`, `약 ${s.approx_krw}원`].filter(Boolean).join(" · ")}
         {isAdmin && (
           <>
             {" · 신청서 "}
@@ -161,6 +159,7 @@ export default function ShipmentsPage() {
   const [data, setData] = useState<ShipmentList | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [starting, setStarting] = useState(false); // [지금 확인하기]를 보내는 중
 
   const load = useCallback(() => {
     shipmentApi.list().then(setData, (e) => setError(e instanceof Error ? e.message : "불러오지 못했어요."));
@@ -200,19 +199,30 @@ export default function ShipmentsPage() {
           type="button"
           className="btn small"
           disabled={busy || checking || !data || data.active.length === 0}
-          onClick={() => run(shipmentApi.refresh, "확인을 시작하지 못했어요.")}
+          onClick={() => {
+            setStarting(true);
+            void run(shipmentApi.refresh, "확인을 시작하지 못했어요.").finally(() => setStarting(false));
+          }}
         >
-          지금 확인하기
+          {checking || starting ? (
+            <>
+              <Spinner />
+              확인하는 중…
+            </>
+          ) : (
+            "지금 확인하기"
+          )}
         </button>
       </div>
       <p className="muted">에이셉에 신청한 물건이 우리 집에 올 때까지 어디쯤 왔는지 보여 줘요.</p>
       {data?.status_job?.finished_at && <p className="muted">마지막 확인 {timeOf(data.status_job.finished_at)}</p>}
 
       {checking && (
-        <p className="notice">
-          에이셉에서 확인하는 중이에요. 화면을 닫아도 돼요. 바뀐 것이 있으면 알림이 와요.
+        <Working className="notice">
+          {data?.status_job?.status === "queued" ? "도우미 차례를 기다려요. " : "에이셉에서 확인하는 중이에요. "}
+          화면을 닫아도 돼요. 바뀐 것이 있으면 알림이 와요.
           {data && !data.agent_online && " PC가 꺼져 있어요. 관리자(아들)에게 알렸어요."}
-        </p>
+        </Working>
       )}
       {error && (
         <p className="notice error" role="alert">
@@ -220,7 +230,7 @@ export default function ShipmentsPage() {
         </p>
       )}
 
-      {!data && !error && <p className="muted">불러오는 중…</p>}
+      {!data && !error && <Working>불러오는 중…</Working>}
       {data && data.active.length === 0 && (
         <p className="muted">
           오는 중인 물건이 없어요. <Link href="/bundles">배송신청</Link>에서 상자를 신청해요.

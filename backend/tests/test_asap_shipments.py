@@ -327,6 +327,22 @@ def test_shipment_card_title_and_item_images(shipping):
         assert status.item_name(items[1]).endswith("…") and len(status.item_name(items[1])) == status.NAME_LIMIT
 
 
+def test_shipment_order_days(shipping):
+    """카드 머리 주문일: 핀둬둬 주문번호 앞 6자리, 모양이 다르면 앱에 적힌 날."""
+    client, b = shipping
+    with SessionLocal() as s:
+        bundle = s.get(models.Bundle, b["id"])
+        bundle.orders[0].pdd_order_no = "261125-123456789"
+        s.commit()
+        assert status.order_day(bundle.orders[0]).isoformat() == "2026-11-25"
+        other = models.Order(owner_id=bundle.owner_id, pdd_order_no="모양다름")
+        other.created_at = datetime(2026, 11, 28, 10, 0)
+        assert status.order_day(other).isoformat() == "2026-11-28"
+    card = client.get("/api/shipments").json()["active"][0]
+    assert card["ordered_from"] == "2026-11-25"
+    assert card["ordered_to"] >= card["ordered_from"]
+
+
 def test_shipment_title_without_items():
     bundle = models.Bundle(bundle_no="GR0000000009", orders=[])
     assert status.shipment_title(bundle).endswith("상자 · 물건 0개")

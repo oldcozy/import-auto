@@ -10,6 +10,7 @@ import { WishProgress, WishResult } from "../../components/pdd/WishPanel";
 import { pddApi, type Candidate, type PickState } from "../../lib/api";
 import { checkoutNotices, estimate, krwText, type Choice } from "../../components/pdd/checkout";
 import { displayName } from "../../components/pdd/names";
+import Spinner, { Working } from "../../components/Spinner";
 
 const POLL_MS = 5000;
 
@@ -18,6 +19,7 @@ export default function PickPage() {
   const [error, setError] = useState("");
   const [prompt, setPrompt] = useState<string | null>(null);
   const [maxCount, setMaxCount] = useState("10");
+  const [sendingWish, setSendingWish] = useState(false); // [찜 다 했어요]를 보내는 중
   const [starting, setStarting] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [choices, setChoices] = useState<Record<number, Choice>>({});
@@ -186,12 +188,15 @@ export default function PickPage() {
     const ids = (wishQueue ?? chosen.map((c) => c.id)).filter((id) => live.some((c) => c.id === id));
     if (!ids.length) return;
     setError("");
+    setSendingWish(true);
     try {
       setState(await pddApi.wishCheck(ids));
       setWishQueue(null);
       setWishIndex(0);
     } catch (e) {
       setError(e instanceof Error ? e.message : "확인을 시작하지 못했어요.");
+    } finally {
+      setSendingWish(false);
     }
   }
 
@@ -242,7 +247,7 @@ export default function PickPage() {
           <p>{error}</p>
         </div>
       )}
-      {!state && !error && <p className="muted">불러오는 중…</p>}
+      {!state && !error && <Working>불러오는 중…</Working>}
       {state && <AgentStatus state={state} />}
 
       {state && (
@@ -283,9 +288,12 @@ export default function PickPage() {
                 className={live.length ? "btn grow" : "btn primary grow"}
                 disabled={starting || picking || Boolean(pickBlock)}
               >
-                {starting
-                  ? "보내는 중…"
-                  : live.length
+                {starting || picking ? (
+                  <>
+                    <Spinner />
+                    {starting ? "보내는 중…" : "고르는 중…"}
+                  </>
+                ) : live.length
                     ? chosen.length > 0
                       ? `다시 고르기(체크한 ${chosen.length}개는 남겨요)`
                       : "다시 고르기"
@@ -312,11 +320,13 @@ export default function PickPage() {
 
       {pick && picking && (
         <div className="notice" role="status">
-          <p>
-            {pick.prompt === "장바구니에서 불러옴"
-              ? "자동 도우미가 핀둬둬 장바구니를 읽는 중이에요."
-              : "자동 도우미가 핀둬둬에서 고르는 중이에요. 몇 분 걸려요."}
-          </p>
+          <Working className="">
+            {pick.job?.status === "queued"
+              ? "도우미 차례를 기다려요."
+              : pick.prompt === "장바구니에서 불러옴"
+                ? "자동 도우미가 핀둬둬 장바구니를 읽는 중이에요."
+                : "자동 도우미가 핀둬둬에서 고르는 중이에요. 몇 분 걸려요."}
+          </Working>
           <p>{WAIT_HINT}</p>
         </div>
       )}
@@ -365,7 +375,7 @@ export default function PickPage() {
               )}
             </div>
             {loadingImages ? (
-              <p className="muted">상품 사진을 더 가져오는 중이에요. 화면을 닫아도 돼요.</p>
+              <Working>상품 사진을 더 가져오는 중이에요. 화면을 닫아도 돼요.</Working>
             ) : (
               live.some((c) => c.images.length <= 1) && (
                 <div className="actions">
@@ -455,9 +465,17 @@ export default function PickPage() {
                 <button
                   type="button"
                   className={wishIndex < wishQueue.length - 1 ? "btn" : "btn primary"}
+                  disabled={sendingWish}
                   onClick={() => void finishWish()}
                 >
-                  찜 다 했어요
+                  {sendingWish ? (
+                    <>
+                      <Spinner />
+                      보내는 중…
+                    </>
+                  ) : (
+                    "찜 다 했어요"
+                  )}
                 </button>
               </>
             ) : (
@@ -467,7 +485,14 @@ export default function PickPage() {
                 disabled={chosen.length === 0 || checkingWish}
                 onClick={startWish}
               >
-                찜하러 가기
+                {checkingWish ? (
+                  <>
+                    <Spinner />
+                    찜 확인하는 중…
+                  </>
+                ) : (
+                  "찜하러 가기"
+                )}
               </button>
             )}
           </div>

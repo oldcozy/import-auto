@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 import { pddApi, type PddSettings } from "../../../lib/api";
+import { Working } from "../../../components/Spinner";
 
 // 고르기 설정: Aside 결제 스위치, 고르기 기본 기준. 결제 금액 한도는 없다(2026-11-27 사용자).
 // 남는 안전장치: 사람의 [결제하기] 승인, 개인용 한 번 결제 150달러 미만, 결제 화면 대조, 한 번만 결제.
@@ -70,7 +71,7 @@ export default function PickSettingsPage() {
         고르기
       </Link>
       <h1>고르기 설정</h1>
-      {!saved && !error && <p className="muted">불러오는 중…</p>}
+      {!saved && !error && <Working>불러오는 중…</Working>}
       {saved && (
         <form onSubmit={submit} noValidate>
           <section className="section">

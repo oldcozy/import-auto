@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pddApi, type ImportState } from "../../lib/api";
 import { AgentStatus, JobStopped, WAIT_HINT } from "./AgentNotice";
+import Spinner, { Working } from "../Spinner";
 
 // [핀둬둬에서 가져오기]: Aside가 내 주문·Track order를 읽기만 해서 구매 목록을 만들거나 채운다.
 
@@ -119,7 +120,10 @@ export default function ImportPanel({ onFinished, onState }: Props) {
   // 어머니에게는 '마지막 확인 오늘 12:30' 한 줄만(가져오기는 하루 3번 저절로 돈다). 단추·안내·결과는 관리자에게만.
   // 다만 처음 한 번(전체 가져오기가 안 끝났을 때)은 어머니 계정에도 단추를 보인다. 하루 3번 자동은 배송이 안 끝난
   // 주문이 있는 계정만 돌아서, 처음은 누가 눌러야 시작된다(2026-11-30 서버 첫 가져오기).
-  if (!state?.is_admin && (!state || state.full_done)) return lastLine ? <p className="muted">{lastLine}</p> : null;
+  if (!state?.is_admin && (!state || state.full_done)) {
+    if (active) return <Working>핀둬둬에서 산 물건을 확인하는 중이에요. 화면을 닫아도 돼요.</Working>;
+    return lastLine ? <p className="muted">{lastLine}</p> : null;
+  }
   if (!state) return null;
 
   return (
@@ -135,7 +139,14 @@ export default function ImportPanel({ onFinished, onState }: Props) {
           disabled={busy || active || !state || Boolean(block)}
           onClick={() => void start()}
         >
-          {active ? "확인하는 중…" : busy ? "보내는 중…" : "핀둬둬에서 지금 가져오기"}
+          {active || busy ? (
+            <>
+              <Spinner />
+              {active ? "확인하는 중…" : "보내는 중…"}
+            </>
+          ) : (
+            "핀둬둬에서 지금 가져오기"
+          )}
         </button>
       </div>
       {state && <AgentStatus state={state} />}
@@ -147,7 +158,7 @@ export default function ImportPanel({ onFinished, onState }: Props) {
       )}
       {summary && (
         <div className={`notice ${summary.cls}`} role="status">
-          <p>{summary.text}</p>
+          {active ? <Working className="">{summary.text}</Working> : <p>{summary.text}</p>}
           {detail && <p className="muted">{detail}</p>}
         </div>
       )}
