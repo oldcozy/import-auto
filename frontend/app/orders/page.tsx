@@ -53,8 +53,8 @@ function itemCount(order: Order): number {
 }
 
 export default function OrdersPage() {
-  // 기본은 '아직 안 보낸 것'(0건이면 아래에서 '전체'로 돌아간다)
-  const [filterKey, setFilterKey] = useState<FilterKey>("unbundled");
+  // 기본은 '신청함'(2026-12-01 사용자, 0건이면 아래에서 '전체'로 돌아간다)
+  const [filterKey, setFilterKey] = useState<FilterKey>("applied");
   const [counts, setCounts] = useState<OrderCounts | null>(null);
   const [orders, setOrders] = useState<Order[] | null>(null);
   const [error, setError] = useState("");
