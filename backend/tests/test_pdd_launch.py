@@ -198,7 +198,17 @@ def test_todo_items(ready, sent):
     assert [(i["level"], i["url"]) for i in todo(ready)] == [("wait", "/pick")]
     finish(ready, claim(ready, "pdd_pick"), "done", {"candidates": [goods(1), goods(2)]})
     items = todo(ready)
-    assert items[0]["title"] == "결제를 기다리는 물건 2개" and items[0]["level"] == "action"
+    assert items[0]["title"] == "고른 물건 2개" and items[0]["level"] == "action"
+
+    # 다시 고르면 홈 수는 가장 최근 고르기의 목록만 센다(예전 고르기에 남은 후보는 빼고, 2026-12-01 사용자)
+    with SessionLocal() as s:
+        owner = s.query(models.User).filter_by(username="mom").one()
+        s.add(models.PickRequest(owner_id=owner.id, prompt="예전", max_count=5, purpose="personal"))
+        s.commit()
+    assert not any(i["title"].startswith("고른 물건") for i in todo(ready))
+    with SessionLocal() as s:
+        s.delete(s.query(models.PickRequest).filter_by(prompt="예전").one())
+        s.commit()
 
     # 결제 중·확인 필요·영문 이름·품목·운송장 없음
     with SessionLocal() as s:
@@ -219,8 +229,8 @@ def test_todo_items(ready, sent):
     levels = {i["title"]: i for i in todo(ready)}
     waiting = levels["트래킹 넘버를 기다리는 물건 2개"]
     assert (waiting["url"], waiting["level"]) == ("/orders?filter=tracking", "wait")  # 저절로 채워져 할 일이 아님
-    # 홈 순서·카드 단추(push_routes): 결제 기다리는 물건 30
-    assert (levels["결제를 기다리는 물건 2개"]["priority"], levels["결제를 기다리는 물건 2개"]["button"]) == (30, "결제하러 가기")
+    # 홈 순서·카드 단추(push_routes): 고른 물건 30
+    assert (levels["고른 물건 2개"]["priority"], levels["고른 물건 2개"]["button"]) == (30, "고른 물건 보기")
     # 가져오기 뒤 영문 이름·품목 채우기(pdd_fill)가 줄 서 있으면 '빈 물건' 할 일은 숨긴다(채우는 중)
     assert not any(t.startswith("영문 이름·품목이 빈") for t in levels)
     finish(ready, claim(ready, "pdd_fill"), "done", {"items": []})

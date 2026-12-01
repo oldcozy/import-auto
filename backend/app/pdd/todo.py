@@ -44,19 +44,35 @@ def _active_kinds(session: Session, user: models.User) -> dict[str, int]:
 def pdd_todo(session: Session, user: models.User) -> list[dict]:
     items: list[dict] = []
 
-    waiting = session.scalars(
-        select(models.Candidate).where(models.Candidate.owner_id == user.id, models.Candidate.status == "new")
-    ).all()
+    # 고르기 화면과 같은 기준: 가장 최근 고르기의 목록(new)만 센다. 예전 고르기에 남은 후보까지 세면
+    # 화면은 10개인데 홈은 20개로 보였다(2026-12-01 사용자).
+    latest_pick = session.scalar(
+        select(models.PickRequest.id)
+        .where(models.PickRequest.owner_id == user.id)
+        .order_by(models.PickRequest.id.desc())
+        .limit(1)
+    )
+    waiting = (
+        session.scalars(
+            select(models.Candidate).where(
+                models.Candidate.owner_id == user.id,
+                models.Candidate.pick_id == latest_pick,
+                models.Candidate.status == "new",
+            )
+        ).all()
+        if latest_pick
+        else []
+    )
     active = _active_kinds(session, user)
     picking = active.get(PICK_KIND, 0) + active.get(CART_KIND, 0)
     if waiting and not picking:
         items.append({
-            "title": f"결제를 기다리는 물건 {len(waiting)}개",
-            "detail": "안 살 것은 빼고 [결제하기]를 눌러요.",
+            "title": f"고른 물건 {len(waiting)}개",
+            "detail": "살 것을 체크하고 앱에서 찜한 뒤, 앱 찜 목록에서 결제해요.",
             "url": "/pick",
             "level": "action",
             "priority": 30,
-            "button": "결제하러 가기",
+            "button": "고른 물건 보기",
         })
     if picking:
         items.append({"title": "자동 도우미가 물건을 고르는 중이에요", "detail": "끝나면 알림이 와요.", "url": "/pick",

@@ -126,7 +126,7 @@ def home(user: models.User = Depends(current_user), session: Session = Depends(g
         except Exception:  # 한 기능이 실패해도 처음 화면은 열린다
             items.append({"source": name, "title": "일부 정보를 불러오지 못했어요", "level": "warn", "url": "/"})
     # 같은 level 안에서는 priority(작을수록 먼저)로 줄 세운다. 홈 순서(2026-11-29 사용자):
-    # 배송비 결제(10) → 창고 사진 확인(20) → 결제 기다리는 물건(30) → 아직 안 보낸 물건(40) → 받았나요?(50)
+    # 배송비 결제(10) → 창고 사진 확인(20) → 고른 물건(30) → 아직 안 보낸 물건(40) → 받았나요?(50)
     order = {"action": 0, "warn": 1, "wait": 2}
     items.sort(key=lambda i: (order.get(i.get("level", "wait"), 3), i.get("priority", 100)))
     return {
