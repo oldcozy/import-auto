@@ -472,6 +472,12 @@ def test_nine_orders_two_arrived_photos_on_orders(logged_in):
     assert card["items"][4]["photos"] == [f"{PHOTO}_IT0000000004_{n}.jpg" for n in (1, 2, 3)]
     assert card["photos"] == [f"{PHOTO}_box_1.jpg"]
 
+    # 일부만 왔으면 알림·홈 할 일·홈 상자 줄에 '9개 중 2개'(다 온 것처럼 보이지 않게, 2026-12-01 사용자)
+    assert sent_titles()[-1] == "중국 창고에 9개 중 2개 도착했어요"
+    home = client.get("/api/home").json()
+    assert any(i["title"] == "중국 창고에 9개 중 2개 도착했어요" for i in home["items"])
+    assert home["shipping"]["boxes"][0]["text"] == "9개 중 2개 창고 도착"
+
     detail = client.get(f"/api/bundles/{b['id']}").json()
     assert detail["arrival"]["arrived_count"] == 2 and detail["arrival"]["order_count"] == 9
     assert detail["arrival"]["items"] == card["items"]

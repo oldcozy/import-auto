@@ -320,3 +320,15 @@ textarea { min-height: 96px; }
   .page:has(.pick-list) { max-width: 960px; }
   .stack.pick-list { display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
 }
+
+/* 고르기 요청 칸(app/pick/page.tsx): 목록이 있으면 한 줄 요약, 없으면 입력 칸 + 개수 −/+ */
+.req-card { padding: 4px 16px 16px; }
+.req-card textarea { min-height: 88px; }
+.req-count { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 14px; }
+.req-count .field-label { margin: 0; }
+.req-summary { padding: 4px 4px 4px 16px; }
+.req-line { display: flex; align-items: center; gap: 10px; min-height: var(--tap); }
+.req-label { flex: none; font-size: 0.85rem; color: var(--muted); }
+.req-text { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.req-cart { display: flex; justify-content: center; margin-top: -8px; }
+.req-cart .text-btn { color: var(--muted); }

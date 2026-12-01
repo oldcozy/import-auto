@@ -101,7 +101,15 @@ def shipping_summary(session: Session, user: models.User) -> dict:
         .group_by(models.Bundle.status)
     ).all()
     counts = {status: n for status, n in rows}
+    from app.asap import service as asap_service, status as asap_status  # 공용 파일이 asap를 늦게 부른다(순환 막기)
+
+    boxes = [
+        {"id": b.id, "name": asap_service.box_name(b), "text": asap_status.box_progress(b)}
+        for b in asap_status.tracked_bundles(session, user.id)
+    ]
     return {
+        # 상자마다 한 줄: '11월 29일 상자 · 물건 9개' + '9개 중 8개 창고 도착'(2026-12-01 사용자: 상자 수만 보이면 어색)
+        "boxes": boxes,
         "waiting": counts.get("applied", 0),  # 신청함, 창고 도착 기다림
         "in_warehouse": sum(counts.get(s, 0) for s in ("arrived", "payment_wait", "shipping_paid")),
         "to_korea": counts.get("shipped", 0),

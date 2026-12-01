@@ -83,7 +83,9 @@ function ShipmentCard({
         s={s}
         badge={
           <span className={`badge ${s.status === "payment_wait" || s.status === "arrived" ? "warn" : "ok"}`}>
-            {BUNDLE_STATUS_LABEL[s.status] ?? s.status}
+            {s.status === "arrived" && s.arrived_count > 0 && s.arrived_count < s.order_count
+              ? `창고 도착 ${s.arrived_count}/${s.order_count}`
+              : BUNDLE_STATUS_LABEL[s.status] ?? s.status}
           </span>
         }
         isAdmin={isAdmin}

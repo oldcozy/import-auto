@@ -90,16 +90,24 @@ export default function Home() {
       {shipping && coming > 0 && (
         <section className="section">
           <Link href="/shipments" className="card link-card">
-            <strong>오는 중인 상자 {coming}개</strong>
-            <span className="card-sub">
-              {[
-                shipping.waiting > 0 && `창고 도착 기다림 ${shipping.waiting}개`,
-                shipping.in_warehouse > 0 && `창고에 있음 ${shipping.in_warehouse}개`,
-                shipping.to_korea > 0 && `한국으로 오는 중 ${shipping.to_korea}개`,
-              ]
-                .filter(Boolean)
-                .join(" · ")}
-            </span>
+            <strong>배송 중인 상자 {coming}개</strong>
+            {shipping.boxes && shipping.boxes.length > 0 ? (
+              shipping.boxes.map((box) => (
+                <span key={box.id} className="card-sub">
+                  {box.name} — {box.text}
+                </span>
+              ))
+            ) : (
+              <span className="card-sub">
+                {[
+                  shipping.waiting > 0 && `창고 도착 기다림 ${shipping.waiting}개`,
+                  shipping.in_warehouse > 0 && `창고에 있음 ${shipping.in_warehouse}개`,
+                  shipping.to_korea > 0 && `한국으로 오는 중 ${shipping.to_korea}개`,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            )}
           </Link>
         </section>
       )}

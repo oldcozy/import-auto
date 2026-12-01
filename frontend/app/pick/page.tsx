@@ -25,6 +25,7 @@ export default function PickPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [choices, setChoices] = useState<Record<number, Choice>>({});
   const [confirming, setConfirming] = useState(false);
+  const [editingPrompt, setEditingPrompt] = useState(false); // 목록이 있을 때 접힌 요청 칸을 편 상태
   const [deleting, setDeleting] = useState<"selected" | "all" | null>(null); // 선택삭제·전체삭제 확인
   // 찜하러 가는 중: 체크한 후보 차례(앱으로 하나씩 연다). null이면 찜하러 가는 중이 아님
   // 찜하러 가기 목록(체크한 후보 id). 앱에 다녀오면 휴대폰 브라우저가 화면을 새로 띄울 수 있어서 저장해 둔다
@@ -133,6 +134,7 @@ export default function PickPage() {
         setSelected(new Set());
       }
       setConfirming(false);
+      setEditingPrompt(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : "시작하지 못했어요.");
     } finally {
@@ -280,68 +282,92 @@ export default function PickPage() {
 
       {state && (
         <form className="section" onSubmit={startPick} noValidate>
-          <div className="section-card">
-            <div className="field required">
-              <label htmlFor="prompt">요청사항</label>
-              <textarea
-                id="prompt"
-                placeholder="예: 흰색 면 반팔 티셔츠, 여성 L, 50위안 이하, 판매량 많은 것"
-                value={prompt ?? ""}
-                onChange={(e) => setPrompt(e.target.value)}
-              />
-            </div>
-            <details className="more">
-              <summary>몇 개까지 고를지(기본 10개)</summary>
-              <div className="field">
-                <label htmlFor="max_count">최대 개수</label>
-                <input
-                  id="max_count"
-                  type="number"
-                  inputMode="numeric"
-                  min={1}
-                  max={30}
-                  value={maxCount}
-                  onChange={(e) => setMaxCount(e.target.value)}
-                />
-              </div>
-            </details>
-            {pickBlock && (
-              <div className="notice warn" role="note">
-                <p>{pickBlock}</p>
-              </div>
-            )}
-            <div className="actions">
-              <button
-                type="submit"
-                className={live.length ? "btn grow" : "btn primary grow"}
-                disabled={starting || picking || Boolean(pickBlock)}
-              >
-                {starting || picking ? (
-                  <>
-                    <Spinner />
-                    {starting ? "보내는 중…" : "고르는 중…"}
-                  </>
-                ) : live.length
-                    ? chosen.length > 0
-                      ? `다시 고르기(체크한 ${chosen.length}개는 남겨요)`
-                      : "다시 고르기"
-                    : "도우미에게 고르게 하기"}
-              </button>
-            </div>
-            <details className="more">
-              <summary>핀둬둬 장바구니에서 불러오기</summary>
-              <p className="muted">핀둬둬 장바구니에 담아 둔 물건을 이 목록으로 불러와요(읽기만 해요).</p>
-              <div className="actions">
-                <button
-                  type="button"
-                  className="btn grow"
-                  disabled={starting || picking || Boolean(pickBlock)}
-                  onClick={() => void importCart()}
-                >
-                  장바구니 불러오기
+          {/* 요청 칸(2026-12-01 사용자: 고른 물건 목록과 같은 모양으로). 목록이 있으면 한 줄로 접어 목록이 먼저 보이게 하고,
+              [요청 바꾸기]로 편다. 개수는 −/+ 단추, 장바구니 불러오기는 아래 글자 링크 */}
+          {live.length > 0 && !editingPrompt ? (
+            <div className="section-card req-summary">
+              <div className="req-line">
+                <span className="req-label">요청</span>
+                <span className="req-text">{prompt || pick?.prompt || "요청 없음"}</span>
+                <button type="button" className="text-btn" onClick={() => setEditingPrompt(true)}>
+                  바꾸기
                 </button>
               </div>
-            </details>
+            </div>
+          ) : (
+            <div className="section-card req-card">
+              <div className="field required">
+                <label htmlFor="prompt">무엇을 찾을까요?</label>
+                <textarea
+                  id="prompt"
+                  rows={3}
+                  placeholder="예: 흰색 면 반팔 티셔츠, 여성 L, 50위안 이하, 판매량 많은 것"
+                  value={prompt ?? ""}
+                  onChange={(e) => setPrompt(e.target.value)}
+                />
+              </div>
+              <div className="req-count">
+                <span className="field-label" id="max-count-label">
+                  몇 개까지 고를까요
+                </span>
+                <div className="stepper" role="group" aria-labelledby="max-count-label">
+                  <button
+                    type="button"
+                    aria-label="하나 줄이기"
+                    disabled={(Number(maxCount) || 10) <= 1}
+                    onClick={() => setMaxCount(String(Math.max(1, (Number(maxCount) || 10) - 1)))}
+                  >
+                    −
+                  </button>
+                  <output aria-live="polite">{Number(maxCount) || 10}</output>
+                  <button
+                    type="button"
+                    aria-label="하나 늘리기"
+                    disabled={(Number(maxCount) || 10) >= 30}
+                    onClick={() => setMaxCount(String(Math.min(30, (Number(maxCount) || 10) + 1)))}
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+          {pickBlock && (
+            <div className="notice warn" role="note">
+              <p>{pickBlock}</p>
+            </div>
+          )}
+          <div className="actions">
+            <button
+              type="submit"
+              className={live.length ? "btn grow" : "btn primary grow"}
+              disabled={starting || picking || Boolean(pickBlock)}
+            >
+              {starting || picking ? (
+                <>
+                  <Spinner />
+                  {starting ? "보내는 중…" : "고르는 중…"}
+                </>
+              ) : live.length ? (
+                chosen.length > 0 ? (
+                  `다시 고르기(체크한 ${chosen.length}개는 남겨요)`
+                ) : (
+                  "다시 고르기"
+                )
+              ) : (
+                "도우미에게 고르게 하기"
+              )}
+            </button>
+          </div>
+          <div className="req-cart">
+            <button
+              type="button"
+              className="text-btn"
+              disabled={starting || picking || Boolean(pickBlock)}
+              onClick={() => void importCart()}
+            >
+              핀둬둬 장바구니에서 불러오기 ›
+            </button>
           </div>
         </form>
       )}

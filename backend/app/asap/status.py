@@ -326,9 +326,35 @@ def _md(day: datetime) -> str:
     return f"{day.month}월 {day.day}일"
 
 
+def partial_arrival(bundle: models.Bundle) -> tuple[int, int] | None:
+    """일부만 창고에 들어왔으면 (전체 주문 수, 도착 수). 다 왔거나 하나도 안 왔으면 None.
+    물건 하나만 들어와도 상자는 'arrived'가 되므로, 화면·알림 말은 이걸로 '9개 중 8개'를 붙인다(2026-12-01 사용자)."""
+    total, arrived = len(bundle.orders), bundle.arrived_count or 0
+    return (total, arrived) if 0 < arrived < total else None
+
+
+def box_progress(bundle: models.Bundle) -> str:
+    """홈 '배송 중인 상자' 한 줄의 단계 말."""
+    part = partial_arrival(bundle)
+    if bundle.status == "applied":
+        return "창고 도착 기다림"
+    if bundle.status == "arrived":
+        return f"{part[0]}개 중 {part[1]}개 창고 도착" if part else "모두 창고 도착 · 사진 확인"
+    if bundle.status == "payment_wait":
+        return "배송비 결제 기다림"
+    if bundle.status == "shipping_paid":
+        return "배송비 냄 · 출고 준비"
+    if bundle.status == "shipped":
+        return "한국으로 오는 중"
+    return ""
+
+
 def change_notice(bundle: models.Bundle, new: str, now: datetime) -> tuple[str, str]:
     name = box_name(bundle)
     if new == "arrived":
+        part = partial_arrival(bundle)
+        if part:
+            return f"중국 창고에 {part[0]}개 중 {part[1]}개 도착했어요", f"{name}: 도착한 물건 사진을 확인해 주세요."
         return "중국 창고에 도착했어요", f"{name}: 사진을 확인해 주세요."
     if new == "payment_wait":
         fee = bundle.shipping_fee_text or "배송비"
@@ -550,10 +576,12 @@ def shipment_todo(session: Session, user: models.User, now: datetime | None = No
     for b in tracked_bundles(session, user.id):
         name = box_name(b)
         if b.status == "arrived":
+            part = partial_arrival(b)
             items.append(
                 {
-                    "title": "중국 창고에 도착했어요. 사진을 확인해 주세요",
-                    "detail": name,
+                    # 일부만 왔으면 '9개 중 8개'(물건 하나만 와도 상자는 arrived라 다 온 것처럼 보였음, 2026-12-01 사용자)
+                    "title": f"중국 창고에 {part[0]}개 중 {part[1]}개 도착했어요" if part else "중국 창고에 다 도착했어요. 사진을 확인해 주세요",
+                    "detail": f"{name} · 도착한 물건 사진을 확인해 주세요" if part else name,
                     "url": "/shipments",
                     "level": "action",
                     "priority": 20,
