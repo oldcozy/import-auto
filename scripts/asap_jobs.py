@@ -857,6 +857,9 @@ const out = await (async () => {
     const mineGrs = new Set(groups.map((g) => g.gr));
     const allItems = await readItems(body);
     const items = allItems.filter((it) => mineGrs.has(it.gr) || q.keys.some((k) => k && it.tracking === k));
+    // 무게측정부터는 물건 줄 머리의 '입고완료' 글이 사라진다. 에이셉은 다 들어와야 무게를 재므로 모두 도착으로 보고,
+    // 늦게 온 물건도 입고사진 창을 읽는다(2026-12-01 실제: 사진 없는 모자 1개가 '아직'으로 남음)
+    if (P.stageWords.indexOf(stateText) >= P.stageWords.indexOf("무게측정")) for (const it of items) it.arrived = true;
     for (const it of items) {
       if (!it.arrived && !it.has_photo_link) continue;
       // 목록에는 사진이 2장까지만 보여서, 입고사진 창 주소를 열지 않고 내용만 받아 읽는다(GET, 누르지 않음)

@@ -417,6 +417,23 @@ def test_js_nothing_arrived_yet(tmp_path):
     assert [(it["tracking"], it["arrived"], it["photos"]) for it in first["items"]] == [(t, False, []) for t in TRACKING]
 
 
+@needs_node
+def test_js_weighing_marks_all_arrived_and_reads_popup(tmp_path):
+    """무게측정 화면은 물건 줄 머리에 상태 글이 없다(2026-12-01 실제). 모두 도착으로 보고, 사진 없던 물건도 입고사진 창을 읽는다."""
+    rows = item_rows(GR, NINE, set(NINE[:8]), state="무게측정")
+    for x in rows[1]["items"]:
+        x["header"] = ""
+    rows[1]["cells"][1] = " ".join(x["it_code"] for x in rows[1]["items"])
+    scenario = {GR: {"rows": rows}, "popups": {"IT0000000008": [f"{PHOTO_BASE}_IT0000000008_1.jpg"]},
+                "YT0000000000003": {"rows": []}}
+    bundles = [{"bundle_id": 3, "bundle_no": "261129-1", "request_no": GR, "tracking_nos": NINE}]
+    first = run_status_js(tmp_path, scenario, bundles=bundles)["bundles"][0]
+    assert first["state_text"] == "무게측정" and first["arrived_count"] == 9
+    items = {it["tracking"]: it for it in first["items"]}
+    assert all(it["arrived"] for it in items.values())
+    assert items[NINE[8]]["photos"] == [f"{PHOTO_BASE}_IT0000000008_1.jpg"]
+
+
 def test_status_items_pass_through(fake):
     item = {"it_code": "IT0000000001", "tracking": TRACKING[0], "arrived": True, "photos": [f"{PHOTO_BASE}_IT0000000001_1.jpg"]}
     read = {"stage": "read", "bundles": [{"bundle_id": 3, "found": True, "arrived_count": 1, "items": [item]}]}

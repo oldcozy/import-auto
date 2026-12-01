@@ -37,6 +37,10 @@ STATE_RULES: list[tuple[str, str]] = [
     (r"입고\s*완료|무게\s*측정|검수|부분\s*입고", "arrived"),
 ]
 
+# 이 단계 글이면 신청서의 물건이 모두 창고에 들어온 것이다(에이셉은 다 들어와야 무게를 잰다).
+# 무게측정부터는 물건 줄 머리에 '입고완료' 글이 사라지고, 늦게 온 물건은 사진도 없을 수 있다(2026-12-01 실제: 모자 1개).
+ALL_ARRIVED = re.compile(r"무게\s*측정|결제|출고|배송\s*중|배송\s*완료")
+
 _URL = re.compile(r"^https?://[^\s\"'<>]{1,500}$")
 # 입고 사진 주소 모양(연결기 scripts/asap_jobs.py ARRIVAL_PHOTO_PATTERN과 같음, docs/tasks/asap-arrival.md).
 # 국기(/img/cn_co.gif)·아이콘·핀둬둬 상품 사진(img.pddpic.com)은 맞지 않아 빠진다.
@@ -267,6 +271,8 @@ def apply_read(session: Session, bundle: models.Bundle, read: dict, now: datetim
     if read["state_text"]:
         bundle.asap_state = read["state_text"]
     items = read.get("items")
+    if items and ALL_ARRIVED.search(read["state_text"] or ""):
+        items = [{**item, "arrived": True} for item in items]  # 무게측정 뒤면 물건 줄 글과 상관없이 모두 도착
     if items:
         # 물건별로 읽었으면: 입고 수는 입고된 주문 수, 묶음 사진은 어느 주문에도 안 붙은 입고 사진만
         leftover, unmatched_arrived = apply_items(bundle, items, now)

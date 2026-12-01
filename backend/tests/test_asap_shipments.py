@@ -489,6 +489,23 @@ def test_nine_orders_two_arrived_photos_on_orders(logged_in):
     assert bundle_row(b["id"]).arrived_count == 2
 
 
+def test_weighing_means_all_items_arrived(logged_in):
+    """무게측정부터는 물건 줄에 '입고완료' 글이 없다. 사진 없이 늦게 온 물건도 도착으로(2026-12-01 실제: 모자)."""
+    client = logged_in
+    set_profile()
+    setup_settings(client)
+    b = nine_order_bundle(client)
+    items = [item(t, f"IT00000000{i:02d}", i != 7) for i, t in enumerate(NINE)]
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="부분입고", items=items))
+    assert bundle_row(b["id"]).arrived_count == 8
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="무게측정", items=[item(t, f"IT00000000{i:02d}", False) for i, t in enumerate(NINE)]))
+    assert bundle_row(b["id"]).arrived_count == 9
+    card = client.get("/api/shipments").json()["active"][0]
+    assert all(i["arrived"] for i in card["items"])
+
+
 def test_nothing_arrived_and_old_junk_photos_hidden(shipping):
     client, b = shipping
     # 예전 연결기가 모은 국기·핀둬둬 사진이 묶음 사진에 남아 있어도 화면에는 안 보인다
