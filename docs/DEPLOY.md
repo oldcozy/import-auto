@@ -97,3 +97,9 @@ wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app
 - 화면에 'PC가 꺼져 있어요'인데 노트북은 켜져 있고 `curl -s -m 5 http://127.0.0.1:8100/api/health`가 응답이 없으면, WSL ↔ Windows 중계(virtioproxy)가 꼬인 것이다(백엔드 컨테이너 IP로는 응답함).
 - `wsl --shutdown` → `wsl -d Ubuntu --exec /bin/true`. 써봄도 1분쯤 같이 꺼졌다 켜진다.
 - 그 사이 '진행 중'으로 남은 작업은 60분 뒤 저절로 정리된다.
+
+## 자동 배포와 재부팅 (2026-12-02)
+- `main`에 push하면 GitHub Actions가 테스트(CI) 뒤 노트북 러너(`ruda-laptop`)에서 배포한다. 원격 데스크톱 복붙은 비상용(infra `ci-cd/RUNNER.md` 7번).
+- 연결기는 시작할 때 번호를 `C:\ProgramData\infra-deploy\ruda-agent.pid`에 적는다. 배포는 이 번호로 python만 끄고, cmd 반복이 다시 켠 새 번호를 확인한다. 새 연결기가 켜지면 옛 연결기는 물러난다(끝 코드 3).
+- 작업 스케줄러 "import-auto 연결기"는 `start`로 창만 띄우고 끝나므로 상태가 늘 '준비'다(작업 끄기·켜기로는 연결기를 못 끈다).
+- 재부팅하면 자동 로그인 → WSL·컨테이너·러너 → 연결기가 사람 손 없이 뜬다(2026-12-02 확인). **에이셉 로그인은 재부팅하면 풀린다**(Aside에서 다시 로그인). 핀둬둬 로그인은 유지된다.
