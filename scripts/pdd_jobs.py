@@ -129,6 +129,11 @@ STOP_MESSAGES = {
 # ---------------------------------------------------------------- aside 출력 읽기
 
 
+def answer_tail(answer: object, limit: int = 400) -> str:
+    """답을 못 알아들었을 때 원인을 보려고 결과에 남기는 답 끝부분(관리자용, 어머니 화면에는 안 보임). 줄바꿈은 한 칸으로."""
+    return re.sub(r"\s+", " ", answer if isinstance(answer, str) else "")[-limit:]
+
+
 def exec_answer(run) -> tuple[bool, str, str]:
     """aside exec --json 출력에서 (완료됨, answer, 오류 요약)을 꺼낸다.
 
@@ -944,7 +949,7 @@ def run_import(job: dict, ctx) -> Outcome:
         return Outcome("failed", STOP_MESSAGES[stage], {"stage": stage})
     orders = data.get("orders")
     if stage != "orders" or not isinstance(orders, list):
-        return Outcome("failed", "자동 도우미 답에서 주문 목록을 찾지 못했어요.", {"stage": "bad_answer"})
+        return Outcome("failed", "자동 도우미 답에서 주문 목록을 찾지 못했어요.", {"stage": "bad_answer", "answer_tail": answer_tail(answer)})
     skipped = data.get("skipped") if isinstance(data.get("skipped"), dict) else {}
     # 이어 읽을 위치: 답에 없으면 읽은 주문의 마지막 주문번호
     last = _order_no(data.get("last_order_no"))
@@ -1037,7 +1042,7 @@ def run_fill(job: dict, ctx) -> Outcome:
         return Outcome("failed", STOP_MESSAGES[stage], {"stage": stage})
     got = answer_data.get("items")
     if stage != "filled" or not isinstance(got, list):
-        return Outcome("failed", "자동 도우미 답에서 채운 목록을 찾지 못했어요.", {"stage": "bad_answer"})
+        return Outcome("failed", "자동 도우미 답에서 채운 목록을 찾지 못했어요.", {"stage": "bad_answer", "answer_tail": answer_tail(answer)})
     ids = {i["item_id"] for i in items}
     kept = [g for g in got if isinstance(g, dict) and g.get("item_id") in ids]  # 서버도 다시 거른다
     return Outcome("done", f"물건 {len(kept)}개의 이름·품목을 채웠어요.", {"stage": "filled", "items": kept})
@@ -1090,7 +1095,7 @@ def run_cart(job: dict, ctx) -> Outcome:
         return Outcome("failed", STOP_MESSAGES[stage], {"stage": stage})
     items = data.get("items")
     if stage != "cart" or not isinstance(items, list):
-        return Outcome("failed", "자동 도우미 답에서 장바구니 목록을 찾지 못했어요.", {"stage": "bad_answer"})
+        return Outcome("failed", "자동 도우미 답에서 장바구니 목록을 찾지 못했어요.", {"stage": "bad_answer", "answer_tail": answer_tail(answer)})
     # 형식 검사·중복 빼기는 서버가 한다.
     return Outcome("done", f"장바구니 {len(items[:MAX_CANDIDATES * 2])}줄을 읽었어요.", {
         "stage": "cart", "items": items[: MAX_CANDIDATES * 2]})
@@ -1287,7 +1292,7 @@ def run_wish(job: dict, ctx) -> Outcome:
         return Outcome("failed", STOP_MESSAGES[stage], {"stage": stage})
     items = data.get("items")
     if stage != "wishlist" or not isinstance(items, list):
-        return Outcome("failed", "자동 도우미 답에서 찜 목록을 찾지 못했어요.", {"stage": "bad_answer"})
+        return Outcome("failed", "자동 도우미 답에서 찜 목록을 찾지 못했어요.", {"stage": "bad_answer", "answer_tail": answer_tail(answer)})
     # 형식 검사와 체크한 후보 맞추기·합계는 서버가 한다. 여기서는 개수만 자른다.
     return Outcome("done", f"찜 목록 {len(items[:MAX_WISH_ITEMS])}개를 읽었어요.", {
         "stage": "wishlist", "items": items[:MAX_WISH_ITEMS]})
