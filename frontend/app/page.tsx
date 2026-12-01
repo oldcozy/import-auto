@@ -6,7 +6,7 @@ import PushSetup from "../components/PushSetup";
 import { api, type HomeItem, type HomeState } from "../lib/api";
 
 // 처음 화면(2026-11-29 사용자: 어머니가 알아보기 쉽게 필요한 것만).
-// 위에서부터 인사·할 일 수 → 막힘 알림 → 지금 할 일(서버가 순서를 정함) → 도우미가 하는 중(접힘) → 오는 중 → 고르기 → 알림 켜기. 로그아웃은 맨 위 오른쪽(AppBar, 2026-11-29 사용자).
+// 위에서부터 인사 → 막힘 알림 → 할 일(서버가 순서를 정함) → 도우미가 하는 중(접힘) → 배송 중인 상자 → 알림 켜기(2026-12-01 사용자: '오늘 할 일 N개'·[물건 고르러 가기] 뺌, '지금 할 일'→'할 일'). 로그아웃은 맨 위 오른쪽(AppBar, 2026-11-29 사용자).
 // 기능별 할 일은 각 담당이 /api/home에 등록한다.
 
 // 맨 위(가장 먼저 할) 카드만 주 단추. '할 일' 배지는 제목 앞에 붙이지 않는다(디자인 점검: 모든 카드에 같은 배지라 뜻이 없음).
@@ -51,7 +51,6 @@ export default function Home() {
   return (
     <main>
       <h1>{home ? `${home.user.display_name}님, 안녕하세요` : "안녕하세요"}</h1>
-      {home && <p className="muted">{todos.length > 0 ? `오늘 할 일 ${todos.length}개` : "지금 할 일은 없어요."}</p>}
       {error && <p className="notice error">{error}</p>}
       {home && !home.agent.online && (
         <p className="notice warn">
@@ -62,7 +61,7 @@ export default function Home() {
 
       {todos.length > 0 && (
         <section className="section">
-          <h2>지금 할 일</h2>
+          <h2>할 일</h2>
           <div className="stack">
             {todos.map((item, i) => (
               <TodoCard key={`${item.source}-${i}`} item={item} first={i === 0} />
@@ -111,12 +110,6 @@ export default function Home() {
           </Link>
         </section>
       )}
-
-      <section className="section">
-        <Link href="/pick" className={todos.length > 0 ? "btn" : "btn primary"}>
-          물건 고르러 가기
-        </Link>
-      </section>
 
       <section className="section">
         <PushSetup />
