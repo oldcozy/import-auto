@@ -86,6 +86,8 @@ jobs:
           AGENT_PATHS_REGEX: '^scripts/[^/]+\.py$|^scripts/server/run_agent\.cmd$'
           AGENT_TASK: import-auto 연결기
           AGENT_CMDLINE: scripts\agent.py serve
+          # 연결기가 시작할 때 자기 PID를 적는 파일(run_agent.cmd가 정함). PowerShell 없이 끄고 다시 켜졌는지 본다
+          AGENT_PIDFILE: '%LOCALAPPDATA%\import-auto\agent.pid'
           FORCE: ${{ inputs.force && '1' || '0' }}
           NO_WAIT: ${{ inputs.no_wait && '1' || '0' }}
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}

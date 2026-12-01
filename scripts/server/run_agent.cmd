@@ -5,10 +5,17 @@ chcp 65001 >nul
 cd /d "%~dp0..\.."
 set AGENT_SERVER=http://127.0.0.1:8100
 set PYTHONUTF8=1
+rem 연결기 번호 파일(배포가 이 번호로 끄고 다시 켜졌는지 본다, PowerShell 없이)
+set AGENT_PID_FILE=%LOCALAPPDATA%\import-auto\agent.pid
 if not exist "%LOCALAPPDATA%\import-auto" mkdir "%LOCALAPPDATA%\import-auto"
 :loop
 echo %date% %time% 연결기 시작>> "%LOCALAPPDATA%\import-auto\agent.log"
 python scripts\agent.py serve >> "%LOCALAPPDATA%\import-auto\agent.log" 2>&1
+rem 새 연결기가 켜져 이 연결기가 물러났으면(끝 코드 3) 이 반복도 끝낸다(둘이 번갈아 켜지지 않게)
+if %errorlevel%==3 (
+  echo %date% %time% 새 연결기에 넘기고 끝냄>> "%LOCALAPPDATA%\import-auto\agent.log"
+  exit /b 0
+)
 echo %date% %time% 연결기 꺼짐, 30초 뒤 다시 켬>> "%LOCALAPPDATA%\import-auto\agent.log"
 timeout /t 30 /nobreak >nul
 goto loop

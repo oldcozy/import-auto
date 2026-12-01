@@ -189,6 +189,29 @@ def log(text: str) -> None:
     print(time.strftime("%H:%M:%S"), text, flush=True)
 
 
+# 연결기 번호(PID) 파일. 배포(infra ci-cd/deploy.sh)가 PowerShell 없이 이 번호로 끄고, 다시 켜졌는지 본다(2026-12-02).
+# run_agent.cmd가 AGENT_PID_FILE을 정한다. 다른 연결기가 이 파일을 새 번호로 바꾸면 이 연결기는 끝낸다(겹쳐 돌지 않게).
+PID_ENV = "AGENT_PID_FILE"
+SUPERSEDED = 3  # run_agent.cmd는 이 끝 코드면 다시 켜지 않는다
+
+
+def write_pid(path: str) -> None:
+    try:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(str(os.getpid()), encoding="ascii")
+    except OSError as e:
+        log(f"연결기 번호 파일을 못 썼어요: {e}")
+
+
+def superseded(path: str) -> bool:
+    """번호 파일에 다른 번호가 적혔으면(새 연결기가 켜짐) True. 못 읽으면 False(계속 돈다)."""
+    try:
+        text = Path(path).read_text(encoding="ascii").strip()
+    except (OSError, UnicodeDecodeError):
+        return False
+    return text.isdigit() and text != str(os.getpid())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python scripts/agent.py")
     parser.add_argument("cmd", choices=["serve", "ping"])
@@ -211,8 +234,14 @@ def main(argv: list[str] | None = None) -> int:
         print(api.json("GET", "/api/agent/ping"), "연결기 작업:", sorted(handlers))
         return 0
 
-    log(f"연결기 시작: {args.server}, 작업 {sorted(handlers) or '없음'}")
+    pid_file = os.environ.get(PID_ENV, "").strip()
+    if pid_file:
+        write_pid(pid_file)
+    log(f"연결기 시작: {args.server}, 작업 {sorted(handlers) or '없음'}, 번호 {os.getpid()}")
     while True:
+        if pid_file and superseded(pid_file):
+            log("새 연결기가 켜져서 이 연결기는 끝내요")
+            return SUPERSEDED
         try:
             did = serve_once(api, handlers, aside_bin)
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:

@@ -96,3 +96,37 @@ def test_missing_profile_never_runs_aside(fake_aside):
     agent.serve_once(api, {"k": handler}, fake_aside)
     assert api.sent[0][1]["status"] == "needs_check"
     assert json.dumps(api.sent).find("p-1") == -1
+
+
+def test_pid_file_written_and_superseded(tmp_path):
+    """배포가 PowerShell 없이 연결기를 끄고 다시 켜졌는지 보게 번호 파일을 쓴다(2026-12-02)."""
+    pid_file = tmp_path / "sub" / "agent.pid"
+    agent.write_pid(str(pid_file))
+    assert pid_file.read_text(encoding="ascii") == str(agent.os.getpid())
+    assert agent.superseded(str(pid_file)) is False
+    pid_file.write_text("999999", encoding="ascii")  # 새 연결기가 켜짐
+    assert agent.superseded(str(pid_file)) is True
+    pid_file.write_text("", encoding="ascii")  # 못 읽거나 비면 계속 돈다
+    assert agent.superseded(str(pid_file)) is False
+    assert agent.superseded(str(tmp_path / "none.pid")) is False
+
+
+def test_serve_exits_when_newer_agent_took_over(tmp_path, monkeypatch):
+    pid_file = tmp_path / "agent.pid"
+    monkeypatch.setenv(agent.PID_ENV, str(pid_file))
+    monkeypatch.setattr(agent, "read_token", lambda: "t")
+    monkeypatch.setattr(agent, "load_handlers", lambda: {})
+
+    def take_over(api, handlers, aside_bin):
+        pid_file.write_text("999999", encoding="ascii")
+        return False
+
+    monkeypatch.setattr(agent, "serve_once", take_over)
+    monkeypatch.setattr(agent.time, "sleep", lambda s: None)
+    assert agent.main(["serve", "--server", "http://127.0.0.1:9"]) == agent.SUPERSEDED
+
+
+def test_run_agent_cmd_sets_pid_file_and_stops_on_superseded():
+    cmd = (SCRIPT.parent / "server" / "run_agent.cmd").read_text(encoding="utf-8")
+    assert r"set AGENT_PID_FILE=%LOCALAPPDATA%\import-auto\agent.pid" in cmd
+    assert "if %errorlevel%==3 (" in cmd and "exit /b 0" in cmd
