@@ -85,11 +85,25 @@ export default function PickPage() {
   useEffect(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(WISH_KEY) ?? "null");
-      if (Array.isArray(saved) && saved.every((x) => typeof x === "number")) setWishQueueState(saved);
+      if (Array.isArray(saved) && saved.length && saved.every((x) => typeof x === "number")) {
+        setWishQueueState(saved);
+        setSelected(new Set(saved)); // 체크도 같이 되살린다(칸은 체크한 것을 따라간다)
+      }
     } catch {
       // 못 읽으면 없는 것으로
     }
   }, []);
+  // 찜하러 가기 칸이 열려 있는 동안 체크를 바꾸면 칸도 따라간다. 체크를 다 풀면 칸을 닫는다(2026-12-01 사용자)
+  useEffect(() => {
+    if (wishQueue === null) return;
+    const ids = [...selected];
+    if (ids.length === 0) {
+      setWishQueue(null);
+      return;
+    }
+    const next = [...wishQueue.filter((id) => selected.has(id)), ...ids.filter((id) => !wishQueue.includes(id))];
+    if (next.length !== wishQueue.length || next.some((id, i) => id !== wishQueue[i])) setWishQueue(next);
+  }, [selected, wishQueue, setWishQueue]);
   // 목록에 남은(아직 고른 물건인) 것만. 하나도 없으면 칸을 닫는다
   const activeQueue = useMemo(() => {
     const ids = (wishQueue ?? []).filter((id) => live.some((c) => c.id === id));
