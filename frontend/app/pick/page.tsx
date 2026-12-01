@@ -366,7 +366,7 @@ export default function PickPage() {
         />
       )}
 
-      {state && <WishResult state={state} />}
+      {state && <WishResult state={state} candidates={live} />}
 
       {pick && (pick.orders?.length ?? 0) > 0 && (
         <PickOrders orders={pick.orders ?? []} isAdmin={state?.is_admin ?? false} onChanged={() => void load()} />

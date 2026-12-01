@@ -52,9 +52,15 @@ export function WishSheet({
 }
 
 /** 찜 확인 결과(마지막 pdd_wish_check) */
-export function WishResult({ state }: { state: PickState }) {
+export function WishResult({ state, candidates }: { state: PickState; candidates: Candidate[] }) {
   const job = state.wish_job;
   if (!job) return null;
+  // 끝난 결과는 지금 목록에 찜 확인한 물건이 남아 있을 때만 보인다(목록을 비우거나 다시 고르면 옛 결과를 숨김, 2026-12-01 사용자)
+  // 멈춘 결과는 찜하러 가기를 한 물건(열어 봄 포함)이 남아 있을 때만
+  if (job.status === "done" && !candidates.some((c) => c.wish_status === "wished" || c.wish_status === "missing")) return null;
+  if (job.status !== "done" && job.status !== "queued" && job.status !== "running" && !candidates.some((c) => c.wish_status !== "")) {
+    return null;
+  }
   if (job.status === "queued" || job.status === "running") {
     return (
       <div className="notice" role="status">
