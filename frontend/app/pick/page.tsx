@@ -25,7 +25,7 @@ export default function PickPage() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [choices, setChoices] = useState<Record<number, Choice>>({});
   const [confirming, setConfirming] = useState(false);
-  const [clearing, setClearing] = useState(false);
+  const [deleting, setDeleting] = useState<"selected" | "all" | null>(null); // 선택삭제·전체삭제 확인
   // 찜하러 가는 중: 체크한 후보 차례(앱으로 하나씩 연다). null이면 찜하러 가는 중이 아님
   // 찜하러 가기 목록(체크한 후보 id). 앱에 다녀오면 휴대폰 브라우저가 화면을 새로 띄울 수 있어서 저장해 둔다
   const [wishQueue, setWishQueueState] = useState<number[] | null>(null);
@@ -181,7 +181,7 @@ export default function PickPage() {
     try {
       await pddApi.clearPicks();
       setSelected(new Set());
-      setClearing(false);
+      setDeleting(null);
       await load();
     } catch (e) {
       setError(e instanceof Error ? e.message : "지우지 못했어요.");
@@ -379,7 +379,8 @@ export default function PickPage() {
               고른 물건
             </h2>
           </div>
-          {/* 목록 위 한 줄: 전체 선택(체크 칸) · 몇 개 골랐는지 · 고른 것 지우기(2026-12-01 사용자: 쓰기 편하게) */}
+          {/* 목록 위 고정 줄(휴대폰 장바구니 모양, 2026-12-01 사용자): 전체선택(N/M) · 선택삭제 · 전체삭제.
+              목록을 내려도 위에 붙어 있다. 지우기는 한 번 묻는다(지운 것은 되살릴 수 없음) */}
           <div className="list-tools">
             <label className="select-all">
               <input
@@ -390,31 +391,51 @@ export default function PickPage() {
                 }}
                 onChange={(e) => setSelected(e.target.checked ? new Set(live.map((c) => c.id)) : new Set())}
               />
-              전체 선택
+              전체선택 ({chosen.length}/{live.length})
             </label>
-            <span className="muted">
-              {live.length}개 중 {chosen.length}개
-            </span>
-            {chosen.length > 0 && (
-              <button type="button" className="btn small ghost danger" onClick={() => void deleteMany(chosen.map((c) => c.id))}>
-                고른 {chosen.length}개 빼기
+            <span className="list-tools-actions">
+              <button
+                type="button"
+                className="text-btn"
+                disabled={chosen.length === 0}
+                onClick={() => setDeleting("selected")}
+              >
+                선택삭제
               </button>
-            )}
+              <span className="divider" aria-hidden="true" />
+              <button type="button" className="text-btn" onClick={() => setDeleting("all")}>
+                전체삭제
+              </button>
+            </span>
           </div>
-          {clearing && (
+          {deleting && (
             <div className="notice warn" role="alert">
-              <p>목록의 {live.length + removed.length}개를 모두 지울까요? 결제한 주문은 지워지지 않아요.</p>
+              <p>
+                {deleting === "selected"
+                  ? `고른 ${chosen.length}개를 지울까요?`
+                  : `목록의 ${live.length + removed.length}개를 모두 지울까요?`}{" "}
+                지운 물건은 되살릴 수 없어요. 결제한 주문은 지워지지 않아요.
+              </p>
               <div className="actions">
-                <button type="button" className="btn danger grow" onClick={() => void clearAll()}>
-                  네, 모두 지울게요
+                <button
+                  type="button"
+                  className="btn danger grow"
+                  onClick={() => {
+                    const what = deleting;
+                    setDeleting(null);
+                    if (what === "selected") void deleteMany(chosen.map((c) => c.id));
+                    else void clearAll();
+                  }}
+                >
+                  네, 지울게요
                 </button>
-                <button type="button" className="btn grow" onClick={() => setClearing(false)}>
+                <button type="button" className="btn grow" onClick={() => setDeleting(null)}>
                   그만두기
                 </button>
               </div>
             </div>
           )}
-          <div className="stack">
+          <div className="stack pick-list">
             {live.map((c) => (
               <CandidateRow
                 key={c.id}
@@ -428,23 +449,18 @@ export default function PickPage() {
               />
             ))}
           </div>
-          {/* 목록 아래: 덜 쓰는 일(사진 더 가져오기, 목록 모두 비우기) */}
-          <div className="list-foot">
-            {loadingImages ? (
-              <Working>상품 사진을 더 가져오는 중이에요. 화면을 닫아도 돼요.</Working>
-            ) : (
-              live.some((c) => c.images.length <= 1) && (
+          {/* 목록 아래: 덜 쓰는 일(사진 더 가져오기) */}
+          {(loadingImages || live.some((c) => c.images.length <= 1)) && (
+            <div className="list-foot">
+              {loadingImages ? (
+                <Working>상품 사진을 더 가져오는 중이에요. 화면을 닫아도 돼요.</Working>
+              ) : (
                 <button type="button" className="btn small ghost" onClick={() => void moreImages()}>
                   사진 더 가져오기
                 </button>
-              )
-            )}
-            {!clearing && (
-              <button type="button" className="btn small ghost" onClick={() => setClearing(true)}>
-                목록 모두 비우기
-              </button>
-            )}
-          </div>
+              )}
+            </div>
+          )}
         </section>
       )}
       {pick && pick.job?.status === "done" && live.length === 0 && removed.length === 0 && !(pick.orders?.length) && (

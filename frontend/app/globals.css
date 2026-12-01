@@ -262,10 +262,61 @@ textarea { min-height: 96px; }
 .sticky-actions > .inner > span:first-child { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .sticky-actions .btn { white-space: nowrap; }
 
-/* 고르기 목록 위 한 줄(전체 선택 체크 칸 · 몇 개 골랐는지 · 고른 것 빼기)과 목록 아래 덜 쓰는 단추 줄 */
-.list-tools { display: flex; align-items: center; gap: 12px; margin: 8px 0 12px; padding: 0 12px; flex-wrap: wrap; }
-.select-all { display: inline-flex; align-items: center; gap: 10px; min-height: var(--tap); font-weight: 600; cursor: pointer; }
-.select-all input[type="checkbox"] { width: 22px; height: 22px; min-height: 0; margin: 0; }
-.list-tools .btn { margin-left: auto; }
+/* ---- 고르기 목록(휴대폰 장바구니 모양, 2026-12-01 사용자) ----
+   목록 위 고정 줄: [☑ 전체선택 (3/10)]            선택삭제 | 전체삭제
+   위 막대(약 65px) 바로 아래에 붙어서 목록을 내려도 보인다. */
+.list-tools {
+  position: sticky; top: 65px; z-index: 5;
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin: 8px -16px 12px; padding: 0 16px 0 29px; /* 체크 칸이 카드 체크 칸과 같은 줄에 오게 */
+  background: var(--bg); border-bottom: 1px solid var(--line);
+}
+.select-all { display: inline-flex; align-items: center; gap: 12px; min-height: var(--tap); font-weight: 600; cursor: pointer; }
+.select-all input[type="checkbox"], .cand-check input[type="checkbox"] { width: 22px; height: 22px; min-height: 0; margin: 0; flex: none; accent-color: var(--accent); }
+.list-tools-actions { display: inline-flex; align-items: center; }
+.text-btn {
+  min-height: var(--tap); padding: 0 10px; border: 0; background: none; font: inherit; font-size: 0.92rem;
+  color: var(--text); cursor: pointer;
+}
+.text-btn:disabled { color: var(--muted); opacity: 0.6; cursor: default; }
+.list-tools-actions .divider { width: 1px; height: 14px; background: var(--line); }
 .list-foot { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
 .list-foot .btn { color: var(--muted); }
+
+/* 고른 물건 카드(components/pdd/CandidateRow.tsx) */
+.card.cand { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.card.cand.checked { border-color: var(--accent); }
+.cand-head { display: flex; align-items: flex-start; gap: 4px; }
+.cand-check { flex: 1; min-width: 0; display: flex; align-items: flex-start; gap: 12px; cursor: pointer; }
+.cand-check input[type="checkbox"] { margin-top: 2px; }
+.cand-title { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.cand-name {
+  font-weight: 600; line-height: 1.35;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.cand-price strong { font-size: 1.05rem; }
+.cand-price .muted { font-size: 0.88rem; }
+.cand-remove {
+  flex: none; width: var(--tap); height: var(--tap); margin: -10px -8px 0 0;
+  border: 0; background: none; color: var(--muted); font-size: 1.1rem; cursor: pointer; border-radius: 50%;
+}
+.cand-remove:active { background: var(--line); }
+.cand-photos, .cand-choice, .cand-foot { padding-left: 34px; } /* 체크 칸 너비만큼 들여서 이름과 줄을 맞춘다 */
+.cand-choice { display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: end; }
+.cand-choice .field { margin-top: 0; min-width: 0; }
+.field-label { margin: 0 0 6px; font-weight: 600; font-size: 0.95rem; }
+.stepper { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.stepper button {
+  width: var(--tap); height: var(--tap); border: 0; background: var(--surface); color: var(--text);
+  font-size: 1.2rem; cursor: pointer;
+}
+.stepper button:disabled { color: var(--muted); opacity: 0.5; cursor: default; }
+.stepper output { min-width: 36px; text-align: center; font-weight: 600; }
+.cand-foot { display: flex; flex-direction: column; gap: 2px; }
+.cand-link { align-self: flex-start; min-height: 36px; display: inline-flex; align-items: center; color: var(--accent); text-decoration: none; font-size: 0.92rem; }
+
+/* 넓은 화면(태블릿·PC): 고르기 화면을 넓히고 카드를 두 줄로 */
+@media (min-width: 900px) {
+  .page:has(.pick-list) { max-width: 960px; }
+  .stack.pick-list { display: grid; grid-template-columns: 1fr 1fr; align-items: start; }
+}
