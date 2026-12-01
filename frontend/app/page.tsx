@@ -6,7 +6,7 @@ import PushSetup from "../components/PushSetup";
 import { api, type HomeItem, type HomeState } from "../lib/api";
 
 // 처음 화면(2026-11-29 사용자: 어머니가 알아보기 쉽게 필요한 것만).
-// 위에서부터 인사 → 막힘 알림 → 할 일(서버가 순서를 정함) → 도우미가 하는 중(접힘) → 배송 중인 상자 → 알림 켜기(2026-12-01 사용자: '오늘 할 일 N개'·[물건 고르러 가기] 뺌, '지금 할 일'→'할 일'). 로그아웃은 맨 위 오른쪽(AppBar, 2026-11-29 사용자).
+// 위에서부터 인사 → 막힘 알림 → 할 일(서버가 순서를 정함) → 도우미가 하는 중(접힘) → 알림 켜기(2026-12-01 사용자: '오늘 할 일 N개'·[물건 고르러 가기]·'배송 중인 상자' 칸 뺌, '지금 할 일'→'할 일'. 상자 소식은 할 일 카드와 [배송내역] 탭). 로그아웃은 맨 위 오른쪽(AppBar, 2026-11-29 사용자).
 // 기능별 할 일은 각 담당이 /api/home에 등록한다.
 
 // 맨 위(가장 먼저 할) 카드만 주 단추. '할 일' 배지는 제목 앞에 붙이지 않는다(디자인 점검: 모든 카드에 같은 배지라 뜻이 없음).
@@ -45,8 +45,6 @@ export default function Home() {
 
   const todos = home?.items.filter((i) => i.level !== "wait") ?? [];
   const waiting = home?.items.filter((i) => i.level === "wait") ?? [];
-  const shipping = home?.shipping;
-  const coming = shipping ? shipping.waiting + shipping.in_warehouse + shipping.to_korea : 0;
 
   return (
     <main>
@@ -83,31 +81,6 @@ export default function Home() {
               ))}
             </div>
           </details>
-        </section>
-      )}
-
-      {shipping && coming > 0 && (
-        <section className="section">
-          <Link href="/shipments" className="card link-card">
-            <strong>배송 중인 상자 {coming}개</strong>
-            {shipping.boxes && shipping.boxes.length > 0 ? (
-              shipping.boxes.map((box) => (
-                <span key={box.id} className="card-sub">
-                  {box.name} — {box.text}
-                </span>
-              ))
-            ) : (
-              <span className="card-sub">
-                {[
-                  shipping.waiting > 0 && `창고 도착 기다림 ${shipping.waiting}개`,
-                  shipping.in_warehouse > 0 && `창고에 있음 ${shipping.in_warehouse}개`,
-                  shipping.to_korea > 0 && `한국으로 오는 중 ${shipping.to_korea}개`,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              </span>
-            )}
-          </Link>
         </section>
       )}
 
