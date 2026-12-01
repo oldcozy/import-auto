@@ -359,16 +359,8 @@ export default function PickPage() {
               )}
             </button>
           </div>
-          <div className="req-cart">
-            <button
-              type="button"
-              className="text-btn"
-              disabled={starting || picking || Boolean(pickBlock)}
-              onClick={() => void importCart()}
-            >
-              핀둬둬 장바구니에서 불러오기 ›
-            </button>
-          </div>
+          {/* [핀둬둬 장바구니에서 불러오기]는 숨김(2026-12-01): 핀둬둬 웹에 장바구니 메뉴가 없어져 읽을 수 없다(11-27에는 됐음).
+              결제는 앱 찜으로 한다. importCart·pdd_cart_import 코드는 남겨 둔다(웹 장바구니가 돌아오면 다시 켬). */}
         </form>
       )}
 
