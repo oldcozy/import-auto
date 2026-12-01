@@ -379,40 +379,28 @@ export default function PickPage() {
               고른 물건
             </h2>
           </div>
-          <div className="actions">
-            <button type="button" className="btn small grow" onClick={() => setSelected(new Set(live.map((c) => c.id)))}>
+          {/* 목록 위 한 줄: 전체 선택(체크 칸) · 몇 개 골랐는지 · 고른 것 지우기(2026-12-01 사용자: 쓰기 편하게) */}
+          <div className="list-tools">
+            <label className="select-all">
+              <input
+                type="checkbox"
+                checked={chosen.length > 0 && chosen.length === live.length}
+                ref={(el) => {
+                  if (el) el.indeterminate = chosen.length > 0 && chosen.length < live.length;
+                }}
+                onChange={(e) => setSelected(e.target.checked ? new Set(live.map((c) => c.id)) : new Set())}
+              />
               전체 선택
-            </button>
-          </div>
-          <details className="more plain">
-            <summary>선택 해제·지우기·사진 더 보기</summary>
-            <div className="actions">
-              <button type="button" className="btn small grow" onClick={() => setSelected(new Set())}>
-                선택 해제
+            </label>
+            <span className="muted">
+              {live.length}개 중 {chosen.length}개
+            </span>
+            {chosen.length > 0 && (
+              <button type="button" className="btn small ghost danger" onClick={() => void deleteMany(chosen.map((c) => c.id))}>
+                고른 {chosen.length}개 빼기
               </button>
-              {chosen.length > 0 && (
-                <button type="button" className="btn small danger grow" onClick={() => void deleteMany(chosen.map((c) => c.id))}>
-                  선택 삭제({chosen.length}개)
-                </button>
-              )}
-              {!clearing && (
-                <button type="button" className="btn small ghost grow" onClick={() => setClearing(true)}>
-                  모두 비우기
-                </button>
-              )}
-            </div>
-            {loadingImages ? (
-              <Working>상품 사진을 더 가져오는 중이에요. 화면을 닫아도 돼요.</Working>
-            ) : (
-              live.some((c) => c.images.length <= 1) && (
-                <div className="actions">
-                  <button type="button" className="btn small ghost grow" onClick={() => void moreImages()}>
-                    사진 더 가져오기
-                  </button>
-                </div>
-              )
             )}
-          </details>
+          </div>
           {clearing && (
             <div className="notice warn" role="alert">
               <p>목록의 {live.length + removed.length}개를 모두 지울까요? 결제한 주문은 지워지지 않아요.</p>
@@ -439,6 +427,23 @@ export default function PickPage() {
                 loadingImages={(state?.images_pending ?? []).includes(c.id)}
               />
             ))}
+          </div>
+          {/* 목록 아래: 덜 쓰는 일(사진 더 가져오기, 목록 모두 비우기) */}
+          <div className="list-foot">
+            {loadingImages ? (
+              <Working>상품 사진을 더 가져오는 중이에요. 화면을 닫아도 돼요.</Working>
+            ) : (
+              live.some((c) => c.images.length <= 1) && (
+                <button type="button" className="btn small ghost" onClick={() => void moreImages()}>
+                  사진 더 가져오기
+                </button>
+              )
+            )}
+            {!clearing && (
+              <button type="button" className="btn small ghost" onClick={() => setClearing(true)}>
+                목록 모두 비우기
+              </button>
+            )}
           </div>
         </section>
       )}

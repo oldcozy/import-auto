@@ -261,3 +261,11 @@ textarea { min-height: 96px; }
 .sticky-actions > .inner { align-items: center; }
 .sticky-actions > .inner > span:first-child { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .sticky-actions .btn { white-space: nowrap; }
+
+/* 고르기 목록 위 한 줄(전체 선택 체크 칸 · 몇 개 골랐는지 · 고른 것 빼기)과 목록 아래 덜 쓰는 단추 줄 */
+.list-tools { display: flex; align-items: center; gap: 12px; margin: 8px 0 12px; padding: 0 12px; flex-wrap: wrap; }
+.select-all { display: inline-flex; align-items: center; gap: 10px; min-height: var(--tap); font-weight: 600; cursor: pointer; }
+.select-all input[type="checkbox"] { width: 22px; height: 22px; min-height: 0; margin: 0; }
+.list-tools .btn { margin-left: auto; }
+.list-foot { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; margin: 12px 0; }
+.list-foot .btn { color: var(--muted); }
