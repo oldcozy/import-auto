@@ -211,3 +211,14 @@ def test_import_does_not_link_unwished(ready, sent):
     assert "wish_linked" not in r.json()
     with SessionLocal() as s:
         assert s.get(models.Candidate, c1["id"]).status == "new"
+
+
+def test_wish_url_follows_logged_in_home(monkeypatch, tmp_path):
+    """찜 목록은 로그인해 둔 PDD_HOME 쪽으로 연다. PDD_HOME은 환경 변수, 없으면 .env에서 읽는다(2026-12-01 노트북: yangkeduo만 로그인)."""
+    monkeypatch.setattr(pdd_jobs, "PDD_HOME", "https://mobile.yangkeduo.com")
+    assert pdd_jobs.wish_url() == "https://mobile.yangkeduo.com/likes.html"
+    monkeypatch.setenv("PDD_HOME", "https://mobile.yangkeduo.com")
+    assert pdd_jobs._home(pdd_jobs._env_value("PDD_HOME")) == "https://mobile.yangkeduo.com"
+    monkeypatch.delenv("PDD_HOME")
+    monkeypatch.setenv("PDD_HOME", "")
+    assert pdd_jobs._home("https://evil.example.com") == pdd_jobs.DEFAULT_HOME

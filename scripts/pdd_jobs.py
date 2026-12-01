@@ -22,6 +22,7 @@ import re
 import urllib.error
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 
@@ -61,7 +62,21 @@ def _other_home(home: str) -> str:
     return f"https://mobile.{other}"
 
 
-PDD_HOME = _home(os.environ.get("PDD_HOME"))
+def _env_value(name: str) -> str | None:
+    """환경 변수, 없으면 저장소 루트 .env의 값(노트북 연결기는 작업 스케줄러로 켜져 환경 변수를 따로 안 준다)."""
+    if os.environ.get(name):
+        return os.environ[name]
+    env_file = Path(__file__).resolve().parent.parent / ".env"
+    try:
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if line.startswith(f"{name}="):
+                return line.split("=", 1)[1].strip()
+    except OSError:
+        pass
+    return None
+
+
+PDD_HOME = _home(_env_value("PDD_HOME"))
 PDD_OTHER_HOME = _other_home(PDD_HOME)
 
 
@@ -1248,8 +1263,8 @@ Aside 브라우저의 현재 프로필(사람이 이미 로그인함)로 이 주
 
 
 def wish_url() -> str:
-    """웹 Wishlist 주소. 사용자가 확인한 주소는 mobile.pinduoduo.com/likes.html이다(로그인 안 됐으면 지시문이 다른 도메인을 쓰게 한다)."""
-    return f"https://mobile.pinduoduo.com{WISH_PATH}"
+    """웹 Wishlist 주소. 로그인해 둔 PDD_HOME 쪽으로 연다(2026-12-01 노트북: yangkeduo에만 로그인돼 있어 pinduoduo로 열면 로그인 화면)."""
+    return f"{PDD_HOME}{WISH_PATH}"
 
 
 def wish_prompt() -> str:
