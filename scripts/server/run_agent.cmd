@@ -6,7 +6,9 @@ cd /d "%~dp0..\.."
 set AGENT_SERVER=http://127.0.0.1:8100
 set PYTHONUTF8=1
 rem 연결기 번호 파일(배포가 이 번호로 끄고 다시 켜졌는지 본다, PowerShell 없이)
-set AGENT_PID_FILE=%LOCALAPPDATA%\import-auto\agent.pid
+rem 고정 경로(배포 러너가 WSL에서 /mnt/c/ProgramData/... 로 바로 읽는다. %LOCALAPPDATA%는 러너에서 못 풀었음, 2026-12-02)
+set AGENT_PID_FILE=%ProgramData%\infra-deploy\ruda-agent.pid
+if not exist "%ProgramData%\infra-deploy" mkdir "%ProgramData%\infra-deploy"
 if not exist "%LOCALAPPDATA%\import-auto" mkdir "%LOCALAPPDATA%\import-auto"
 :loop
 echo %date% %time% 연결기 시작>> "%LOCALAPPDATA%\import-auto\agent.log"

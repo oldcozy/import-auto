@@ -128,5 +128,5 @@ def test_serve_exits_when_newer_agent_took_over(tmp_path, monkeypatch):
 
 def test_run_agent_cmd_sets_pid_file_and_stops_on_superseded():
     cmd = (SCRIPT.parent / "server" / "run_agent.cmd").read_text(encoding="utf-8")
-    assert r"set AGENT_PID_FILE=%LOCALAPPDATA%\import-auto\agent.pid" in cmd
+    assert r"set AGENT_PID_FILE=%ProgramData%\infra-deploy\ruda-agent.pid" in cmd
     assert "if %errorlevel%==3 (" in cmd and "exit /b 0" in cmd
