@@ -87,3 +87,13 @@ wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app
 ## 확인
 - 처음 화면에 'PC가 꺼져 있어요'가 없으면 연결기가 붙은 것이다.
 - 관리자(아들) 휴대폰에서도 [알림 켜기]를 한다. 연결기 꺼짐, 로그인 풀림, 확인 필요 알림은 관리자에게 간다.
+
+## Access 예외: 앱 정보·아이콘·sw.js (2026-12-01)
+- 안드로이드 크롬은 설치([홈 화면에 추가]) 전에 `manifest.webmanifest`와 아이콘을 **쿠키 없이** 받는다. Access가 입구로 돌려보내면 설치 단추가 안 나온다.
+- Access 앱 `ruda-public`(정책 `public-files`, Bypass, 모든 사람): `ruda.oldcozy.com/manifest.webmanifest`, `/icon-*`, `/sw.js`. 나머지 화면·API는 그대로 `ruda`(ruda-allow)가 막는다.
+- 확인: 쿠키 없이 `curl -s -o /dev/null -w "%{http_code}" https://ruda.oldcozy.com/icon-192.png` → 200, `/pick` → 302.
+
+## 연결기가 서버에 못 닿을 때 (2026-12-01)
+- 화면에 'PC가 꺼져 있어요'인데 노트북은 켜져 있고 `curl -s -m 5 http://127.0.0.1:8100/api/health`가 응답이 없으면, WSL ↔ Windows 중계(virtioproxy)가 꼬인 것이다(백엔드 컨테이너 IP로는 응답함).
+- `wsl --shutdown` → `wsl -d Ubuntu --exec /bin/true`. 써봄도 1분쯤 같이 꺼졌다 켜진다.
+- 그 사이 '진행 중'으로 남은 작업은 60분 뒤 저절로 정리된다.
