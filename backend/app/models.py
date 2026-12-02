@@ -99,7 +99,7 @@ class Order(Base):
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     purpose: Mapped[str] = mapped_column(String(20), default="personal")
     # 1단계는 이미 결제한 주문을 적으므로 paid가 기본.
-    # 나중: draft(후보) → approved(승인) → paying → paid / needs_check(결과 모름) / failed
+    # 그 밖: cancelled, no_tracking. approved·paying·needs_check·failed는 옛 결제 흐름(2026-12-02 지움)이 남긴 값일 수 있다
     status: Mapped[str] = mapped_column(String(20), default="paid")
     pdd_order_no: Mapped[str] = mapped_column(String(50), default="", index=True)  # 엑셀 V열
     carrier: Mapped[str] = mapped_column(String(50), default="")  # 중국 택배사
@@ -197,7 +197,7 @@ class PddSettings(Base):
     pick_prompt: Mapped[str] = mapped_column(Text, default="")  # 최근 요청사항(다음에 다시 쓰기)
     # 고르기 기본 기준(사람이 고친 글). 비어 있으면 코드의 기본 문구(pdd 담당 DEFAULT_PICK_CRITERIA)를 쓴다.
     pick_criteria: Mapped[str] = mapped_column(Text, default="", server_default="")
-    # Aside가 Pay Now까지 누를지. 꺼져 있으면 결제 화면 대조까지만 하고 멈춘다.
+    # (안 씀) 옛 Aside 결제 스위치. 결제 흐름은 2026-12-02에 지웠고 칸만 남았다.
     auto_pay: Mapped[bool] = mapped_column(default=False, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
 

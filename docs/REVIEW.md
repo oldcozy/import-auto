@@ -4,16 +4,16 @@
 고친 것은 줄 끝에 `→ 고침(커밋)`을 적는다.
 
 ## 1. 먼저 고칠 것 (안전·오동작)
-1. **옛 Pay Now 흐름이 살아 있음**(확인). 실패한 옛 고르기 주문의 상세에 [다시 결제하기](`RetryPay`, `orders/[id]/page.tsx:114`, `PickOrders.tsx:74`) → `POST /orders/{id}/retry-pay`(`pdd/checkout.py:317`) → 연결기 `pdd_pay`. 고르기 설정의 `auto_pay` 스위치도 남음. `POST /picks/{id}/checkout`은 화면에서 못 닿음(`setConfirming(true)` 없음).
+1. **옛 Pay Now 흐름이 살아 있음**(확인) → 고침(45fb05c, 태그 before-pay-removal). 실패한 옛 고르기 주문의 상세에 [다시 결제하기](`RetryPay`, `orders/[id]/page.tsx:114`, `PickOrders.tsx:74`) → `POST /orders/{id}/retry-pay`(`pdd/checkout.py:317`) → 연결기 `pdd_pay`. 고르기 설정의 `auto_pay` 스위치도 남음. `POST /picks/{id}/checkout`은 화면에서 못 닿음(`setConfirming(true)` 없음).
    - 지울 때 주의: `wish.py`가 `checkout.usd_per_cny`를 쓰고, `checkout.pick_extras`가 고르기 화면에 `spend`·`orders`를 붙이고, `pdd/routes.py`가 `pay_retryable`을 쓴다. 환율·`spend_out`을 먼저 옮긴다.
-2. **단계 글을 못 읽으면 '출고됨'으로 넘어감**(확인, `asap/status.py` `stage_of`). 에이셉은 입고대기 때부터 한국 운송장을 붙여 두고, 상태는 뒤로 안 간다.
+2. **단계 글을 못 읽으면 '출고됨'으로 넘어감** → 고침(9c77cd6) (확인, `asap/status.py` `stage_of`). 에이셉은 입고대기 때부터 한국 운송장을 붙여 두고, 상태는 뒤로 안 간다.
 3. **시간 초과된 Aside 작업이 계속 돎**(확인: `aside session stop` 호출 없음, `agent.py:114`, `pdd_jobs.py:137`). 다음 작업과 같은 프로필에서 겹친다. 세션 id도 결과에 없다.
 4. **찜 확인(`pdd_wish_check`)이 AI 세션**. Wishlist에는 Checkout·Pay Now가 있고 '누르지 마'는 지시문뿐. `pdd_images`처럼 repl 스크립트로 읽으면 코드로 보장된다. `pdd_import`(My Orders의 결제 단추), `pdd_fill`(판매자 글이 로그인된 세션에)도 같은 종류.
-5. **결제 직후 같은 물건을 또 살 수 있음**(확인). 어머니에게 [지금 가져오기]가 숨겨져 있어(`ImportPanel.tsx:123`) 다음 자동 가져오기(하루 3번)까지 '찜됨'으로 남는다.
+5. **결제 직후 같은 물건을 또 살 수 있음**(확인) → [앱에서 결제했어요] 단추(23d86d2, 실제 화면 확인 남음). 어머니에게 [지금 가져오기]가 숨겨져 있어(`ImportPanel.tsx:123`) 다음 자동 가져오기(하루 3번)까지 '찜됨'으로 남는다.
 6. **다시 사는 물건이 결제 전에 '샀어요'로**(가능성). `imports.merge_orders`가 새 주문과 다시 읽은 옛 주문을 모두 `wish.link_wished`에 넘긴다(`imports.py:557`).
 7. **시각 9시간 어긋남**(확인). `created_at`·`updated_at`은 `func.now()`(SQLite UTC), `claimed_at`·`finished_at`·`applied_at`은 `datetime.now()`(KST). 섞어 비교하는 곳: `_tracking_late`(`pdd/routes.py:150`), `order_day`(`status.py`), `previous_ship_method`(`service.py:181`).
-8. **서버가 다시 켜지면 잊는 것**(확인). `agent/routes._last_seen`(잘못된 'PC 꺼짐' 알림), `asap/routes._told`(알림 반복), `schedule._done`(다시 켤 때마다 그날 자동 가져오기·상태 읽기가 한 번 더). 자동 배포로 다시 켜는 일이 잦아졌다.
-9. **작업 오류 원인이 안 남음**(확인, `agent.py:155`: 예외 종류 이름만).
+8. **서버가 다시 켜지면 잊는 것**(확인) → `schedule._done`만 고침(8af14c5), 나머지 남음. `agent/routes._last_seen`(잘못된 'PC 꺼짐' 알림), `asap/routes._told`(알림 반복), `schedule._done`(다시 켤 때마다 그날 자동 가져오기·상태 읽기가 한 번 더). 자동 배포로 다시 켜는 일이 잦아졌다.
+9. **작업 오류 원인이 안 남음** → 고침(530c396) (확인, `agent.py:155`: 예외 종류 이름만).
 10. 연결기: 가져가기 응답이 끊기면 60분 묶임, 작업 중 신호 없음, 늦은 결과는 `accepted:false`로 흔적 없이 버려짐(`agent.py:165`). 새 연결기가 떠도 옛 것이 작업 중이면 겹침(`superseded()`는 작업 사이에만).
 11. `aside repl` 120초 고정인데 더 긴 일을 시킴(가능성, `asap_jobs.py:505,956,1067,571`). 상자가 여럿이면 상태 읽기 전체가 실패.
 12. 상태 읽기가 조용히 실패(`asap_jobs.py:836`: 줄 맞추기가 깨지면 전부 `found:false`인데 작업은 done).
@@ -22,7 +22,7 @@
 15. `PDD_HOME` 값이 이상하면 조용히 기본값(`pdd_jobs.py:46`). `run_agent.cmd`는 도는 중 파일이 바뀌면 깨질 수 있고, `.venv`가 아닌 PATH의 python을 쓰고, 기록 파일이 무한히 커진다.
 
 ## 2. 화면 (어머니가 쓰기 편하게)
-1. 홈 카드 '결제됐는지 확인할 물건'이 `/orders`로 가는데 기본 거르기가 '신청함'이라 안 보임(확인, `pdd/todo.py:97`).
+1. → 고침(d6d3f1a, 가져오기 알림과 주소 바뀔 때 거르기도). 홈 카드 '결제됐는지 확인할 물건'이 `/orders`로 가는데 기본 거르기가 '신청함'이라 안 보임(확인, `pdd/todo.py:97`).
 2. 단계 표시가 배송내역에만. 주문 상세는 배지뿐이고 상자 링크 없음(`orders/[id]:16`). 상자 화면은 신청 전 단계가 안 보임(`Steps.tsx:26`). 에이셉 '무게측정'은 어머니에게 안 보임.
 3. 같은 것을 다르게 부름: '자동 도우미가 잠시 쉬고 있어요'/'PC가 꺼져 있어요', '배송비 결제 대기'/'배송비', '주문'/'물건'.
 4. 상자 안 주문 카드 제목이 핀둬둬 주문번호(`bundles/[id]:132`).

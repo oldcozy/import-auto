@@ -585,7 +585,7 @@ def handle_import_result(session: Session, job: models.Job, status: str, result:
     """한 묶음(작업)이 끝나면 이어 읽기를 줄 세우고, 마지막 묶음에서만 알림·찾기·영문 이름·품목 채우기를 한다.
     합치기는 receive_import에서 이미 했다."""
     if status != "done":
-        stopped(session, job, status, result, "가져오기", "/orders")
+        stopped(session, job, status, result, "가져오기", "/orders?filter=all")
         return
     mark_no_tracking(session, job)
     payload = jobs.loads(job.payload)
@@ -599,11 +599,11 @@ def handle_import_result(session: Session, job: models.Job, status: str, result:
     auto = bool(payload.get("auto"))
     if tracking:
         common.tell(session, job.owner_id, f"트래킹 넘버 {tracking}건이 들어왔어요", f"새 주문 {created}건도 함께 가져왔어요."
-                    if created else "구매 목록에서 볼 수 있어요.", "/orders")
+                    if created else "구매 목록에서 볼 수 있어요.", "/orders?filter=all")
     elif not auto:  # 자동 가져오기에서 새것이 없으면 조용히 둔다
-        common.tell(session, job.owner_id, "가져오기가 끝났어요", f"새 주문 {created}건", "/orders")
+        common.tell(session, job.owner_id, "가져오기가 끝났어요", f"새 주문 {created}건", "/orders?filter=all")
     elif created:
-        common.tell(session, job.owner_id, "새 주문을 가져왔어요", f"새 주문 {created}건", "/orders")
+        common.tell(session, job.owner_id, "새 주문을 가져왔어요", f"새 주문 {created}건", "/orders?filter=all")
     owner = session.get(models.User, job.owner_id)
     if owner is not None:
         if has_unmatched(session, job.owner_id):

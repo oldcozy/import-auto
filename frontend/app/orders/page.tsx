@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useEffect, useState } from "react";
 import ImportPanel from "../../components/pdd/ImportPanel";
 import { displayName, wonText } from "../../components/pdd/names";
 import { PURPOSE_LABEL, pddApi, type ImportState, type Order, type OrderCounts, type OrderFilter } from "../../lib/api";
@@ -52,7 +53,16 @@ function itemCount(order: Order): number {
   return order.items.reduce((sum, item) => sum + item.qty, 0);
 }
 
+// useSearchParams는 Suspense 안에서 써야 한다(Next 빌드 규칙)
 export default function OrdersPage() {
+  return (
+    <Suspense fallback={null}>
+      <Orders />
+    </Suspense>
+  );
+}
+
+function Orders() {
   // 기본은 '신청함'(2026-12-01 사용자, 0건이면 아래에서 '전체'로 돌아간다)
   const [filterKey, setFilterKey] = useState<FilterKey>("applied");
   const [counts, setCounts] = useState<OrderCounts | null>(null);
@@ -64,14 +74,15 @@ export default function OrdersPage() {
   const [reload, setReload] = useState(0);
   const [isAdmin, setIsAdmin] = useState(false);
 
-  // 처음 화면 할 일에서 /orders?filter=missing 처럼 들어오면 그 거르기로 연다
+  // 처음 화면 할 일·알림에서 /orders?filter=missing 처럼 들어오면 그 거르기로 연다.
+  // 이미 구매 목록을 보는 중에 알림으로 들어와도 바뀌게 주소가 바뀔 때마다 본다(2026-12-02)
+  const wanted = useSearchParams().get("filter");
   useEffect(() => {
-    const wanted = new URLSearchParams(window.location.search).get("filter");
     if (wanted && FILTERS.some((f) => f.key === wanted)) {
       setOrders(null);
       setFilterKey(wanted as FilterKey);
     }
-  }, []);
+  }, [wanted]);
   const refresh = useCallback(() => setReload((n) => n + 1), []);
   // ImportPanel이 상태를 읽을 때마다 부른다. 바뀌지 않는 함수여야 ImportPanel이 다시 읽기를 반복하지 않는다
   const handleImportState = useCallback((s: ImportState) => setIsAdmin(s.is_admin), []);
