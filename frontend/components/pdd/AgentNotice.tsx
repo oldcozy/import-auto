@@ -21,10 +21,13 @@ export const STOPPED_TEXT = "잠시 멈췄어요.";
 
 export function JobStopped({ job, what, isAdmin }: { job: AgentJob | null | undefined; what: string; isAdmin: boolean }) {
   if (!job || !["failed", "needs_check"].includes(job.status)) return null;
+  // 고르기가 보안 확인 등으로 멈췄어도 그 전에 고른 물건은 목록에 남는다(서버가 result.kept에 수를 적음)
+  const kept = typeof job.result?.kept === "number" && job.result.kept > 0 ? job.result.kept : 0;
   return (
     <div className="notice error" role="alert">
       <p>
         {what}가 {STOPPED_TEXT}
+        {kept > 0 && ` 그 전에 고른 ${kept}개는 아래에 있어요.`}
       </p>
       {isAdmin && <p className="muted">관리자용: {job.admin_detail || job.message}</p>}
     </div>

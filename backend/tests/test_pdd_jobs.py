@@ -159,6 +159,28 @@ def test_pick_stops_on_login_or_security(aside, stage):
     assert out["result"]["stage"] == stage
 
 
+def test_security_stop_keeps_kind_text_and_partial_candidates(aside):
+    """보안 확인으로 멈추면 종류(qr 등)·화면 글을 관리자용으로 남기고, 그 전에 읽은 후보도 같이 보낸다(2026-12-02 실제: QR 인증)."""
+    cands = [{"url": "https://mobile.yangkeduo.com/goods.html?goods_id=1", "title": "t"}]
+    answer = json.dumps({"stage": "security", "check": "qr", "check_text": "请使用拼多多APP\n扫码验证" + "가" * 200,
+                         "candidates": cands}, ensure_ascii=False)
+    aside.scenario(exec=[receipt(answer)])
+    out = run(FakeApi(pick_job()), aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == "security" and out["result"]["need_admin"] is True
+    assert out["result"]["check"] == "qr" and out["result"]["candidates"] == cands
+    assert out["result"]["check_text"].startswith("请使用拼多多APP 扫码验证") and len(out["result"]["check_text"]) == 80
+    assert "QR" in out["message"] and "앱으로 찍어" in out["message"] and "화면 글: 请使用拼多多APP" in out["message"]
+    prompt = aside.calls()[0]["argv"][-1]
+    assert "QR 코드를 앱으로 찍는 인증" in prompt and '"check"' in prompt and "그때까지 다 읽은 상품" in prompt
+
+
+def test_security_stop_without_details_uses_general_message(aside):
+    aside.scenario(exec=[receipt(json.dumps({"stage": "security", "check": "이상한 값", "check_text": 3}))])
+    out = run(FakeApi(pick_job()), aside.bin)
+    assert out["status"] == "failed" and "check" not in out["result"] and "candidates" not in out["result"]
+    assert "퍼즐 맞추기나 휴대폰 앱으로 QR 찍기" in out["message"]
+
+
 def test_pick_aside_not_completed_or_garbage(aside):
     aside.scenario(exec=[receipt("", outcome="timeout")])
     assert run(FakeApi(pick_job()), aside.bin)["status"] == "failed"

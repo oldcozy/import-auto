@@ -240,10 +240,12 @@ def clean_candidates(raw: object, limit: int) -> tuple[list[dict], int]:
     return kept, dropped
 
 
-def stopped(session: Session, job: models.Job, status: str, result: dict, what: str, url: str) -> None:
-    """작업이 멈췄을 때 주인에게 알린다. 로그인·보안 확인이면 관리자에게 알렸다고 말한다(관리자 알림은 공용 jobs가 보냄)."""
+def stopped(session: Session, job: models.Job, status: str, result: dict, what: str, url: str, kept: int = 0) -> None:
+    """작업이 멈췄을 때 주인에게 알린다. 로그인·보안 확인이면 관리자에게 알렸다고 말한다(관리자 알림은 공용 jobs가 보냄).
+    kept: 멈추기 전에 목록에 남긴 후보 수(고르기)."""
     if result.get("need_admin"):
-        common.tell(session, job.owner_id, f"{what}가 멈췄어요", common.NEED_ADMIN, url)
+        left = f" 그 전에 고른 {kept}개는 목록에 있어요." if kept else ""
+        common.tell(session, job.owner_id, f"{what}가 멈췄어요", common.NEED_ADMIN + left, url)
     elif status == "needs_check":
         common.tell(session, job.owner_id, f"{what} 확인이 필요해요", "확인이 필요해서 멈췄어요.", url)
     else:
@@ -252,14 +254,9 @@ def stopped(session: Session, job: models.Job, status: str, result: dict, what: 
         common.notify_admins_once(session, f"{what}가 멈췄어요", job.message or job.kind)
 
 
-def handle_pick_result(session: Session, job: models.Job, status: str, result: dict) -> None:
-    pick = session.scalar(select(models.PickRequest).where(models.PickRequest.job_id == job.id))
-    if pick is None or pick.owner_id != job.owner_id:
-        return
-    if status != "done":
-        stopped(session, job, status, result, "고르기", "/pick")
-        return
-    kept, dropped = clean_candidates(result.get("candidates"), MAX_CANDIDATES * 3)
+def save_candidates(session: Session, pick: models.PickRequest, job: models.Job, raw: object) -> tuple[int, int]:
+    """연결기가 보낸 후보를 걸러 목록에 넣는다. (넣은 수, 버린 수)."""
+    kept, dropped = clean_candidates(raw, MAX_CANDIDATES * 3)
     # 다시 고르기: 이미 본 상품(exclude_goods_ids)은 서버에서도 거른다
     exclude = jobs.loads(job.payload).get("exclude_goods_ids")
     exclude = {str(g) for g in exclude} if isinstance(exclude, list) else set()
@@ -270,10 +267,30 @@ def handle_pick_result(session: Session, job: models.Job, status: str, result: d
     kept = fresh[:limit]
     for values in kept:
         session.add(models.Candidate(pick_id=pick.id, owner_id=pick.owner_id, **values))
+    return len(kept), dropped
+
+
+def handle_pick_result(session: Session, job: models.Job, status: str, result: dict) -> None:
+    pick = session.scalar(select(models.PickRequest).where(models.PickRequest.job_id == job.id))
+    if pick is None or pick.owner_id != job.owner_id:
+        return
+    if status != "done":
+        # 로그인·보안 확인으로 멈췄어도 그 전에 다 읽은 후보는 목록에 남긴다(2026-12-02 사용자: 멈추면 다 없어짐)
+        kept = 0
+        if result.get("stage") in ("security", "login") and result.get("candidates"):
+            kept, dropped = save_candidates(session, pick, job, result.get("candidates"))
+            # 후보 원본은 남기지 않는다(이미 표에 들어갔다). 종류·화면 글 같은 관리자용 값은 둔다
+            rest = {k: v for k, v in result.items() if k != "candidates"}
+            job.result = json.dumps({**rest, "kept": kept, "dropped": dropped}, ensure_ascii=False)
+            if kept:
+                job.message = f"{job.message} 그 전에 고른 {kept}개는 목록에 남겼어요."[:2000]
+        stopped(session, job, status, result, "고르기", "/pick", kept)
+        return
+    kept, dropped = save_candidates(session, pick, job, result.get("candidates"))
     # 화면에 보일 요약. 받은 후보 원본은 남기지 않는다(이미 표에 들어갔다).
-    job.result = json.dumps({"stage": "picked", "kept": len(kept), "dropped": dropped}, ensure_ascii=False)
+    job.result = json.dumps({"stage": "picked", "kept": kept, "dropped": dropped}, ensure_ascii=False)
     if kept:
-        common.tell(session, job.owner_id, "고르기가 끝났어요", f"후보 {len(kept)}개를 골랐어요. 뺄 것을 빼고 결제해요.", "/pick")
+        common.tell(session, job.owner_id, "고르기가 끝났어요", f"후보 {kept}개를 골랐어요. 살 것을 체크하고 앱에서 찜해요.", "/pick")
     else:
         common.tell(session, job.owner_id, "고르기가 끝났어요", "조건에 맞는 물건을 찾지 못했어요.", "/pick")
 

@@ -114,6 +114,26 @@ def test_pick_notifications(ready, sent):
     assert job["message"] == common.NEED_ADMIN and "admin_detail" not in job and "Aside" not in job["message"]
 
 
+def test_pick_stopped_by_security_keeps_candidates_read_so_far(ready, sent):
+    """보안 확인으로 멈춰도 그 전에 읽은 후보는 목록에 남는다(2026-12-02 사용자: 멈추면 다 없어짐)."""
+    ready.post("/api/picks", json={"prompt": "가방"})
+    finish(ready, claim(ready, "pdd_pick"), "failed",
+           {"stage": "security", "need_admin": True, "check": "qr", "check_text": "扫码验证", "candidates": [goods(1), goods(2)]},
+           "핀둬둬가 본인 확인을 요청해서 멈췄어요(QR 인증).")
+    state = ready.get("/api/picks/current").json()
+    assert len(state["pick"]["candidates"]) == 2
+    job = state["pick"]["job"]
+    assert job["status"] == "failed" and job["result"]["kept"] == 2 and "candidates" not in job["result"]
+    mine = [s for s in sent if s["user"] != "admins"]
+    assert mine[-1]["title"] == "고르기가 멈췄어요" and "그 전에 고른 2개는 목록에 있어요" in mine[-1]["body"]
+
+
+def test_pick_stopped_for_other_reason_ignores_candidates(ready, sent):
+    ready.post("/api/picks", json={"prompt": "가방"})
+    finish(ready, claim(ready, "pdd_pick"), "failed", {"stage": "aside_error", "candidates": [goods(1)]}, "끝내지 못했어요")
+    assert ready.get("/api/picks/current").json()["pick"]["candidates"] == []
+
+
 def test_admin_sees_technical_detail(client, sent):
     make_user("son", is_admin=True)
     set_profile("son", "p-son")
