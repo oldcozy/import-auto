@@ -358,7 +358,7 @@ def test_status_from_rules():
     today = datetime(2026, 11, 29).date()
     assert match.status_from("", [], None, today) == "applied"
     assert match.status_from("미트레킹 입고대기", [], None, today) == "applied"
-    assert match.status_from("", ["000000000001"], None, today) == "shipped"
+    assert match.status_from("", ["000000000001"], None, today) == "applied"  # 단계 글 없이 운송장만으로는 출고로 안 본다(2026-12-02)
     assert match.status_from("출고완료", [], datetime(2026, 11, 22).date(), today) == "shipped"  # 딱 7일
     assert match.status_from("출고완료", [], datetime(2026, 11, 21).date(), today) == "received"
     assert match.status_from("배송완료", [], None, today) == "received"

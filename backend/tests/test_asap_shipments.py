@@ -168,11 +168,14 @@ def test_no_notice_without_change_and_never_backwards(shipping):
     assert len(notify._sent_for_tests) == count
 
 
-def test_kr_tracking_alone_means_shipped(shipping):
+def test_kr_tracking_alone_does_not_mean_shipped(shipping):
+    """단계 글을 못 읽었으면 한국 운송장이 있어도 상태를 바꾸지 않는다(에이셉은 입고대기 때부터 번호를 붙여 둔다)."""
     client, b = shipping
     client.post("/api/shipments/refresh")
     send(client, claim_status(client)["id"], read(b["id"], state_text="", kr_tracking_nos=["000000000003"]))
-    assert bundle_row(b["id"]).status == "shipped"
+    row = bundle_row(b["id"])
+    assert row.status == "applied" and row.kr_tracking_no == "000000000003"
+    assert sent_titles() == [] or "한국으로 출발했어요" not in sent_titles()
 
 
 def test_read_values_are_filtered(shipping):
@@ -577,7 +580,7 @@ def test_stage_of_rules():
     assert status.stage_of("입고대기", ["000000000021"]) == "applied"
     assert status.stage_of("입고완료", ["000000000021"]) == "arrived"
     assert status.stage_of("출고완료", ["000000000021"]) == "shipped"
-    assert status.stage_of("", ["000000000021"]) == "shipped"
+    assert status.stage_of("", ["000000000021"]) is None  # 운송장만으로는 출고로 보지 않는다
     assert status.stage_of("알 수 없는 글", ["000000000021"]) is None
     assert status.stage_of("", []) is None
 
@@ -590,5 +593,5 @@ def test_match_status_ignores_kr_tracking_when_stage_read():
     today = date(2026, 11, 30)
     assert match.status_from("입고대기", ["000000000021"], None, today) == "applied"
     assert match.status_from("출고완료", ["000000000021"], None, today) == "shipped"
-    assert match.status_from("", ["000000000021"], None, today) == "shipped"
+    assert match.status_from("", ["000000000021"], None, today) == "applied"  # 단계 글 없이 운송장만으로는 출고로 안 본다(2026-12-02)
     assert match.status_from("모르는 글", ["000000000021"], None, today) == "applied"
