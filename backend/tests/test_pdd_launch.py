@@ -142,6 +142,10 @@ def test_import_notifications(ready, sent):
 # ---------------------------------------------------------------- 처음 화면 할 일
 
 
+# 구매 목록 거르기 키(frontend/app/orders/page.tsx의 FilterKey)
+ORDER_FILTERS = ("all", "tracking", "missing", "unbundled", "applied", "received")
+
+
 def todo(client):
     items = client.get("/api/pdd/todo").json()["items"]
     home = [i for i in client.get("/api/home").json()["items"] if i["source"] == "pdd"]
@@ -178,9 +182,9 @@ def test_todo_items(ready, sent):
         s.commit()
     ready.post("/api/pdd/import")
     levels = {i["title"]: (i["level"], i["url"]) for i in todo(ready)}
-    assert levels["결제됐는지 확인할 물건 1개"] == ("warn", "/orders")
+    assert levels["결제됐는지 확인할 물건 1개"] == ("warn", "/orders?filter=all")
     assert levels["영문 이름·품목이 빈 물건 1개"] == ("action", "/orders?filter=missing")
-    assert levels["핀둬둬에서 산 물건을 확인하는 중이에요"] == ("wait", "/orders")
+    assert levels["핀둬둬에서 산 물건을 확인하는 중이에요"] == ("wait", "/orders?filter=all")
     assert not any("트래킹 넘버" in t for t in levels)  # 가져오는 중이면 트래킹 넘버 할 일은 숨김
     finish(ready, claim(ready, "pdd_import"), "done", {"created": 0})
     levels = {i["title"]: i for i in todo(ready)}
@@ -194,6 +198,8 @@ def test_todo_items(ready, sent):
     assert {i["title"]: i for i in todo(ready)}["영문 이름·품목이 빈 물건 1개"]["button"] == "채우러 가기"
     for item in todo(ready):
         assert set(item) <= {"title", "detail", "url", "level", "priority", "button"}
+        # 구매 목록으로 가는 카드는 그 물건이 보이는 거르기를 붙인다(기본 거르기 '신청함'에서는 안 보인다, REVIEW 2-1)
+        assert item["url"] == "/pick" or item["url"].split("?filter=")[1] in ORDER_FILTERS
         assert item["level"] in ("action", "warn", "wait")
 
 

@@ -6,6 +6,8 @@
 - 결제 확인 필요(warn): 옛 [결제하기](2026-12-02에 지움)가 남긴 needs_check 주문서에만. 새로는 생기지 않는다
 - 영문 이름·품목이 빈 주문(action, fill.needs_fields). 자동으로 채운 칸은 따로 확인하지 않는다(2026-11-29 사용자)
 - 트래킹 넘버 없는 결제 주문(wait, 하루 3번 가져오기가 채움)
+카드 주소는 그 물건이 보이는 거르기로 보낸다(구매 목록 기본 거르기는 '신청함'이라 /orders만 주면 안 보일 수 있다).
+거르기 키는 frontend/app/orders/page.tsx의 FilterKey(all·tracking·missing·unbundled·applied·received). 맞는 것이 없으면 all.
 화면 말은 어머니 말로 쓴다(docs/ui-guide.md 화면 말: 자동 도우미, 트래킹 넘버, 상자, 영문 이름·품목). 개인정보는 넣지 않는다.
 """
 
@@ -76,8 +78,9 @@ def pdd_todo(session: Session, user: models.User) -> list[dict]:
         items.append({"title": "자동 도우미가 물건을 고르는 중이에요", "detail": "끝나면 알림이 와요.", "url": "/pick",
                       "level": "wait"})
     if active.get(IMPORT_KIND):
-        items.append({"title": "핀둬둬에서 산 물건을 확인하는 중이에요", "detail": "끝나면 알림이 와요.", "url": "/orders",
-                      "level": "wait"})
+        # 새로 산 물건은 아직 상자에 없으니 '전체'에서 보인다
+        items.append({"title": "핀둬둬에서 산 물건을 확인하는 중이에요", "detail": "끝나면 알림이 와요.",
+                      "url": "/orders?filter=all", "level": "wait"})
 
     orders = session.scalars(
         select(models.Order)
@@ -89,7 +92,7 @@ def pdd_todo(session: Session, user: models.User) -> list[dict]:
         items.append({
             "title": f"결제됐는지 확인할 물건 {len(check)}개",
             "detail": "결제됐는지 몰라요. 핀둬둬 내 주문에서 확인해 주세요.",
-            "url": "/orders",
+            "url": "/orders?filter=all",  # 이 물건만 거르는 단추는 없다
             "level": "warn",
         })
     empty = [o for o in orders if fill.needs_fields(o)]
