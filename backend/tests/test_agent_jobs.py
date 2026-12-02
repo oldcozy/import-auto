@@ -105,3 +105,26 @@ def test_enqueue_without_dedupe_always_creates(db):
     a = jobs.enqueue(db, user, "test_kind", {"order": 1}, dedupe=False)
     b = jobs.enqueue(db, user, "test_kind", {"order": 2}, dedupe=False)
     assert a.id != b.id
+
+
+def test_waiting_keeps_job_running_and_notifies_admins_once(client, db, monkeypatch):
+    """작업 중 사람을 기다림(핀둬둬 QR 인증 등): running 그대로, 관리자 알림은 한 번, 그 뒤 결과는 그대로 받는다."""
+    from app import notify
+
+    told = []
+    monkeypatch.setattr(notify, "notify_admins", lambda session, title, body, url: told.append(body))
+    user = _user_with_profile(db)
+    job = jobs.enqueue(db, user, "test_kind_wait", {}, bundle_id=None)
+    db.commit()
+    assert client.post(f"/api/agent/jobs/{job.id}/waiting", json={"message": "QR"}).status_code == 401
+    assert client.post(f"/api/agent/jobs/{job.id}/waiting", json={"message": "QR"}, headers=AUTH).json() == {"ok": False, "status": "queued"}
+    client.post("/api/agent/jobs/claim", json={"kinds": ["test_kind_wait"]}, headers=AUTH)
+    for _ in range(2):
+        r = client.post(f"/api/agent/jobs/{job.id}/waiting", json={"message": "QR을 찍어 주세요"}, headers=AUTH)
+        assert r.json() == {"ok": True, "status": "running"}
+    assert told == ["QR을 찍어 주세요"]
+    db.expire_all()
+    assert db.get(models.Job, job.id).message == "QR을 찍어 주세요"
+    r = client.post(f"/api/agent/jobs/{job.id}/result", json={"status": "done", "message": "끝"}, headers=AUTH)
+    assert r.json() == {"accepted": True, "status": "done"}
+    assert client.post("/api/agent/jobs/999999/waiting", json={}, headers=AUTH).status_code == 404

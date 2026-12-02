@@ -20,6 +20,7 @@ pdd_wish_check: 찜 목록(Wishlist)을 읽기만 해서 찜 여부·가격을 �
 import json
 import os
 import re
+import time
 import urllib.error
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -296,6 +297,85 @@ def pick_prompt(prompt: str, max_count: int, criteria: str = "", exclude: list |
     )
 
 
+# 보안 확인(QR 등)으로 멈추면 바로 끝내지 않고, 사람이 노트북에서 확인해 줄 때까지 기다렸다가 이어서 고른다(2026-12-02 사용자).
+# 기다리는 동안 하는 일은 '열려 있는 핀둬둬 탭의 주소와 글을 읽기'뿐이다. 새로 열지도, 누르지도, 확인을 풀지도 않는다.
+CHECK_WAIT_S = 600   # 사람을 기다리는 시간. 고르기 15분 + 10분 + 이어 고르기 15분 < 서버 STALE_MINUTES(60분)
+CHECK_POLL_S = 20
+CHECK_MISSES = 3     # 탭을 못 찾거나 읽기가 실패한 횟수가 이만큼 이어지면 그만 기다린다
+WAIT_NOTE = " 확인해 주시면 저절로 이어서 골라요(10분 기다려요)."
+
+_CHECK_JS = r"""
+// step: check
+const P = __PARAMS__;
+const out = await (async () => {
+  const open = await listBrowserTabs();
+  const mine = open.filter((t) => { try { return P.hosts.includes(new URL(t.url).hostname); } catch (e) { return false; } });
+  if (!mine.length) return { stage: "check", state: "no_tab" };
+  const words = /扫码验证|扫码认证|安全验证|身份验证|完成验证|拖动滑块|滑块|短信验证|security check|verify you are human/i;
+  for (const t of mine) {
+    let path = "";
+    try { path = new URL(t.url).pathname.slice(0, 60); } catch (e) {}
+    if (/verif|captcha/i.test(path)) return { stage: "check", state: "blocked", path };
+    await attachBrowserTab(t.targetId);
+    const text = (await page.locator("body").innerText().catch(() => "")).slice(0, 5000);
+    if (words.test(text) || (P.needle && text.includes(P.needle))) return { stage: "check", state: "blocked", path };
+  }
+  return { stage: "check", state: "clear", tabs: mine.length };
+})();
+console.log(JSON.stringify(out));
+"""
+
+
+def check_script(needle: str = "") -> str:
+    params = {"hosts": list(PDD_HOSTS), "needle": needle}
+    return _CHECK_JS.replace("__PARAMS__", json.dumps(params, ensure_ascii=False))
+
+
+def wait_for_check(ctx, check_text: str = "") -> dict:
+    """사람이 보안 확인을 풀 때까지 기다린다. 돌려주는 값: {"state": clear / blocked(시간 끝) / no_tab / error, "path": ...}.
+    clear일 때만 이어서 한다. 탭을 못 찾으면(no_tab) 풀렸는지 알 수 없으므로 이어 하지 않는다."""
+    needle = check_text[:12] if len(check_text) >= 4 else ""
+    last = {"state": "blocked"}
+    misses = 0
+    for _ in range(max(1, CHECK_WAIT_S // max(1, CHECK_POLL_S))):
+        time.sleep(CHECK_POLL_S)
+        try:
+            out = repl_output(ctx.aside_repl(check_script(needle), timeout_s=60))
+        except Exception:  # 읽기 실패(시간 초과 등)는 '모름'으로 센다
+            out = {}
+        state = out.get("state") if out.get("stage") == "check" else "error"
+        last = {"state": state if state in ("clear", "blocked", "no_tab") else "error"}
+        if isinstance(out.get("path"), str) and out["path"]:
+            last["path"] = out["path"][:60]
+        if last["state"] == "clear":
+            return last
+        misses = misses + 1 if last["state"] in ("no_tab", "error") else 0
+        if misses >= CHECK_MISSES:
+            return last
+    return last
+
+
+def tell_waiting(ctx, job: dict, message: str) -> None:
+    """기다리기 시작할 때 서버에 알린다(서버가 관리자에게 알림을 보낸다). 못 보내도 기다리기는 계속한다."""
+    try:
+        ctx.api.json("POST", f"/api/agent/jobs/{job['id']}/waiting", {"message": message[:500]})
+    except Exception:
+        pass
+
+
+def _ask_pick(ctx, prompt: str, max_count: int, criteria: str, exclude: list) -> tuple[dict | None, str]:
+    run = ctx.aside_exec(pick_prompt(prompt, max_count, criteria, exclude), timeout=PICK_TIMEOUT)
+    ok, answer, error = exec_answer(run)
+    if not ok:
+        return None, error
+    return answer_json(answer) or {}, ""
+
+
+def _listed(data: dict) -> list:
+    candidates = data.get("candidates")
+    return candidates[: MAX_CANDIDATES * 2] if isinstance(candidates, list) else []
+
+
 def run_pick(job: dict, ctx) -> Outcome:
     payload = job.get("payload") or {}
     prompt = payload.get("prompt")
@@ -306,25 +386,46 @@ def run_pick(job: dict, ctx) -> Outcome:
         max_count = 10
     criteria = payload.get("criteria") if isinstance(payload.get("criteria"), str) else ""
     exclude = payload.get("exclude_goods_ids") if isinstance(payload.get("exclude_goods_ids"), list) else []
-    run = ctx.aside_exec(pick_prompt(prompt, max_count, criteria, exclude), timeout=PICK_TIMEOUT)
-    ok, answer, error = exec_answer(run)
-    if not ok:
+    data, error = _ask_pick(ctx, prompt, max_count, criteria, exclude)
+    if data is None:
         return Outcome("failed", f"고르기를 끝내지 못했어요. {error}", {"stage": "aside_error"})
-    data = answer_json(answer) or {}
     ctx.pdd_host = host_info(data.get("host"))
+    kept: list = []      # 보안 확인으로 멈추기 전에 읽은 후보
+    waited: dict = {}    # 기다린 결과(관리자용)
+    if data.get("stage") == "security":
+        stopped = stop_outcome("security", data)
+        kept = _listed(data)
+        # 알림은 150자에서 잘리므로 화면 글은 빼고 보낸다
+        tell_waiting(ctx, job, CHECK_MESSAGES.get(stopped.result.get("check"), STOP_MESSAGES["security"]) + WAIT_NOTE)
+        waited = wait_for_check(ctx, stopped.result.get("check_text", ""))
+        extra = {"wait": waited["state"], **({"wait_path": waited["path"]} if waited.get("path") else {})}
+        if waited["state"] != "clear":
+            return stop_outcome("security", data, {**extra, **({"candidates": kept} if kept else {})})
+        left = max_count - len(kept)
+        if left > 0:
+            seen = [c.get("goods_id") for c in kept if isinstance(c, dict)]
+            again, error = _ask_pick(ctx, prompt, left, criteria, [*exclude, *seen])
+            if again is None:
+                if not kept:
+                    return Outcome("failed", f"고르기를 끝내지 못했어요. {error}", {"stage": "aside_error", **extra})
+                again = {"stage": "picked", "candidates": []}  # 이어 고르기는 실패했지만 앞에서 읽은 것은 살린다
+            data = again  # 또 막히면 아래에서 멈춘다(두 번은 기다리지 않는다)
+        else:
+            data = {"stage": "picked", "candidates": []}
+        waited = extra
     stage = data.get("stage")
     candidates = data.get("candidates")
     if stage in STOP_MESSAGES:
         # 멈추기 전에 다 읽은 후보는 버리지 않고 같이 보낸다(서버가 목록에 남긴다, 2026-12-02 사용자)
-        partial = candidates[: MAX_CANDIDATES * 2] if isinstance(candidates, list) and candidates else None
-        return stop_outcome(stage, data, {"candidates": partial} if partial else None)
+        partial = [*kept, *_listed(data)][: MAX_CANDIDATES * 2]
+        return stop_outcome(stage, data, {**waited, **({"candidates": partial} if partial else {})})
     if not isinstance(candidates, list):
-        return Outcome("failed", "자동 도우미 답에서 후보 목록을 찾지 못했어요.", {"stage": "no_candidates"})
+        if not kept:
+            return Outcome("failed", "자동 도우미 답에서 후보 목록을 찾지 못했어요.", {"stage": "no_candidates", **waited})
+        candidates = []
     # 형식 검사와 링크 거르기는 서버가 한다. 여기서는 개수만 자른다.
-    return Outcome("done", f"후보 {len(candidates[:MAX_CANDIDATES * 2])}개를 받았어요.", {
-        "stage": "picked",
-        "candidates": candidates[: MAX_CANDIDATES * 2],
-    })
+    picked = [*kept, *candidates][: MAX_CANDIDATES * 2]
+    return Outcome("done", f"후보 {len(picked)}개를 받았어요.", {"stage": "picked", "candidates": picked, **waited})
 
 
 # ---------------------------------------------------------------- aside repl 공용 조각

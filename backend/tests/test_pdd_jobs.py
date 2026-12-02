@@ -29,6 +29,7 @@ def _load(name: str):
 
 agent = _load("agent")
 pdd_jobs = _load("pdd_jobs")
+pdd_jobs.CHECK_POLL_S = 0  # 보안 확인을 기다릴 때 쉬지 않게(테스트)
 
 FAKE_ASIDE = r"""
 import json, os, re, sys
@@ -172,6 +173,78 @@ def test_security_stop_keeps_kind_text_and_partial_candidates(aside):
     assert "QR" in out["message"] and "앱으로 찍어" in out["message"] and "화면 글: 请使用拼多多APP" in out["message"]
     prompt = aside.calls()[0]["argv"][-1]
     assert "QR 코드를 앱으로 찍는 인증" in prompt and '"check"' in prompt and "그때까지 다 읽은 상품" in prompt
+
+
+def _cand(n):
+    return {"url": f"https://mobile.yangkeduo.com/goods.html?goods_id={n}", "goods_id": str(n), "title": f"t{n}"}
+
+
+def test_security_stop_waits_then_resumes_when_human_clears(aside):
+    """QR 인증으로 멈추면 서버에 알리고 기다린다. 사람이 풀면(탭에 확인 글이 없어지면) 남은 개수만 이어서 고른다(2026-12-02 사용자)."""
+    first = json.dumps({"stage": "security", "check": "qr", "check_text": "请使用拼多多APP扫码验证", "candidates": [_cand(1), _cand(2)]},
+                       ensure_ascii=False)
+    second = json.dumps({"stage": "picked", "candidates": [_cand(3)]})
+    aside.scenario(exec=[receipt(first), receipt(second)],
+                   check=[{"stage": "check", "state": "blocked", "path": "/psnl_verification.html"},
+                          {"stage": "check", "state": "clear", "tabs": 1}])
+    api = FakeApi(pick_job(max_count=5))
+    out = run(api, aside.bin)
+    assert out["status"] == "done" and out["result"]["wait"] == "clear"
+    assert [c["goods_id"] for c in out["result"]["candidates"]] == ["1", "2", "3"]
+    assert aside.steps() == ["exec", "check", "check", "exec"]
+    waiting = [b for p, b in api.sent if p == "/api/agent/jobs/11/waiting"]
+    assert len(waiting) == 1 and "QR" in waiting[0]["message"] and "저절로 이어서" in waiting[0]["message"]
+    again = aside.calls()[3]["argv"][-1]
+    assert "최대 3개" in again and "[다시 고르지 말 것]" in again and "1, 2" in again
+    # 기다리는 코드는 읽기만 한다: 열거나 누르는 코드가 없고, 확인 글(앞 12자)이 아직 있는지만 본다
+    code = aside.calls()[1]["code"]
+    assert "listBrowserTabs" in code and "请使用拼多多APP扫码验" in code
+    for banned in ("openTab", "goto(", ".click(", ".fill(", ".press(", "keyboard", "mouse"):
+        assert banned not in code
+
+
+def test_security_stop_times_out_and_keeps_partial(aside, monkeypatch):
+    monkeypatch.setattr(pdd_jobs, "CHECK_WAIT_S", 3)
+    monkeypatch.setattr(pdd_jobs, "CHECK_POLL_S", 1)
+    monkeypatch.setattr(pdd_jobs.time, "sleep", lambda s: None)
+    aside.scenario(exec=[receipt(json.dumps({"stage": "security", "check": "qr", "candidates": [_cand(1)]}))],
+                   check=[{"stage": "check", "state": "blocked", "path": "/psnl_verification.html"}])
+    out = run(FakeApi(pick_job()), aside.bin)
+    assert out["status"] == "failed" and out["result"]["stage"] == "security" and out["result"]["need_admin"] is True
+    assert out["result"]["wait"] == "blocked" and out["result"]["wait_path"] == "/psnl_verification.html"
+    assert out["result"]["candidates"] == [_cand(1)]
+    assert aside.steps() == ["exec", "check", "check", "check"]
+
+
+def test_security_stop_does_not_resume_when_tab_unknown(aside):
+    """핀둬둬 탭을 못 찾으면 풀렸는지 알 수 없다. 세 번 못 찾으면 그만 기다리고, 이어 고르지 않는다."""
+    aside.scenario(exec=[receipt(json.dumps({"stage": "security"}))], check=[{"stage": "check", "state": "no_tab"}])
+    out = run(FakeApi(pick_job()), aside.bin)
+    assert out["status"] == "failed" and out["result"]["wait"] == "no_tab"
+    assert aside.steps() == ["exec", "check", "check", "check"]
+
+
+def test_security_again_after_resume_stops_without_second_wait(aside):
+    first = json.dumps({"stage": "security", "check": "qr", "candidates": [_cand(1)]})
+    second = json.dumps({"stage": "security", "check": "puzzle", "candidates": [_cand(2)]})
+    aside.scenario(exec=[receipt(first), receipt(second)], check=[{"stage": "check", "state": "clear"}])
+    out = run(FakeApi(pick_job()), aside.bin)
+    assert out["status"] == "failed" and out["result"]["check"] == "puzzle" and out["result"]["wait"] == "clear"
+    assert [c["goods_id"] for c in out["result"]["candidates"]] == ["1", "2"]
+    assert aside.steps() == ["exec", "check", "exec"]
+
+
+def test_resume_failure_keeps_what_was_read(aside):
+    first = json.dumps({"stage": "security", "candidates": [_cand(1)]})
+    aside.scenario(exec=[receipt(first), receipt("", outcome="timeout")], check=[{"stage": "check", "state": "clear"}])
+    out = run(FakeApi(pick_job()), aside.bin)
+    assert out["status"] == "done" and [c["goods_id"] for c in out["result"]["candidates"]] == ["1"]
+
+
+def test_login_stop_does_not_wait(aside):
+    aside.scenario(exec=[receipt(json.dumps({"stage": "login"}))])
+    out = run(FakeApi(pick_job()), aside.bin)
+    assert out["result"]["stage"] == "login" and "wait" not in out["result"] and aside.steps() == ["exec"]
 
 
 def test_security_stop_without_details_uses_general_message(aside):

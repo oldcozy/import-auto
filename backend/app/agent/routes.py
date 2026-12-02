@@ -5,6 +5,7 @@
 - POST /api/agent/jobs/claim {kinds}                        → {job: {id, kind, bundle_id, payload, aside_profile} | null}
 - POST /api/agent/jobs/{id}/result {status, result, message} → {accepted, status}
   status: done / failed / needs_check. 이미 끝난 작업이면 accepted=false(같은 요청 재전송은 연결기가 성공으로 본다).
+- POST /api/agent/jobs/{id}/waiting {message}                → 작업 중 사람을 기다림(핀둬둬 QR 인증 등). running 그대로, 관리자에게 한 번 알림
 - 기능별 연결기 API(예: 올릴 엑셀 받기)는 각 기능 라우터에서 require_agent로 막아 만든다.
 화면
 - GET  /api/jobs?kind=&bundle_id=   → 내 작업 최근 20개, 연결기 상태, 내 Aside 프로필이 정해졌는지
@@ -125,6 +126,30 @@ def result(job_id: int, body: ResultIn, session: Session = Depends(get_session))
     session.commit()
     _last_seen.pop("working", None)
     return {"accepted": accepted, "status": job.status}
+
+
+class WaitingIn(BaseModel):
+    message: str = Field("", max_length=500)
+
+
+@router.post("/agent/jobs/{job_id}/waiting", dependencies=[Depends(require_agent)])
+def waiting(job_id: int, body: WaitingIn, session: Session = Depends(get_session)) -> dict:
+    """작업 중에 사람을 기다리기 시작했다(예: 핀둬둬 QR 인증). 작업은 running 그대로 두고 관리자에게 알린다.
+    사람이 확인해 주면 연결기가 이어서 한다(2026-12-02 사용자). 작업마다 한 번만 알린다."""
+    job = session.get(models.Job, job_id)
+    if job is None:
+        raise HTTPException(404, "작업이 없어요")
+    if job.status != "running":
+        return {"ok": False, "status": job.status}
+    first = not job.message
+    job.message = body.message[:500] or "사람의 확인을 기다리는 중이에요."
+    if first:
+        from app import notify
+
+        notify.notify_admins(session, "확인이 필요한 작업이 있어요", job.message[:150], "/")
+    session.commit()
+    _last_seen["working"] = time.time()
+    return {"ok": True, "status": job.status}
 
 
 @router.get("/jobs")
