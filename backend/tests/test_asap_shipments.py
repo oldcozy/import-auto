@@ -595,3 +595,21 @@ def test_match_status_ignores_kr_tracking_when_stage_read():
     assert match.status_from("출고완료", ["000000000021"], None, today) == "shipped"
     assert match.status_from("", ["000000000021"], None, today) == "applied"  # 단계 글 없이 운송장만으로는 출고로 안 본다(2026-12-02)
     assert match.status_from("모르는 글", ["000000000021"], None, today) == "applied"
+
+
+def test_weighing_flag_only_while_asap_weighs(shipping):
+    """에이셉 '무게측정'이면 배송내역에 weighing=true(화면: '무게 재는 중 · 곧 배송비가 나와요'). 상태는 arrived 그대로(2026-12-02 사용자)."""
+    client, b = shipping
+
+    def card():
+        return next(s for s in client.get("/api/shipments").json()["active"] if s["id"] == b["id"])
+
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="입고완료", arrived_count=1))
+    assert card()["weighing"] is False
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="무게측정"))
+    assert card()["status"] == "arrived" and card()["weighing"] is True
+    client.post("/api/shipments/refresh")
+    send(client, claim_status(client)["id"], read(b["id"], state_text="결제대기", fee_text="27,450KRW"))
+    assert card()["status"] == "payment_wait" and card()["weighing"] is False

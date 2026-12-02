@@ -21,7 +21,8 @@ const DONE: Record<BundleStatus, number> = {
   received: 5,
 };
 
-export default function Steps({ status }: { status: BundleStatus }) {
+/** waitingText: 기다리는 단계 아래 글을 바꿀 때(예: 무게 재는 중) */
+export default function Steps({ status, waitingText }: { status: BundleStatus; waitingText?: string }) {
   const done = DONE[status] ?? 0;
   const waiting = done > 0 && done < STEPS.length ? done : -1;
   return (
@@ -33,7 +34,7 @@ export default function Steps({ status }: { status: BundleStatus }) {
           aria-current={i === waiting ? "step" : undefined}
         >
           {label}
-          {i === waiting && <span className={styles.sub}>기다리는&nbsp;중</span>}
+          {i === waiting && <span className={styles.sub}>{waitingText ?? "기다리는 중"}</span>}
         </li>
       ))}
     </ol>

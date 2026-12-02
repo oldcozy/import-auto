@@ -638,6 +638,8 @@ export type Shipment = {
   purpose: Purpose;
   status: BundleStatus;
   asap_state: string;
+  /** 에이셉이 무게를 재는 중(창고에 다 도착, 곧 배송비가 나옴) */
+  weighing: boolean;
   asap_request_no: string;
   /** 앱에서 올리지 않고, 이미 신청한 신청서를 에이셉에서 찾아 만든 묶음 */
   found_in_asap: boolean;

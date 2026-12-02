@@ -83,14 +83,17 @@ function ShipmentCard({
         s={s}
         badge={
           <span className={`badge ${s.status === "payment_wait" || s.status === "arrived" ? "warn" : "ok"}`}>
-            {s.status === "arrived" && s.arrived_count > 0 && s.arrived_count < s.order_count
+            {s.weighing
+              ? "무게 재는 중"
+              : s.status === "arrived" && s.arrived_count > 0 && s.arrived_count < s.order_count
               ? `창고 도착 ${s.arrived_count}/${s.order_count}`
               : BUNDLE_STATUS_LABEL[s.status] ?? s.status}
           </span>
         }
         isAdmin={isAdmin}
       />
-      <Steps status={s.status} />
+      <Steps status={s.status} waitingText={s.weighing ? "무게 재는 중" : undefined} />
+      {s.weighing && <span className="card-sub">물건이 다 도착해서 무게를 재고 있어요. 곧 배송비가 나와요. 나오면 알림이 와요.</span>}
       {(s.arrived_count > 0 || s.weight_text || (isAdmin && s.asap_state)) && (
         <span className="card-sub">
           {[

@@ -41,6 +41,14 @@ STATE_RULES: list[tuple[str, str]] = [
 # 무게측정부터는 물건 줄 머리에 '입고완료' 글이 사라지고, 늦게 온 물건은 사진도 없을 수 있다(2026-12-01 실제: 모자 1개).
 ALL_ARRIVED = re.compile(r"무게\s*측정|결제|출고|배송\s*중|배송\s*완료")
 
+# 물건이 다 들어와 에이셉이 무게를 재는 중(곧 배송비가 나온다). 상태는 arrived 그대로이고 화면 말만 바뀐다(2026-12-02 사용자)
+WEIGHING = re.compile(r"무게\s*측정")
+
+
+def is_weighing(bundle: models.Bundle) -> bool:
+    return bundle.status == "arrived" and bool(WEIGHING.search(bundle.asap_state or ""))
+
+
 _URL = re.compile(r"^https?://[^\s\"'<>]{1,500}$")
 # 입고 사진 주소 모양(연결기 scripts/asap_jobs.py ARRIVAL_PHOTO_PATTERN과 같음, docs/tasks/asap-arrival.md).
 # 국기(/img/cn_co.gif)·아이콘·핀둬둬 상품 사진(img.pddpic.com)은 맞지 않아 빠진다.
@@ -531,6 +539,7 @@ def shipment_out(bundle: models.Bundle, now: datetime | None = None) -> dict:
         "purpose": bundle.purpose,
         "status": bundle.status,
         "asap_state": bundle.asap_state,
+        "weighing": is_weighing(bundle),
         "asap_request_no": bundle.asap_request_no,
         "found_in_asap": bundle.found_in_asap,
         "order_count": len(bundle.orders),
