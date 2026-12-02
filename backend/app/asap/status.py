@@ -64,11 +64,10 @@ def status_for(state_text: str) -> str | None:
 
 
 def stage_of(state_text: str, kr_tracking: list[str]) -> str | None:
-    """단계 글이 있으면 단계 글만 따른다. 에이셉은 입고대기 때부터 신청서 머리에 한국 택배 번호를 미리 붙여 두므로
-    (2026-11-30 실제 확인) 한국 운송장은 단계 글을 못 읽었을 때만 '출고됨'의 근거로 쓴다."""
-    if (state_text or "").strip():
-        return status_for(state_text)
-    return "shipped" if kr_tracking else None
+    """단계 글만 따른다. 단계 글을 못 읽었으면 None(상태를 바꾸지 않는다).
+    에이셉은 입고대기 때부터 신청서 머리에 한국 택배 번호를 미리 붙여 두므로(2026-11-30 실제 확인) 한국 운송장만으로는
+    '출고됨'으로 보지 않는다. 화면이 바뀌어 단계 글을 못 읽을 때 잘못 '한국으로 출발'이 되면 되돌릴 수 없다(2026-12-02 검토)."""
+    return status_for(state_text) if (state_text or "").strip() else None
 
 
 def rank(status: str) -> int:
