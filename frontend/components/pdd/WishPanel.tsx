@@ -1,9 +1,12 @@
 "use client";
 
-import type { Candidate, PickState } from "../../lib/api";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { pddApi, type Candidate, type ImportState, type PickState } from "../../lib/api";
 import { JobStopped, WAIT_HINT } from "./AgentNotice";
 import { displayName } from "./names";
-import { Working } from "../Spinner";
+import Spinner, { Working } from "../Spinner";
+
+const POLL_MS = 5000;
 
 // 앱 찜(Wishlist)으로 사기(docs/tasks/pdd-wishlist.md): 찜하러 가는 중인 상품 안내와 찜 확인 결과.
 
@@ -51,8 +54,111 @@ export function WishSheet({
   );
 }
 
-/** 찜 확인 결과(마지막 pdd_wish_check) */
-export function WishResult({ state, candidates }: { state: PickState; candidates: Candidate[] }) {
+/** [앱에서 결제했어요](2026-12-02, docs/REVIEW.md 1-5): 앱에서 결제한 직후 핀둬둬 주문 가져오기를 바로 시작한다.
+ * 다음 자동 가져오기(하루 3번)까지 산 물건이 '찜됨'으로 남아 같은 물건을 또 사는 일을 막는다.
+ * 가져오기는 구매 목록의 [지금 가져오기]와 같은 작업이다(읽기만). 끝나면 onDone으로 고르기 목록을 새로 읽는다. */
+export function PaidInApp({ isAdmin, onDone }: { isAdmin: boolean; onDone: () => void }) {
+  const [imp, setImp] = useState<ImportState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  // 이 화면에서 지켜본 가져오기가 어떻게 끝났나(옛 작업의 결과는 보이지 않는다)
+  const [outcome, setOutcome] = useState<"" | "done" | "stopped">("");
+  const wasActive = useRef(false);
+
+  const take = useCallback(
+    (s: ImportState) => {
+      setImp(s);
+      const active = s.job?.status === "queued" || s.job?.status === "running";
+      if (wasActive.current && !active) {
+        // 가져오기가 끝났다(여러 번에 나눠 읽으면 마지막 것까지). 산 물건은 목록에서 빠지고 [산 물건]으로 간다
+        setOutcome(s.job?.status === "done" ? "done" : "stopped");
+        onDone();
+      }
+      wasActive.current = active;
+    },
+    [onDone],
+  );
+
+  // 이미 가져오는 중(자동 가져오기 등)이면 그 상태를 이어서 보인다
+  useEffect(() => {
+    pddApi.importState().then(take, () => {});
+  }, [take]);
+
+  const active = imp?.job?.status === "queued" || imp?.job?.status === "running";
+  useEffect(() => {
+    if (!active) return;
+    const timer = setInterval(() => void pddApi.importState().then(take, () => {}), POLL_MS);
+    return () => clearInterval(timer);
+  }, [active, take]);
+
+  async function start() {
+    setBusy(true);
+    setError("");
+    setOutcome("");
+    try {
+      const s = await pddApi.startImport();
+      wasActive.current = s.job?.status === "queued" || s.job?.status === "running";
+      setImp(s);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "시작하지 못했어요.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="actions">
+        <button type="button" className="btn grow" disabled={busy || active} onClick={() => void start()}>
+          {busy ? (
+            <>
+              <Spinner />
+              보내는 중…
+            </>
+          ) : (
+            "앱에서 결제했어요"
+          )}
+        </button>
+      </div>
+      {active && imp && (
+        <>
+          {/* PC가 꺼져 있으면 그 안내를(켜지면 바로 시작), 아니면 도는 중 표시 */}
+          {imp.agent_notice ? (
+            <p>{imp.agent_notice}</p>
+          ) : (
+            <Working className="">
+              {imp.job?.status === "queued" ? "도우미 차례를 기다려요." : "산 물건을 확인하는 중이에요."}
+            </Working>
+          )}
+          <p className="muted">{WAIT_HINT}</p>
+        </>
+      )}
+      {!active && outcome === "" && <p className="muted">결제한 뒤 누르면 산 물건을 바로 확인해서 이 목록에서 빼요.</p>}
+      {!active && outcome === "done" && (
+        <p>산 물건을 확인했어요. 산 물건은 이 목록에서 빠지고 구매 목록에 모여요. 아직 남아 있으면 조금 뒤에 다시 눌러 주세요.</p>
+      )}
+      {!active && outcome === "stopped" && imp && (
+        <JobStopped job={imp.job} what="산 물건 확인하기" isAdmin={isAdmin} />
+      )}
+      {error && (
+        <div className="notice error" role="alert">
+          <p>{error}</p>
+        </div>
+      )}
+    </>
+  );
+}
+
+/** 찜 확인 결과(마지막 pdd_wish_check). onBought: [앱에서 결제했어요]로 산 물건 확인이 끝났을 때 */
+export function WishResult({
+  state,
+  candidates,
+  onBought,
+}: {
+  state: PickState;
+  candidates: Candidate[];
+  onBought: () => void;
+}) {
   const job = state.wish_job;
   if (!job) return null;
   // 끝난 결과는 지금 목록에 찜 확인한 물건이 남아 있을 때만 보인다(목록을 비우거나 다시 고르면 옛 결과를 숨김, 2026-12-01 사용자)
@@ -94,6 +200,7 @@ export function WishResult({ state, candidates }: { state: PickState; candidates
           </p>
         )}
         {r.wished > 0 && <p>핀둬둬 앱 찜 목록에서 이 상품들만 체크하고 결제해요.</p>}
+        {r.wished > 0 && <PaidInApp isAdmin={state.is_admin} onDone={onBought} />}
       </div>
     </section>
   );

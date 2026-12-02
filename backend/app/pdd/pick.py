@@ -1,7 +1,7 @@
-"""고르기(pdd_pick)와 핀둬둬 설정. 계약은 docs/tasks/pdd-pick-pay.md.
+"""고르기(pdd_pick)와 핀둬둬 설정. 계약은 docs/tasks/pdd-pick-pay.md(결제 부분은 옛 흐름. 지금은 pdd-wishlist.md).
 
 화면
-- GET  /api/pdd/settings, PUT /api/pdd/settings   → Aside 결제 스위치(기본 꺼짐). 결제 금액 한도는 없다(2026-11-27 사용자)
+- GET  /api/pdd/settings, PUT /api/pdd/settings   → 고르기 기본 기준. Aside 결제 스위치(auto_pay)는 2026-12-02에 뺐다(DB 칸만 남음)
 - POST /api/picks {prompt, max_count}              → 요청 저장 + pdd_pick 작업. 진행 중이면 409. 용도는 항상 개인용
 - GET  /api/picks/current                           → 최근 고르기, 후보, 작업 상태, 막는 이유, 설정
 - GET  /api/picks/{id}
@@ -34,7 +34,6 @@ router = APIRouter()  # routes.py의 /api 라우터 안에 들어간다
 
 PICK_KIND = "pdd_pick"
 CART_KIND = "pdd_cart_import"  # 장바구니 불러오기(읽기만). 결과는 고르기처럼 후보가 된다
-PAY_KIND = "pdd_pay"
 CART_PROMPT = "장바구니에서 불러옴"
 # 핀둬둬 웹은 두 도메인이 같은 곳이다. 둘 다 받고, 저장할 때는 한 모양(goods_url)으로 다시 만든다.
 PDD_HOSTS = ("mobile.pinduoduo.com", "pinduoduo.com", "mobile.yangkeduo.com", "yangkeduo.com")
@@ -77,7 +76,6 @@ def effective_criteria(settings: models.PddSettings) -> str:
 
 def settings_out(settings: models.PddSettings) -> dict:
     return {
-        "auto_pay": bool(settings.auto_pay),
         "pick_prompt": settings.pick_prompt,
         # 사람이 고친 기준(비면 기본 기준을 쓴다)과 기본 기준
         "pick_criteria": settings.pick_criteria or "",
@@ -86,9 +84,6 @@ def settings_out(settings: models.PddSettings) -> dict:
 
 
 class SettingsIn(BaseModel):
-    auto_pay: bool = False
-    # 꺼져 있던 Aside 결제를 켤 때는 화면에서 한 번 더 확인하고 true로 보낸다.
-    confirm_auto_pay: bool = False
     # 고르기 기본 기준. 빈 글자면 기본으로 되돌린다. 보내지 않으면(None) 그대로 둔다.
     pick_criteria: str | None = Field(None, max_length=MAX_CRITERIA)
 
@@ -105,9 +100,6 @@ def write_settings(
     body: SettingsIn, user: models.User = Depends(current_user), session: Session = Depends(get_session)
 ) -> dict:
     settings = get_settings(session, user)
-    if body.auto_pay and not settings.auto_pay and not body.confirm_auto_pay:
-        raise HTTPException(400, "Aside가 Pay Now까지 누르게 하려면 한 번 더 확인해 주세요.")
-    settings.auto_pay = body.auto_pay
     if body.pick_criteria is not None:
         text = body.pick_criteria.strip()
         settings.pick_criteria = "" if text == DEFAULT_PICK_CRITERIA else text
@@ -488,7 +480,7 @@ def _own_pick(session: Session, user: models.User, pick_id: int) -> models.PickR
     return pick
 
 
-# 결제 쪽(checkout.py)이 더하는 칸: 고르기마다 주문서·결제 상태(pick_extras), 화면 전체에 결제 합계(state_extras).
+# 다른 모듈이 더하는 칸: 고르기마다 산 물건(pick_orders.py, pick_extras), 화면 전체에 금액 합계·찜 확인(state_extras).
 pick_extras: list = []
 state_extras: list = []
 
@@ -523,10 +515,6 @@ def state(session: Session, user: models.User, pick: models.PickRequest | None) 
     }
     if out["pick"]:
         out["pick"]["job"] = common.job_view(out["pick"]["job"], user)
-        # 결제 작업 원문도 같은 규칙: 어머니에게는 '아들에게 알렸어요'까지만
-        for order in out["pick"].get("orders") or []:
-            if order.get("pay_job"):
-                order["pay_job"] = common.job_view(order["pay_job"], user)
     for extra in state_extras:
         out.update(extra(session, user))
     return out

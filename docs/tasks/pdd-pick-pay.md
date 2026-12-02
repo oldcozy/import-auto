@@ -1,5 +1,9 @@
 # 고르기 → 목록 → [결제하기] → Aside Pay Now — 흐름 1차, pdd 담당
 
+> **2026-12-02: 이 문서의 결제 부분([결제하기], `pdd_pay`, `POST /picks/{id}/checkout`, `retry-pay`, 연결기 `pay/{job_id}/start`, `auto_pay` 스위치)은 코드에서 지웠다**(`docs/REVIEW.md` 1-1). 결제는 어머니가 핀둬둬 앱에서 한다(2026-11-30 사용자, `pdd-wishlist.md`). 아래 결제 설명은 옛 기록이다. 고르기·목록·다시 고르기·사진 부분은 지금도 맞다.
+> - 남은 것: `POST /orders/{id}/back-to-pick`(옛 방식에서 결제하지 않고 멈춘 `failed` 주문을 고르기로 되돌림), 고르기 화면의 `pick.orders`(산 물건)·`spend`(150달러 알림용, `backend/app/pdd/pick_orders.py`), DB 칸 `pdd_settings.auto_pay`·`orders.approved_*`·`pay_attempted_at`(쓰지 않음).
+> - 다시 생기지 않게 지키는 테스트: `test_pdd_jobs.py`의 '결제 작업이 없다', `test_pdd_pick_orders.py`.
+
 사용자 결정(2026-11-27):
 1. 앱에 요청사항을 적으면 Aside가 자동으로 고른다.
 2. 고른 물건이 목록으로 쭉 나온다.

@@ -170,13 +170,13 @@ export type Order = Omit<OrderInput, "items"> & {
   total_krw: number | null;
   /** 에이셉 엑셀에 필요한데 빈 칸(예: "영문상품명", "품목번호") */
   excel_missing: string[];
-  /** 비어 있지 않으면 고치기·지우기를 막는다(결제 진행 중·결과 확인 필요). 서버가 준 이유 문구 */
+  /** 비어 있지 않으면 고치기·지우기를 막는다(예전 방식의 결제가 안 끝났거나 결과를 모르는 주문). 서버가 준 이유 문구 */
   locked_reason: string;
-  /** 결제를 누르지 않고 멈춘 고르기 주문: [다시 결제하기]·[고르기로 되돌리기]를 보인다 */
-  can_retry_pay: boolean;
+  /** 예전 방식(루다가 결제하던 때)에 결제하지 않고 멈춘 고르기 주문: [고르기로 되돌리기]를 보인다 */
+  can_back_to_pick: boolean;
   /** 배송 완료인데 트래킹 넘버를 끝내 못 읽음(관리자에게만 온다): '트래킹 없음, 확인 필요' */
   no_tracking?: boolean;
-  /** manual(사람이 적음) / pick(앱 고르기·결제) / import(핀둬둬에서 가져옴) */
+  /** manual(사람이 적음) / pick(예전 방식: 루다가 결제하려던 주문) / import(핀둬둬에서 가져옴) */
   source: "manual" | "pick" | "import";
   /** 핀둬둬 Track order 배송 상태 글 */
   delivery_status: string;
@@ -225,22 +225,20 @@ export const pddApi = {
   updateOrder: (id: number, body: OrderInput) =>
     request<Order>(`/api/orders/${id}`, { method: "PUT", body: JSON.stringify(body) }),
   deleteOrder: (id: number) => request<void>(`/api/orders/${id}`, { method: "DELETE" }),
-  /** 결제를 누르지 않고 멈춘 주문: 같은 승인 내용으로 다시 결제 작업(150달러·설정은 서버가 다시 본다) */
-  retryPay: (id: number) => request<{ ok: boolean }>(`/api/orders/${id}/retry-pay`, { method: "POST" }),
-  /** 결제를 누르지 않고 멈춘 주문: 후보를 고르기 목록으로 되돌리고 주문서는 취소 */
+  /** 예전 방식에서 결제하지 않고 멈춘 주문: 후보를 고르기 목록으로 되돌리고 주문서는 취소 */
   backToPick: (id: number) => request<{ ok: boolean }>(`/api/orders/${id}/back-to-pick`, { method: "POST" }),
 
   // 핀둬둬에서 가져오기(docs/tasks/pdd-import.md)
   importState: () => request<ImportState>("/api/pdd/import"),
   startImport: () => request<ImportState>("/api/pdd/import", { method: "POST" }),
 
-  // 고르기 → 목록 → [결제하기] (docs/tasks/pdd-pick-pay.md)
+  // 고르기 → 목록 → 앱 찜(docs/tasks/pdd-pick-pay.md, pdd-wishlist.md). 결제는 사람이 핀둬둬 앱에서 한다
   pickState: () => request<PickState>("/api/picks/current"),
   startPick: (body: { prompt: string; max_count: number }) =>
     request<PickState>("/api/picks", { method: "POST", body: JSON.stringify(body) }),
   patchCandidate: (id: number, body: { status?: "new" | "removed"; chosen_option?: string; chosen_qty?: number }) =>
     request<Candidate>(`/api/picks/candidates/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
-  /** [장바구니 불러오기]: 자동 도우미가 핀둬둬 장바구니를 읽기만 해서 후보로 넣는다 */
+  /** [장바구니 불러오기]: 자동 도우미가 핀둬둬 장바구니를 읽기만 해서 후보로 넣는다(화면 단추는 숨김, 코드는 남김) */
   importCart: () => request<PickState>("/api/picks/cart", { method: "POST" }),
   /** [찜하러 가기]·[다음 상품]: 앱으로 연 후보 표시(opened) */
   wishOpen: (candidateId: number) =>
@@ -257,16 +255,12 @@ export const pddApi = {
   clearPicks: () => request<{ deleted: number }>("/api/picks/clear", { method: "POST" }),
   /** [사진 더 가져오기]: 사진 1장 이하 후보의 상품 페이지에서 큰 사진을 최대 10장 읽는다 */
   moreImages: (pickId: number) => request<PickState>(`/api/picks/${pickId}/images`, { method: "POST" }),
-  checkout: (pickId: number, body: CheckoutInput) =>
-    request<PickState>(`/api/picks/${pickId}/checkout`, { method: "POST", body: JSON.stringify(body) }),
   pddSettings: () => request<PddSettings>("/api/pdd/settings"),
   savePddSettings: (body: PddSettingsInput) =>
     request<PddSettings>("/api/pdd/settings", { method: "PUT", body: JSON.stringify(body) }),
 };
 
 export type PddSettings = {
-  /** Aside가 Pay Now까지 누르기. 꺼져 있으면 결제 화면 대조까지만 한다. */
-  auto_pay: boolean;
   pick_prompt: string;
   /** 사람이 고친 고르기 기본 기준. 비었으면 default_pick_criteria를 쓴다 */
   pick_criteria: string;
@@ -274,8 +268,6 @@ export type PddSettings = {
 };
 
 export type PddSettingsInput = {
-  auto_pay: boolean;
-  confirm_auto_pay?: boolean;
   /** 빈 글자면 기본으로 되돌림. 빼면 그대로 */
   pick_criteria?: string;
 };
@@ -365,7 +357,7 @@ export type Candidate = {
   wish_checked_at: string | null;
 };
 
-/** 고르기에서 승인해 만든 주문서와 그 결제 작업 상태. */
+/** 고른 물건과 이어진 주문서(앱에서 사서 가져온 것, 예전 방식이 남긴 것). */
 export type PickOrder = {
   order_id: number;
   candidate_id: number | null;
@@ -377,19 +369,8 @@ export type PickOrder = {
   status: string;
   pdd_order_no: string;
   paid_total_cny: string | null;
-  /** 결제를 누르지 않고 멈춤: [다시 결제하기]·[고르기로 되돌리기] */
-  can_retry?: boolean;
-  pay_job: {
-    id: number;
-    status: AgentJob["status"];
-    stage: string;
-    message: string;
-    /** 멈췄을 때의 원문(관리자에게만 온다) */
-    admin_detail?: string;
-    pay: boolean;
-    /** 결제 화면 탭이 Aside 브라우저에 남아 있다(관리자에게만 보인다) */
-    tab_left?: boolean;
-  } | null;
+  /** 예전 방식에서 결제하지 않고 멈춤: [고르기로 되돌리기] */
+  can_back_to_pick?: boolean;
 };
 
 export type Pick = {
@@ -439,12 +420,6 @@ export type PickState = AgentNotice & {
   images_job_active?: boolean;
   /** 마지막 찜 확인(pdd_wish_check) 작업과 요약 */
   wish_job?: (AgentJob & { result: WishSummary }) | null;
-};
-
-export type CheckoutInput = {
-  candidate_ids: number[];
-  options: Record<string, string>;
-  qtys: Record<string, number>;
 };
 
 /** 에이셉 품목번호 조회 창 주소. 사람이 직접 찾는다. */

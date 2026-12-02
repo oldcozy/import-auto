@@ -38,12 +38,6 @@ GOODS_ID_RE = re.compile(r"[?&]goods_id=(\d{1,30})(?:&|$|#)")
 CENT = Decimal("0.01")
 
 
-def _usd_per_cny() -> Decimal:
-    from app.pdd import checkout  # 환율은 결제 쪽과 같은 값(테스트에서 바꿔 끼울 수 있게 거기서 읽는다)
-
-    return checkout.usd_per_cny()
-
-
 def _own_live(session: Session, user: models.User, ids: list[int]) -> list[models.Candidate]:
     cands = [session.get(models.Candidate, cid) for cid in dict.fromkeys(ids)]
     if any(c is None or c.owner_id != user.id or c.status == "deleted" for c in cands):
@@ -134,7 +128,7 @@ def summary_of(cands: list[models.Candidate]) -> dict:
     missing = [c for c in cands if c.wish_status == "missing"]
     total = sum((c.wish_price_cny * (c.chosen_qty or 1) for c in wished if c.wish_price_cny is not None), Decimal("0"))
     no_price = [c for c in wished if c.wish_price_cny is None]
-    rate = _usd_per_cny()
+    rate = common.usd_per_cny()  # 고르기 화면 spend와 같은 값
     usd = (total * rate).quantize(CENT) if rate > 0 else None
     return {
         "stage": "wish_checked",
@@ -209,7 +203,7 @@ pick.state_extras.append(latest_wish)
 
 def link_wished(session: Session, owner_id: int, order: models.Order, goods_ids: list[str]) -> int:
     """가져온 주문의 상품이 찜한(wished/opened) 후보와 같으면 후보를 ordered로 잇는다('샀어요').
-    이미 주문서와 이어진 후보(결제하기로 만든 것 등)는 그대로 둔다. 이은 수를 돌려준다."""
+    이미 주문서와 이어진 후보는 그대로 둔다. 이은 수를 돌려준다."""
     wanted = {g for g in goods_ids if g}
     if not wanted or order.id is None:
         return 0

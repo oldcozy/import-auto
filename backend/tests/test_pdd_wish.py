@@ -9,7 +9,6 @@ import pytest
 from app import models, notify
 from app.agent import routes as agent_routes
 from app.db import SessionLocal
-from app.pdd import checkout as checkout_mod
 from app.pdd import common
 from tests.conftest import login, make_user
 from tests.test_pdd_jobs import FakeApi, aside, pdd_jobs, receipt, run  # noqa: F401  (aside는 fixture)
@@ -70,7 +69,7 @@ def sent(monkeypatch):
     monkeypatch.setattr(notify, "notify", lambda session, user, title, body="", url="/": out.append(
         {"user": user, "title": title, "body": body, "url": url}) or 1)
     monkeypatch.setattr(notify, "notify_admins", lambda *a, **k: 0)
-    monkeypatch.setattr(checkout_mod, "usd_per_cny", lambda: Decimal("0.14"))
+    monkeypatch.setattr(common, "usd_per_cny", lambda: Decimal("0.14"))
     return out
 
 

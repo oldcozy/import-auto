@@ -5,10 +5,13 @@
 관리자(is_admin)에게만 admin_detail로 보인다.
 """
 
+from decimal import Decimal, InvalidOperation
+
 from sqlalchemy.orm import Session
 
 from app import models, notify
 from app.agent.routes import agent_state
+from app.config import get_settings as app_settings
 
 PROFILE_MISSING = "자동 도우미 준비가 아직 안 됐어요."
 PROFILE_MISSING_SENT = "자동 도우미 준비가 아직 안 됐어요."
@@ -25,6 +28,28 @@ STOPPED = "잠시 멈췄어요."
 APPLIED_STATUSES = ("applied", "arrived", "payment_wait", "shipping_paid", "shipped", "received")
 # 이미 에이셉에 신청한 주문 찾기(asap 담당 작업). pdd는 가져오기 뒤 줄 세우기만 한다.
 ASAP_MATCH_KIND = "asap_match"
+
+
+def usd_per_cny() -> Decimal:
+    """150달러 알림에 쓰는 환율(config.usd_per_cny). 못 읽으면 0이고, 0이면 달러 합계를 보이지 않는다."""
+    try:
+        return Decimal(str(app_settings().usd_per_cny))
+    except (InvalidOperation, ValueError):
+        return Decimal("0")
+
+
+def krw_per_cny() -> Decimal:
+    """원화 환산(화면 '약 ○원'용, config.krw_per_cny). 없거나 못 읽으면 0."""
+    try:
+        return Decimal(str(getattr(app_settings(), "krw_per_cny", 0) or 0))
+    except (InvalidOperation, ValueError):
+        return Decimal("0")
+
+
+def back_to_pick_ok(order: models.Order) -> bool:
+    """옛 [결제하기](2026-12-02에 지움)에서 결제를 누르지 않고 멈춘 고르기 주문인가. 이런 주문은 [고르기로 되돌리기]만 된다.
+    눌렀을 수 있는 주문(needs_check)과 결제된 주문은 아니다."""
+    return order.status == "failed" and order.source == "pick" and order.approved_total_cny is not None
 
 
 def is_applied(order: models.Order) -> bool:

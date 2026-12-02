@@ -5,7 +5,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import ImageViewer from "../../../components/ImageViewer";
 import OrderForm from "../../../components/pdd/OrderForm";
-import RetryPay from "../../../components/pdd/RetryPay";
+import BackToPick from "../../../components/pdd/BackToPick";
 import { displayName, wonText } from "../../../components/pdd/names";
 import { PURPOSE_LABEL, pddApi, type Order } from "../../../lib/api";
 import { Working } from "../../../components/Spinner";
@@ -107,14 +107,14 @@ export default function EditOrderPage() {
         <>
           {order.locked_reason && (
             <div className="notice error" role="note">
-              <p>{order.locked_reason}. 결제가 끝나거나 멈춘 뒤에 고칠 수 있어요.</p>
+              <p>{order.locked_reason}. 핀둬둬 내 주문에서 결제됐는지 확인해 주세요.</p>
             </div>
           )}
           <OrderView order={order} />
-          {order.can_retry_pay && (
+          {order.can_back_to_pick && (
             <div className="notice warn" role="note">
-              <p>결제하지 않고 멈췄어요. 다시 결제하거나 고르기로 되돌려 다시 골라요.</p>
-              <RetryPay
+              <p>결제하지 않고 멈췄어요. 고르기로 되돌려 앱에서 찜해요.</p>
+              <BackToPick
                 orderId={order.id}
                 onDone={() => {
                   router.push("/pick");

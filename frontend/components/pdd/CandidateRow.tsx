@@ -2,7 +2,7 @@
 
 import ImageViewer from "../ImageViewer";
 import type { Candidate } from "../../lib/api";
-import type { Choice } from "./checkout";
+import type { Choice } from "./estimate";
 import { displayName } from "./names";
 
 // 고른 물건 카드(휴대폰 장바구니 모양, 2026-12-01 사용자):

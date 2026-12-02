@@ -1,11 +1,13 @@
 """처음 화면 할 일(pdd 몫, docs/tasks/launch.md C-16). 모듈을 불러올 때 push_routes.register_todo('pdd', ...)로 등록한다.
 
 할 일 한 줄: {"title", "detail"(선택), "url", "level": "action"(할 일) | "warn"(확인 필요) | "wait"(기다림)}
-- 결제를 기다리는 고르기 후보(action)
-- 진행 중인 고르기·장바구니 불러오기·결제·가져오기(wait)
-- 결제 확인 필요(warn)
+- 고른 물건(action: 앱에서 찜하고 결제)
+- 진행 중인 고르기·장바구니 불러오기·가져오기(wait)
+- 결제 확인 필요(warn): 옛 [결제하기](2026-12-02에 지움)가 남긴 needs_check 주문서에만. 새로는 생기지 않는다
 - 영문 이름·품목이 빈 주문(action, fill.needs_fields). 자동으로 채운 칸은 따로 확인하지 않는다(2026-11-29 사용자)
 - 트래킹 넘버 없는 결제 주문(wait, 하루 3번 가져오기가 채움)
+카드 주소는 그 물건이 보이는 거르기로 보낸다(구매 목록 기본 거르기는 '신청함'이라 /orders만 주면 안 보일 수 있다).
+거르기 키는 frontend/app/orders/page.tsx의 FilterKey(all·tracking·missing·unbundled·applied·received). 맞는 것이 없으면 all.
 화면 말은 어머니 말로 쓴다(docs/ui-guide.md 화면 말: 자동 도우미, 트래킹 넘버, 상자, 영문 이름·품목). 개인정보는 넣지 않는다.
 """
 
@@ -18,7 +20,7 @@ from app.agent import jobs
 from app.auth import current_user
 from app.db import get_session
 from app.pdd import fill
-from app.pdd.pick import CART_KIND, PAY_KIND, PICK_KIND
+from app.pdd.pick import CART_KIND, PICK_KIND
 
 router = APIRouter()
 
@@ -30,15 +32,13 @@ def _active_kinds(session: Session, user: models.User) -> dict[str, int]:
     rows = session.scalars(
         select(models.Job.kind).where(
             models.Job.owner_id == user.id,
-            models.Job.kind.in_((PICK_KIND, CART_KIND, PAY_KIND, IMPORT_KIND, fill.KIND)),
+            models.Job.kind.in_((PICK_KIND, CART_KIND, IMPORT_KIND, fill.KIND)),
             models.Job.status.in_(jobs.ACTIVE),
         )
     ).all()
     for kind in rows:
         out[kind] = out.get(kind, 0) + 1
     return out
-
-
 
 
 def pdd_todo(session: Session, user: models.User) -> list[dict]:
@@ -77,12 +77,10 @@ def pdd_todo(session: Session, user: models.User) -> list[dict]:
     if picking:
         items.append({"title": "자동 도우미가 물건을 고르는 중이에요", "detail": "끝나면 알림이 와요.", "url": "/pick",
                       "level": "wait"})
-    if active.get(PAY_KIND):
-        items.append({"title": f"자동 도우미가 결제하는 중이에요({active[PAY_KIND]}건)", "detail": "끝나면 알림이 와요.",
-                      "url": "/pick", "level": "wait"})
     if active.get(IMPORT_KIND):
-        items.append({"title": "핀둬둬에서 산 물건을 확인하는 중이에요", "detail": "끝나면 알림이 와요.", "url": "/orders",
-                      "level": "wait"})
+        # 새로 산 물건은 아직 상자에 없으니 '전체'에서 보인다
+        items.append({"title": "핀둬둬에서 산 물건을 확인하는 중이에요", "detail": "끝나면 알림이 와요.",
+                      "url": "/orders?filter=all", "level": "wait"})
 
     orders = session.scalars(
         select(models.Order)
@@ -94,7 +92,7 @@ def pdd_todo(session: Session, user: models.User) -> list[dict]:
         items.append({
             "title": f"결제됐는지 확인할 물건 {len(check)}개",
             "detail": "결제됐는지 몰라요. 핀둬둬 내 주문에서 확인해 주세요.",
-            "url": "/orders",
+            "url": "/orders?filter=all",  # 이 물건만 거르는 단추는 없다
             "level": "warn",
         })
     empty = [o for o in orders if fill.needs_fields(o)]

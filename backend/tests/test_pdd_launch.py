@@ -9,7 +9,6 @@ import pytest
 from app import models, notify
 from app.agent import routes as agent_routes
 from app.db import SessionLocal
-from app.pdd import checkout as checkout_mod
 from app.pdd import common, pick
 from tests.conftest import login, make_user
 from tests.test_pdd_pick import AGENT, goods, set_profile
@@ -23,7 +22,7 @@ def sent(monkeypatch):
         {"user": user, "title": title, "body": body, "url": url}) or 1)
     monkeypatch.setattr(notify, "notify_admins", lambda session, title, body="", url="/": out.append(
         {"user": "admins", "title": title, "body": body, "url": url}) or 1)
-    monkeypatch.setattr(checkout_mod, "usd_per_cny", lambda: Decimal("0.14"))
+    monkeypatch.setattr(common, "usd_per_cny", lambda: Decimal("0.14"))
     return out
 
 
@@ -87,12 +86,6 @@ def test_cart_import_fills_option_qty_and_skips_duplicates(ready, sent):
     assert c2["options"] == ["白色 / L"] and c2["price_cny"] == "20.00" and c2["images"] == ["https://img.pddpic.com/c2.jpg"]
     assert state["pick"]["job"]["result"] == {"stage": "cart_imported", "added": 3, "already": 1, "dropped": 2}
     assert titles(sent)[-1] == "장바구니를 불러왔어요" and "이미 있던 1개" in sent[-1]["body"]
-    # 장바구니 후보도 옵션이 정해져 있어 바로 결제 승인할 수 있다
-    ids = [c["id"] for c in cands if c["goods_id"] != "3001"]
-    r = ready.post(f"/api/picks/{state['pick']['id']}/checkout",
-                   json={"candidate_ids": ids, "options": {str(c["id"]): c["chosen_option"] for c in cands},
-                         "qtys": {str(c["id"]): c["chosen_qty"] for c in cands}})
-    assert r.status_code == 200, r.text
 
 
 def test_cart_blocked_while_picking(ready, sent):
@@ -135,42 +128,6 @@ def test_admin_sees_technical_detail(client, sent):
     assert "연결기" in client.get("/api/picks/current").json()["admin_detail"]
 
 
-def _pay_job(ready, auto_pay):
-    ready.put("/api/pdd/settings", json={"auto_pay": auto_pay, "confirm_auto_pay": auto_pay})
-    ready.post("/api/picks", json={"prompt": "티셔츠"})
-    finish(ready, claim(ready, "pdd_pick"), "done", {"candidates": [goods(1, price_cny="20")]})
-    p = ready.get("/api/picks/current").json()["pick"]
-    c = p["candidates"][0]
-    r = ready.post(f"/api/picks/{p['id']}/checkout",
-                   json={"candidate_ids": [c["id"]], "options": {str(c["id"]): "흰색 / L"}, "qtys": {}})
-    assert r.status_code == 200, r.text
-    return claim(ready, "pdd_pay")
-
-
-@pytest.mark.parametrize(
-    "auto_pay, status, result, message, title",
-    [
-        (True, "done", {"stage": "paid", "order_no": "X1", "paid_total_cny": "20"}, "", "결제됐어요"),
-        (False, "done", {"stage": "ready"}, "", "결제 준비됐어요"),
-        (False, "failed", {"stage": "mismatch", "clicked": False}, "총액이 달라요", "결제를 멈췄어요"),
-        (True, "needs_check", {"stage": "clicked"}, "결과를 못 읽었어요", "결제 확인이 필요해요"),
-        (False, "failed", {"stage": "login", "need_admin": True, "clicked": False}, "로그인", "결제를 멈췄어요"),
-    ],
-)
-def test_pay_notifications(ready, sent, auto_pay, status, result, message, title):
-    job = _pay_job(ready, auto_pay)
-    if auto_pay:
-        ready.post(f"/api/agent/pdd/pay/{job['id']}/start", headers=AGENT)
-    finish(ready, job, status, result, message)
-    mine = [s for s in sent if s["user"] != "admins"]
-    assert mine[-1]["title"] == title and mine[-1]["url"] == "/pick"
-    if result.get("need_admin"):
-        assert mine[-1]["body"] == common.NEED_ADMIN
-    if message and not result.get("need_admin"):
-        # 작업 원문은 어머니에게 보내지 않는다(관리자만)
-        assert message not in mine[-1]["body"]
-
-
 def test_import_notifications(ready, sent):
     ready.post("/api/pdd/import")
     job = claim(ready, "pdd_import")
@@ -183,6 +140,10 @@ def test_import_notifications(ready, sent):
 
 
 # ---------------------------------------------------------------- 처음 화면 할 일
+
+
+# 구매 목록 거르기 키(frontend/app/orders/page.tsx의 FilterKey)
+ORDER_FILTERS = ("all", "tracking", "missing", "unbundled", "applied", "received")
 
 
 def todo(client):
@@ -210,7 +171,7 @@ def test_todo_items(ready, sent):
         s.delete(s.query(models.PickRequest).filter_by(prompt="예전").one())
         s.commit()
 
-    # 결제 중·확인 필요·영문 이름·품목·운송장 없음
+    # 확인 필요(옛 결제가 남긴 주문)·영문 이름·품목·운송장 없음
     with SessionLocal() as s:
         owner = s.query(models.User).filter_by(username="mom").one()
         for status, ai in (("needs_check", "[]"), ("paid", '["name_en"]'), ("paid", "[]")):
@@ -221,9 +182,9 @@ def test_todo_items(ready, sent):
         s.commit()
     ready.post("/api/pdd/import")
     levels = {i["title"]: (i["level"], i["url"]) for i in todo(ready)}
-    assert levels["결제됐는지 확인할 물건 1개"] == ("warn", "/orders")
+    assert levels["결제됐는지 확인할 물건 1개"] == ("warn", "/orders?filter=all")
     assert levels["영문 이름·품목이 빈 물건 1개"] == ("action", "/orders?filter=missing")
-    assert levels["핀둬둬에서 산 물건을 확인하는 중이에요"] == ("wait", "/orders")
+    assert levels["핀둬둬에서 산 물건을 확인하는 중이에요"] == ("wait", "/orders?filter=all")
     assert not any("트래킹 넘버" in t for t in levels)  # 가져오는 중이면 트래킹 넘버 할 일은 숨김
     finish(ready, claim(ready, "pdd_import"), "done", {"created": 0})
     levels = {i["title"]: i for i in todo(ready)}
@@ -237,6 +198,8 @@ def test_todo_items(ready, sent):
     assert {i["title"]: i for i in todo(ready)}["영문 이름·품목이 빈 물건 1개"]["button"] == "채우러 가기"
     for item in todo(ready):
         assert set(item) <= {"title", "detail", "url", "level", "priority", "button"}
+        # 구매 목록으로 가는 카드는 그 물건이 보이는 거르기를 붙인다(기본 거르기 '신청함'에서는 안 보인다, REVIEW 2-1)
+        assert item["url"] == "/pick" or item["url"].split("?filter=")[1] in ORDER_FILTERS
         assert item["level"] in ("action", "warn", "wait")
 
 
