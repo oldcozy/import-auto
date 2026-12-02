@@ -32,6 +32,8 @@ class Settings(BaseSettings):
     public_url: str = ""
     # 정해진 시각의 일(자동 운송장 가져오기, 에이셉 배송 상태 읽기 등). 테스트에서는 끈다.
     schedule_enabled: bool = True
+    # 정해진 일이 이미 돈 시각을 남기는 파일(DB와 같은 볼륨). 서버를 다시 켜도 같은 시각을 또 돌지 않게. 비우면 메모리만
+    schedule_state: str = "./data/schedule.json"
 
 
 @lru_cache

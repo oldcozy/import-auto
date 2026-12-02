@@ -13,6 +13,7 @@ for _key in ("VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "PUBLIC_URL"):
 os.environ["TRUST_CF_CONNECTING_IP"] = "false"
 os.environ["COOKIE_SECURE"] = "false"
 os.environ["SCHEDULE_ENABLED"] = "false"
+os.environ["SCHEDULE_STATE"] = ""  # 테스트는 돈 시각을 파일에 남기지 않는다(필요한 테스트만 reset_for_tests(path))
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
