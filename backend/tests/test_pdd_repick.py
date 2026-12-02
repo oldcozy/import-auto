@@ -157,15 +157,17 @@ def test_delete_one_many_and_clear(ready):
     assert ready.get("/api/picks/current").json()["pick"]["candidates"] == []
 
 
-def test_ordered_cannot_be_deleted_and_clear_keeps_it(ready, monkeypatch):
-    from app.pdd import checkout as checkout_mod
-
-    monkeypatch.setattr(checkout_mod, "usd_per_cny", lambda: Decimal("0.14"))
+def test_ordered_cannot_be_deleted_and_clear_keeps_it(ready):
     p = first_pick(ready, 2)
     c1, c2 = p["candidates"]
-    r = ready.post(f"/api/picks/{p['id']}/checkout",
-                   json={"candidate_ids": [c1["id"]], "options": {str(c1["id"]): "흰색 / L"}, "qtys": {}})
-    assert r.status_code == 200, r.text
+    with SessionLocal() as s:  # 앱에서 사서 가져오기가 주문서와 이은 후보(ordered)
+        cand = s.get(models.Candidate, c1["id"])
+        order = models.Order(owner_id=cand.owner_id, status="paid", source="import")
+        order.items.append(models.OrderItem(title=cand.title, unit_price_cny=Decimal("12.5"), qty=1))
+        s.add(order)
+        s.flush()
+        cand.status, cand.order_id = "ordered", order.id
+        s.commit()
     assert ready.delete(f"/api/candidates/{c1['id']}").status_code == 409
     r = ready.post("/api/candidates/delete", json={"ids": [c1["id"], c2["id"]]})
     assert r.status_code == 409  # 하나라도 안 되면 아무것도 지우지 않음

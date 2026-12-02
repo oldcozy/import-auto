@@ -3,12 +3,11 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import CandidateRow from "../../components/pdd/CandidateRow";
-import CheckoutConfirm from "../../components/pdd/CheckoutConfirm";
 import PickOrders from "../../components/pdd/PickOrders";
 import { AgentStatus, JobStopped, WAIT_HINT } from "../../components/pdd/AgentNotice";
 import { WishResult, WishSheet } from "../../components/pdd/WishPanel";
 import { pddApi, type Candidate, type PickState } from "../../lib/api";
-import { checkoutNotices, estimate, krwText, type Choice } from "../../components/pdd/checkout";
+import { estimate, krwText, spendNotices, type Choice } from "../../components/pdd/estimate";
 import { displayName } from "../../components/pdd/names";
 import Spinner, { Working } from "../../components/Spinner";
 
@@ -24,7 +23,6 @@ export default function PickPage() {
   const [starting, setStarting] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [choices, setChoices] = useState<Record<number, Choice>>({});
-  const [confirming, setConfirming] = useState(false);
   const [editingPrompt, setEditingPrompt] = useState(false); // 목록이 있을 때 접힌 요청 칸을 편 상태
   const [deleting, setDeleting] = useState<"selected" | "all" | null>(null); // 선택삭제·전체삭제 확인
   // 찜하러 가는 중: 체크한 후보 차례(앱으로 하나씩 연다). null이면 찜하러 가는 중이 아님
@@ -57,16 +55,15 @@ export default function PickPage() {
 
   const pick = state?.pick ?? null;
   const picking = pick?.job?.status === "queued" || pick?.job?.status === "running";
-  const paying = (pick?.orders ?? []).some((o) => o.pay_job && ["queued", "running"].includes(o.pay_job.status));
   const loadingImages = Boolean(state?.images_job_active);
   const checkingWish = state?.wish_job?.status === "queued" || state?.wish_job?.status === "running";
 
   // 진행 중이면 몇 초마다 새로 읽는다
   useEffect(() => {
-    if (!picking && !paying && !loadingImages && !checkingWish) return;
+    if (!picking && !loadingImages && !checkingWish) return;
     const timer = setInterval(() => void load(), POLL_MS);
     return () => clearInterval(timer);
-  }, [picking, paying, loadingImages, checkingWish, load]);
+  }, [picking, loadingImages, checkingWish, load]);
 
   // 후보마다 고른 옵션·수량(서버에 기억된 값에서 시작)
   useEffect(() => {
@@ -113,8 +110,8 @@ export default function PickPage() {
   const removed = useMemo(() => (pick?.candidates ?? []).filter((c) => c.status === "removed"), [pick]);
   const chosen = live.filter((c) => selected.has(c.id));
   const est = state ? estimate(chosen, choices, state) : null;
-  // 고르기 결제는 항상 개인용이다(2026-11-27 사용자). 판매용은 구매 목록에서 주문서마다 바꾼다.
-  const notices = state && pick && est ? checkoutNotices(est, state, "personal") : [];
+  // 고르기는 항상 개인용이다(2026-11-27 사용자). 150달러는 알리기만 한다(결제는 사람이 앱에서 한다)
+  const notices = pick && est ? spendNotices(est) : [];
 
   async function startPick(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -133,22 +130,7 @@ export default function PickPage() {
         setState(await pddApi.startPick({ prompt: prompt.trim(), max_count: count }));
         setSelected(new Set());
       }
-      setConfirming(false);
       setEditingPrompt(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "시작하지 못했어요.");
-    } finally {
-      setStarting(false);
-    }
-  }
-
-  async function importCart() {
-    setStarting(true);
-    setError("");
-    try {
-      setState(await pddApi.importCart());
-      setSelected(new Set());
-      setConfirming(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : "시작하지 못했어요.");
     } finally {
@@ -199,7 +181,7 @@ export default function PickPage() {
     }
   }
 
-  // 앱 찜(docs/tasks/pdd-wishlist.md). 웹 상품 페이지가 가격·구매 단추를 가려서 [결제하기](Aside Pay Now)는 화면에서 뺐다.
+  // 앱 찜(docs/tasks/pdd-wishlist.md). 결제는 사람이 핀둬둬 앱에서 한다. 루다가 결제하던 [결제하기]는 2026-12-02에 지웠다.
   function openInApp(id: number) {
     const c = live.find((x) => x.id === id);
     if (!c) return;
@@ -240,25 +222,6 @@ export default function PickPage() {
   }
 
   const pickBlock = state?.pick_block && !picking ? state.pick_block : "";
-
-  if (confirming && pick && state && est) {
-    return (
-      <main>
-        <CheckoutConfirm
-          pick={pick}
-          state={state}
-          chosen={chosen}
-          choices={choices}
-          onBack={() => setConfirming(false)}
-          onDone={(next) => {
-            setState(next);
-            setSelected(new Set());
-            setConfirming(false);
-          }}
-        />
-      </main>
-    );
-  }
 
   return (
     <main>
@@ -360,7 +323,7 @@ export default function PickPage() {
             </button>
           </div>
           {/* [핀둬둬 장바구니에서 불러오기]는 숨김(2026-12-01): 핀둬둬 웹에 장바구니 메뉴가 없어져 읽을 수 없다(11-27에는 됐음).
-              결제는 앱 찜으로 한다. importCart·pdd_cart_import 코드는 남겨 둔다(웹 장바구니가 돌아오면 다시 켬). */}
+              결제는 앱 찜으로 한다. 서버(/api/picks/cart)·연결기(pdd_cart_import)·pddApi.importCart는 남겨 둔다(웹 장바구니가 돌아오면 다시 켬). */}
         </form>
       )}
 

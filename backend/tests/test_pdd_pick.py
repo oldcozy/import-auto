@@ -58,17 +58,14 @@ def run_job(client, status: str, result: dict, kinds=("pdd_pick",)) -> dict:
     return claimed
 
 
-def test_settings_default_and_auto_pay_needs_confirm(logged_in):
+def test_settings_have_no_auto_pay_switch(logged_in):
+    """Aside 결제 스위치는 없다(2026-12-02에 뺌). 옛 화면이 auto_pay를 보내도 켜지지 않는다(DB 칸은 남아 있음)."""
     s = logged_in.get("/api/pdd/settings").json()
-    assert s["auto_pay"] is False and s["pick_prompt"] == ""
-    assert not any(k.startswith("limit_") for k in s)  # 결제 금액 한도는 없다
-    body = {"auto_pay": True}
-    assert logged_in.put("/api/pdd/settings", json=body).status_code == 400
-    assert logged_in.get("/api/pdd/settings").json()["auto_pay"] is False
-    r = logged_in.put("/api/pdd/settings", json={**body, "confirm_auto_pay": True})
-    assert r.status_code == 200 and r.json()["auto_pay"] is True
-    # 끌 때는 확인 없이 된다
-    assert logged_in.put("/api/pdd/settings", json={"auto_pay": False}).json()["auto_pay"] is False
+    assert set(s) == {"pick_prompt", "pick_criteria", "default_pick_criteria"} and s["pick_prompt"] == ""
+    r = logged_in.put("/api/pdd/settings", json={"auto_pay": True, "confirm_auto_pay": True})
+    assert r.status_code == 200 and "auto_pay" not in r.json()
+    with SessionLocal() as s:
+        assert s.query(models.PddSettings).one().auto_pay is False
 
 
 def test_pick_blocked_without_profile_but_not_when_pc_off(logged_in):
@@ -194,14 +191,14 @@ def test_goods_url_takes_pinduoduo_domain_too():
 def test_pick_criteria_edit_and_reset(ready):
     s = ready.get("/api/pdd/settings").json()
     assert s["pick_criteria"] == "" and "판매점" in s["default_pick_criteria"]
-    r = ready.put("/api/pdd/settings", json={"auto_pay": False, "pick_criteria": "  후기 많은 곳만  "})
+    r = ready.put("/api/pdd/settings", json={"pick_criteria": "  후기 많은 곳만  "})
     assert r.json()["pick_criteria"] == "후기 많은 곳만"
-    # auto_pay만 바꾸면 기준은 그대로
-    assert ready.put("/api/pdd/settings", json={"auto_pay": False}).json()["pick_criteria"] == "후기 많은 곳만"
+    # 기준을 보내지 않으면 그대로
+    assert ready.put("/api/pdd/settings", json={}).json()["pick_criteria"] == "후기 많은 곳만"
     start(ready)
     job = ready.post("/api/agent/jobs/claim", json={"kinds": ["pdd_pick"]}, headers=AGENT).json()["job"]
     assert job["payload"]["criteria"] == "후기 많은 곳만"
     # [기본으로 되돌리기] = 빈 글자
-    assert ready.put("/api/pdd/settings", json={"auto_pay": False, "pick_criteria": ""}).json()["pick_criteria"] == ""
+    assert ready.put("/api/pdd/settings", json={"pick_criteria": ""}).json()["pick_criteria"] == ""
     too_long = "가" * (pick.MAX_CRITERIA + 1)
-    assert ready.put("/api/pdd/settings", json={"auto_pay": False, "pick_criteria": too_long}).status_code == 422
+    assert ready.put("/api/pdd/settings", json={"pick_criteria": too_long}).status_code == 422

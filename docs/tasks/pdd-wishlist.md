@@ -55,7 +55,7 @@
   - 그다음은 [다음 상품]으로 이어 가고, 마지막에 [찜 다 했어요]를 누른다.
   - 결과 칸: 'N개 중 M개 찜됨 · 합계 ¥ ≈ 달러', 대략값 안내, 못 읽은 가격 수, 150달러 이상이면 나눠 결제, 찜 안 된 것 이름, 앱 찜 목록에서 결제하라는 안내.
   - 카드 배지: 찜됨 / 찜 안 됨 / 앱에서 열어 봄.
-  - `CheckoutConfirm`·`pdd_pay`·`pdd_fill` 코드는 남겼고 화면에서만 뺐다.
+  - `CheckoutConfirm`·`pdd_pay`·`pdd_fill` 코드는 남겼고 화면에서만 뺐다. → 2026-12-02: 옛 결제 코드(`CheckoutConfirm`, `RetryPay`의 다시 결제하기, `checkout.py`의 승인·다시 결제·`pay_start`, 연결기 `pdd_pay`, `auto_pay` 스위치)를 지웠다(`docs/REVIEW.md` 1-1). `pdd_fill`과 장바구니 불러오기 코드는 그대로다.
 - 첫 실제 확인 때 볼 것
   - Wishlist 화면에서 goods_id·가격이 읽히는지, 가격이 가려지는지
   - 스크롤 끝까지 읽는지
