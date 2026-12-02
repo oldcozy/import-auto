@@ -78,6 +78,32 @@ def test_handler_error_becomes_needs_check(fake_aside):
     api = FakeApi([job()])
     agent.serve_once(api, {"k": boom}, fake_aside)
     assert api.sent[0][1]["status"] == "needs_check"
+    # 관리자가 원인을 보게 종류·글·난 곳을 결과에 남긴다(2026-12-02)
+    detail = api.sent[0][1]["result"]["admin_detail"]
+    assert detail.startswith("RuntimeError: x") and "test_agent_script.py:" in detail
+
+
+def test_error_detail_hides_command_and_is_short():
+    import subprocess
+
+    secret_prompt = "지시문 " + "가" * 500
+    detail = agent.error_detail(subprocess.TimeoutExpired(["aside", "exec", secret_prompt], 930))
+    assert detail == "TimeoutExpired: 930초 안에 안 끝남" and secret_prompt[:20] not in detail
+    assert len(agent.error_detail(ValueError("나" * 1000))) <= 300
+
+
+def test_rejected_late_result_is_logged(fake_aside, capsys):
+    """서버가 이미 끝난 작업으로 보면(accepted=false) 버려진 결과를 기록에 남긴다."""
+
+    class Late(FakeApi):
+        def json(self, method, path, body=None):
+            if path.endswith("/result"):
+                return {"accepted": False, "status": "needs_check"}
+            return super().json(method, path, body)
+
+    agent.serve_once(Late([job()]), {"k": lambda j, ctx: agent.Outcome("done", "읽었어요")}, fake_aside)
+    out = capsys.readouterr().out
+    assert "결과를 받지 않았어요(작업 7: 서버에서는 이미 needs_check)" in out and "done 읽었어요" in out
 
 
 def test_unknown_kind_fails_and_no_job_returns_false(fake_aside):

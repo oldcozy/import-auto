@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
@@ -143,6 +144,19 @@ def load_handlers() -> dict:
     return handlers
 
 
+def error_detail(e: Exception) -> str:
+    """관리자가 볼 오류 한 줄: 종류, 글, 난 곳(파일:줄). 실행한 명령(지시문이 통째로 든다)은 넣지 않는다."""
+    if isinstance(e, subprocess.TimeoutExpired):
+        text = f"{e.timeout:.0f}초 안에 안 끝남"
+    elif isinstance(e, subprocess.CalledProcessError):
+        text = f"끝 코드 {e.returncode}"
+    else:
+        text = str(e)
+    frames = traceback.extract_tb(e.__traceback__)
+    where = f" @ {Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
+    return f"{type(e).__name__}: {text}"[:300] + where
+
+
 def run_job(api: Api, job: dict, handlers: dict, aside_bin: str) -> Outcome:
     handler = handlers.get(job["kind"])
     if handler is None:
@@ -152,7 +166,13 @@ def run_job(api: Api, job: dict, handlers: dict, aside_bin: str) -> Outcome:
         try:
             outcome = handler(job, ctx)
         except Exception as e:  # 작업 코드 오류: 실제로 됐는지 모르므로 확인 필요
-            return Outcome("needs_check", f"작업 중 오류가 나서 멈췄어요({type(e).__name__}). 실제로 됐는지 확인해 주세요.")
+            # 원인을 노트북에 들어가지 않고 볼 수 있게 기록과 결과(admin_detail)에 남긴다(2026-12-02 검토)
+            log(f"작업 {job['id']} 오류: {traceback.format_exc()}")
+            return Outcome(
+                "needs_check",
+                f"작업 중 오류가 나서 멈췄어요({type(e).__name__}). 실제로 됐는지 확인해 주세요.",
+                {"admin_detail": error_detail(e)},
+            )
     if outcome.status not in ("done", "failed", "needs_check"):
         return Outcome("needs_check", "작업 결과를 알 수 없어요. 확인해 주세요.")
     return outcome
@@ -162,7 +182,10 @@ def send_result(api: Api, job_id: int, outcome: Outcome) -> None:
     body = {"status": outcome.status, "message": outcome.message, "result": outcome.result}
     for attempt in range(RESULT_RETRIES):
         try:
-            api.json("POST", f"/api/agent/jobs/{job_id}/result", body)
+            answer = api.json("POST", f"/api/agent/jobs/{job_id}/result", body)
+            if answer.get("accepted") is False:
+                # 서버가 이미 끝난 작업으로 봄(60분 넘어 '확인 필요'가 됐거나 취소됨). 결과는 버려진다
+                log(f"결과를 받지 않았어요(작업 {job_id}: 서버에서는 이미 {answer.get('status')}). 보낸 결과: {outcome.status} {outcome.message}")
             return
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             if isinstance(e, urllib.error.HTTPError) and e.code < 500:
