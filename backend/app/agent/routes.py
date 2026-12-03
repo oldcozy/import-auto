@@ -7,6 +7,9 @@
   status: done / failed / needs_check. 이미 끝난 작업이면 accepted=false(같은 요청 재전송은 연결기가 성공으로 본다).
 - POST /api/agent/jobs/{id}/waiting {message}                → 작업 중 사람을 기다림(핀둬둬 QR 인증 등). running 그대로, 관리자에게 한 번 알림
 - 기능별 연결기 API(예: 올릴 엑셀 받기)는 각 기능 라우터에서 require_agent로 막아 만든다.
+바깥 감시(infra watchdog)
+- GET  /api/agent/status.txt   → 로그인 없이 text/plain 한 줄, 숫자 넷: `붙음(1/0) 연결기수 마지막응답뒤초 진행중작업수`
+  예) `1 1 12 0`. 숫자만 낸다(비밀값·이름 없음). 자세한 뜻은 아래 status_text.
 화면
 - GET  /api/jobs?kind=&bundle_id=   → 내 작업 최근 20개, 연결기 상태, 내 Aside 프로필이 정해졌는지
 - POST /api/jobs/{id}/cancel        → queued일 때만
@@ -16,8 +19,9 @@ import hmac
 import time
 
 from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import models
@@ -78,6 +82,27 @@ def agent_state() -> dict:
         "working": working,
         "last_seen_seconds_ago": int(time.time() - seen) if seen else None,
     }
+
+
+NEVER_SEEN = 999999  # 서버가 켜진 뒤 연결기 소식을 한 번도 못 들음
+
+
+@router.get("/agent/status.txt", response_class=PlainTextResponse)
+def status_text(session: Session = Depends(get_session)) -> str:
+    """노트북 안의 감시(infra watchdog, cmd라 JSON을 못 읽음)가 로그인 없이 읽는 연결 상태. 숫자 넷을 빈칸으로 띄운 한 줄.
+
+    1. 붙음: 1/0. 화면의 'PC가 꺼져 있어요'와 같은 기준(60초 안에 소식이 있거나 작업 중).
+    2. 연결기 수: 연결기는 하나라서 붙었으면 1, 아니면 0.
+    3. 마지막 응답 뒤 초: 한 번도 못 들었으면 999999. 연결기는 작업하는 동안 서버에 묻지 않으므로
+       작업 중에는(넷째 숫자 > 0) 이 값이 커져도 정상이다(고르기는 최대 40분).
+    4. 진행 중 작업 수(running).
+    서버를 다시 켠 직후에는 연결기가 다시 물을 때까지(6초쯤) 0 0 999999 로 보인다.
+    """
+    state = agent_state()
+    seen = state["last_seen_seconds_ago"]
+    running = session.scalar(select(func.count()).select_from(models.Job).where(models.Job.status == "running")) or 0
+    online = 1 if state["online"] else 0
+    return f"{online} {online} {NEVER_SEEN if seen is None else min(seen, NEVER_SEEN)} {running}\n"
 
 
 class ClaimIn(BaseModel):

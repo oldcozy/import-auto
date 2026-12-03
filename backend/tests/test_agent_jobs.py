@@ -128,3 +128,28 @@ def test_waiting_keeps_job_running_and_notifies_admins_once(client, db, monkeypa
     r = client.post(f"/api/agent/jobs/{job.id}/result", json={"status": "done", "message": "끝"}, headers=AUTH)
     assert r.json() == {"accepted": True, "status": "done"}
     assert client.post("/api/agent/jobs/999999/waiting", json={}, headers=AUTH).status_code == 404
+
+
+def test_status_txt_is_open_and_numbers_only(client, db):
+    """infra watchdog용: 로그인·토큰 없이 숫자 넷 한 줄(붙음 연결기수 마지막응답뒤초 진행중작업수)."""
+    from app.agent import routes
+
+    routes._last_seen.clear()
+    r = client.get("/api/agent/status.txt")
+    assert r.status_code == 200 and r.headers["content-type"].startswith("text/plain")
+    assert r.text == "0 0 999999 0\n"
+    client.get("/api/agent/ping", headers=AUTH)
+    online, count, seconds, running = client.get("/api/agent/status.txt").text.split()
+    assert (online, count, running) == ("1", "1", "0") and 0 <= int(seconds) <= 5
+    user = _user_with_profile(db)
+    jobs.enqueue(db, user, "test_kind_status", {}, bundle_id=None)
+    db.commit()
+    client.post("/api/agent/jobs/claim", json={"kinds": ["test_kind_status"]}, headers=AUTH)
+    assert client.get("/api/agent/status.txt").text.split()[3] == "1"
+    # 소식이 오래 끊겨도 작업 중이면 붙은 것으로 본다. 작업이 없으면 0
+    routes._last_seen["agent"] -= 600
+    assert client.get("/api/agent/status.txt").text.split()[0] == "1"
+    routes._last_seen.pop("working")
+    line = client.get("/api/agent/status.txt").text.split()
+    assert line[0] == "0" and int(line[2]) >= 600
+    routes._last_seen.clear()
