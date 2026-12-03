@@ -186,6 +186,8 @@ class Job(Base):
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     claimed_at: Mapped[datetime | None] = mapped_column(default=None)
     finished_at: Mapped[datetime | None] = mapped_column(default=None)
+    # 연결기가 작업을 받을 때 보낸 표. 대답이 끊겨 같은 표로 다시 물으면 같은 작업을 다시 준다(2026-12-03 작업 82)
+    claim_token: Mapped[str] = mapped_column(String(64), default="", server_default="", index=True)
 
 
 class PddSettings(Base):

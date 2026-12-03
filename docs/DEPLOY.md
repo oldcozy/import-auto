@@ -69,7 +69,8 @@ wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app
 4. `setup.sh https://ruda.oldcozy.com`을 다시 돌린다(PUBLIC_URL이 들어가고 cloudflared가 뜬다).
 
 연결기(Windows, Python 3.12 필요)
-- `.env`의 `AGENT_TOKEN`과 같은 값을 연결기가 쓴다(같은 `.env`를 읽는다). 서버 주소는 `http://127.0.0.1:8100`.
+- `.env`의 `AGENT_TOKEN`과 같은 값을 연결기가 쓴다(같은 `.env`를 읽는다). 서버 주소는 `http://100.118.184.104:8100,http://127.0.0.1:8100`(노트북 Tailscale 주소 먼저, 끊기면 그 요청만 루프백. 2026-12-03 infra: WSL 중계 127.0.0.1이 10~20초씩 끊김). `run_agent.cmd`의 주소는 연결기 창(cmd)이 새로 뜰 때 읽으므로, 바꾼 뒤에는 `schtasks /run /tn "import-auto 연결기"`로 새 연결기를 띄운다(옛 연결기는 하던 작업을 마치고 스스로 끝낸다).
+- `run_agent.cmd`는 돌고 있는 cmd가 바이트 위치로 다시 읽는다. python 줄까지의 길이를 바꾸면 배포 뒤 엉뚱한 줄을 읽으니, 고칠 때는 길이를 맞추거나 연결기 창을 먼저 닫는다(테스트가 지킨다).
 - 확인: `cd /d D:\prod\ruda & set AGENT_SERVER=http://127.0.0.1:8100 & python scripts\agent.py ping`(2026-11-30 노트북에서 됨)
 - 등록(cmd, PowerShell 없이): `D:\prod\ruda\scripts\server\install_tasks.cmd` → 연결기(로그인 때, `scripts\server\run_agent.cmd`, 꺼지면 다시 켬)와 DB 백업(매일 04:00, `scripts/server/backup.sh`, `backups\`에 14일치)
 - 지금 켜기: `schtasks /run /tn "import-auto 연결기"`. 기록은 `%LOCALAPPDATA%\import-auto\agent.log`.

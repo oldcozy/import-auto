@@ -203,10 +203,25 @@ def test_security_stop_waits_then_resumes_when_human_clears(aside):
         assert banned not in code
 
 
+def _fake_clock(monkeypatch, check_cost=0):
+    """기다리기용 가짜 시계: 쉬면(sleep) 그만큼, 확인 한 번에 check_cost초 흐른다."""
+    clock = [0.0]
+    monkeypatch.setattr(pdd_jobs.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    real_repl = agent.Context.aside_repl
+
+    def slow_repl(self, code, timeout_s=120):
+        clock[0] += check_cost
+        return real_repl(self, code, timeout_s)
+
+    monkeypatch.setattr(agent.Context, "aside_repl", slow_repl)
+    monkeypatch.setattr(pdd_jobs, "_clock", lambda: clock[0])
+    return clock
+
+
 def test_security_stop_times_out_and_keeps_partial(aside, monkeypatch):
     monkeypatch.setattr(pdd_jobs, "CHECK_WAIT_S", 3)
     monkeypatch.setattr(pdd_jobs, "CHECK_POLL_S", 1)
-    monkeypatch.setattr(pdd_jobs.time, "sleep", lambda s: None)
+    _fake_clock(monkeypatch)
     aside.scenario(exec=[receipt(json.dumps({"stage": "security", "check": "qr", "candidates": [_cand(1)]}))],
                    check=[{"stage": "check", "state": "blocked", "path": "/psnl_verification.html"}])
     out = run(FakeApi(pick_job()), aside.bin)
@@ -214,6 +229,78 @@ def test_security_stop_times_out_and_keeps_partial(aside, monkeypatch):
     assert out["result"]["wait"] == "blocked" and out["result"]["wait_path"] == "/psnl_verification.html"
     assert out["result"]["candidates"] == [_cand(1)]
     assert aside.steps() == ["exec", "check", "check", "check"]
+
+
+def test_security_wait_is_measured_by_clock_not_count(aside, monkeypatch):
+    """확인 한 번이 느려도(Aside 띄우기 1분) 기다리기는 10분 언저리에서 끝난다(2026-12-03 실제: 60분 넘겨 결과가 버려짐)."""
+    monkeypatch.setattr(pdd_jobs, "CHECK_POLL_S", 20)
+    clock = _fake_clock(monkeypatch, check_cost=60)
+    aside.scenario(exec=[receipt(json.dumps({"stage": "security", "check": "qr"}))],
+                   check=[{"stage": "check", "state": "blocked"}])
+    out = run(FakeApi(pick_job()), aside.bin)
+    assert out["result"]["wait"] == "blocked"
+    assert pdd_jobs.CHECK_WAIT_S <= clock[0] <= pdd_jobs.CHECK_WAIT_S + 80
+    assert aside.steps().count("check") == 8  # 예전 방식이면 30번(40분)
+
+
+def test_claim_keeps_token_until_answer_arrives(monkeypatch):
+    """작업 받기 대답이 끊기면 다음 물음에 같은 표를 쓰고, 대답을 받으면 새 표를 쓴다(2026-12-03 작업 82)."""
+    tokens, replies = [], [urllib_error.URLError("timed out"), {"job": None}, {"job": None}]
+    monkeypatch.setitem(agent._claim, "token", "")
+
+    class Api:
+        def json(self, method, path, body=None):
+            tokens.append(body["claim_token"])
+            reply = replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+    with pytest.raises(urllib_error.URLError):
+        agent.serve_once(Api(), {"k": None}, "aside")
+    assert agent.serve_once(Api(), {"k": None}, "aside") is False
+    agent.serve_once(Api(), {"k": None}, "aside")
+    assert tokens[0] and tokens[0] == tokens[1] and tokens[2] != tokens[1]
+
+
+def test_api_falls_back_to_next_address_only_on_connection_error(monkeypatch):
+    """앞 주소(Tailscale)가 끊기면 그 요청만 다음 주소(127.0.0.1)로 보낸다. 서버가 대답한 오류(401 등)는 넘기지 않는다."""
+    api = agent.Api("http://100.1.1.1:8100/, http://127.0.0.1:8100", "t")
+    assert api.servers == ["http://100.1.1.1:8100", "http://127.0.0.1:8100"]
+    tried = []
+
+    def send(base, method, path, body, timeout):
+        tried.append(base)
+        if base.startswith("http://100."):
+            raise TimeoutError("timed out")
+        return b'{"ok": true}'
+
+    monkeypatch.setattr(api, "_send", send)
+    assert api.json("GET", "/api/agent/ping") == {"ok": True} and tried == ["http://100.1.1.1:8100", "http://127.0.0.1:8100"]
+
+    def denied(base, method, path, body, timeout):
+        tried.append(base)
+        raise urllib_error.HTTPError(base + path, 401, "no", {}, io.BytesIO(b""))
+
+    tried.clear()
+    monkeypatch.setattr(api, "_send", denied)
+    with pytest.raises(urllib_error.HTTPError):
+        api.request("GET", "/api/agent/ping")
+    assert tried == ["http://100.1.1.1:8100"]
+
+
+def test_server_laptop_agent_uses_tailscale_first_and_keeps_byte_layout():
+    """run_agent.cmd는 돌고 있는 동안 cmd가 바이트 위치로 다시 읽는다. 반복(:loop) 뒤 python 줄까지의 길이는 바꾸지 않는다."""
+    text = (SCRIPTS / "server" / "run_agent.cmd").read_bytes()
+    assert b"set AGENT_SERVER=http://100.118.184.104:8100,http://127.0.0.1:8100\r\n" in text
+    end = text.index(b"python scripts\\agent.py serve")
+    assert text.index(b"\r\n", end) + 2 == 996  # 2026-12-03까지 돌던 파일(CRLF, .gitattributes)의 같은 자리
+
+
+def test_result_note_shows_stage_and_wait():
+    note = agent.result_note(agent.Outcome("failed", "", {"stage": "security", "wait": "blocked", "wait_path": "/v", "x": 1}))
+    assert note == " [stage=security wait=blocked wait_path=/v]"
+    assert agent.result_note(agent.Outcome("done", "", {})) == ""
 
 
 def test_security_stop_does_not_resume_when_tab_unknown(aside):

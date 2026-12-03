@@ -54,6 +54,22 @@ def test_claim_and_result(client, db, handler_calls):
     assert client.post(f"/api/agent/jobs/{job.id}/result", json={"status": "weird"}, headers=AUTH).status_code == 400
 
 
+def test_claim_again_with_same_token_gets_same_job(client, db, handler_calls):
+    """대답이 끊겨 연결기가 같은 표로 다시 물으면 이미 준 작업을 다시 준다. 다른 표면 주지 않는다(2026-12-03 작업 82)."""
+    user = _user_with_profile(db)
+    job = jobs.enqueue(db, user, "test_kind_token", {"x": 1}, bundle_id=None)
+    db.commit()
+    ask = lambda token: client.post(  # noqa: E731
+        "/api/agent/jobs/claim", json={"kinds": ["test_kind_token"], "claim_token": token}, headers=AUTH
+    ).json()["job"]
+    assert ask("t-1")["id"] == job.id
+    assert ask("t-1")["id"] == job.id  # 첫 대답을 잃은 경우
+    assert ask("t-2") is None
+    assert ask("") is None
+    client.post(f"/api/agent/jobs/{job.id}/result", json={"status": "done"}, headers=AUTH)
+    assert ask("t-1") is None  # 끝난 작업은 다시 주지 않는다
+
+
 def test_enqueue_dedupes_active_job(db):
     user = _user_with_profile(db)
     a = jobs.enqueue(db, user, "test_kind", {}, bundle_id=None)

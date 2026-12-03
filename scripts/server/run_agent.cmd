@@ -3,10 +3,10 @@ rem 루다 연결기를 켜 두고, 꺼지면 30초 뒤 다시 켠다(서버 노
 rem 등록: scripts\server\install_tasks.cmd   기록: %LOCALAPPDATA%\import-auto\agent.log
 chcp 65001 >nul
 cd /d "%~dp0..\.."
-set AGENT_SERVER=http://127.0.0.1:8100
+rem 서버: Tailscale 먼저, 안 되면 127.0.0.1(WSL 중계 끊김, 2026-12-03)
+set AGENT_SERVER=http://100.118.184.104:8100,http://127.0.0.1:8100
 set PYTHONUTF8=1
-rem 연결기 번호 파일(배포가 이 번호로 끄고 다시 켜졌는지 본다, PowerShell 없이)
-rem 고정 경로(배포 러너가 WSL에서 /mnt/c/ProgramData/... 로 바로 읽는다. %LOCALAPPDATA%는 러너에서 못 풀었음, 2026-12-02)
+rem 연결기 번호 파일(배포가 이걸로 끄고 켜졌는지 봄, 러너는 /mnt/c로 읽음)                                           
 set AGENT_PID_FILE=%ProgramData%\infra-deploy\ruda-agent.pid
 if not exist "%ProgramData%\infra-deploy" mkdir "%ProgramData%\infra-deploy"
 if not exist "%LOCALAPPDATA%\import-auto" mkdir "%LOCALAPPDATA%\import-auto"

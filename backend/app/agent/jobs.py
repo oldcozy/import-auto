@@ -89,11 +89,20 @@ def mark_stale(session: Session) -> int:
     return len(stale)
 
 
-def claim(session: Session, kinds: list[str]) -> models.Job | None:
-    """가장 오래된 queued 작업 하나를 running으로 바꿔 준다. Aside 프로필이 없는 계정의 작업은 실패로 끝낸다."""
+def claim(session: Session, kinds: list[str], token: str = "") -> models.Job | None:
+    """가장 오래된 queued 작업 하나를 running으로 바꿔 준다. Aside 프로필이 없는 계정의 작업은 실패로 끝낸다.
+
+    token: 연결기가 보낸 표. 같은 표로 이미 준 running 작업이 있으면 그것을 다시 준다. 대답이 오는 길에 끊겨
+    연결기가 같은 표로 다시 물은 경우다(2026-12-03 작업 82: 서버는 줬는데 연결기는 못 받아 60분 묶임)."""
     mark_stale(session)
     if not kinds:
         return None
+    if token:
+        given = session.scalar(
+            select(models.Job).where(models.Job.status == "running", models.Job.claim_token == token).limit(1)
+        )
+        if given is not None:
+            return given
     while True:
         job = session.scalar(
             select(models.Job)
@@ -109,6 +118,7 @@ def claim(session: Session, kinds: list[str]) -> models.Job | None:
             continue
         job.status = "running"
         job.claimed_at = now()
+        job.claim_token = token
         session.flush()
         return job
 

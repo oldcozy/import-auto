@@ -28,6 +28,7 @@ import time
 import traceback
 import urllib.error
 import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -59,13 +60,28 @@ class AsideRun:
 
 
 class Api:
+    """server는 쉼표로 여러 주소를 줄 수 있다. 앞 주소가 연결 오류·시간 초과면 그 요청을 다음 주소로 다시 보낸다.
+    서버 노트북: Tailscale 주소 먼저, 127.0.0.1(WSL 중계) 다음(2026-12-03 infra: 루프백 중계가 10~20초씩 끊김).
+    같은 요청이 두 번 닿아도 괜찮게 서버 쪽이 맞춰 둔다(작업 받기 표, 결과는 한 번만 받음)."""
+
     def __init__(self, server: str, token: str):
-        self.server = server.rstrip("/")
+        self.servers = [s.strip().rstrip("/") for s in server.split(",") if s.strip()]
         self.token = token
 
     def request(self, method: str, path: str, body: dict | None = None, timeout: float = 30) -> bytes:
+        error: Exception | None = None
+        for base in self.servers:
+            try:
+                return self._send(base, method, path, body, timeout)
+            except urllib.error.HTTPError:
+                raise  # 서버가 대답했다(401·500 등). 다른 주소로 다시 보내지 않는다
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                error = e
+        raise error or urllib.error.URLError("서버 주소가 없어요")
+
+    def _send(self, base: str, method: str, path: str, body: dict | None, timeout: float) -> bytes:
         data = json.dumps(body).encode() if body is not None else None
-        req = urllib.request.Request(self.server + path, data=data, method=method)
+        req = urllib.request.Request(base + path, data=data, method=method)
         req.add_header("Authorization", f"Bearer {self.token}")
         if data is not None:
             req.add_header("Content-Type", "application/json")
@@ -195,15 +211,30 @@ def send_result(api: Api, job_id: int, outcome: Outcome) -> None:
     log(f"결과를 보내지 못했어요(작업 {job_id}). 서버에서 '확인 필요'로 바뀔 거예요.")
 
 
+def result_note(outcome: Outcome) -> str:
+    """기록에 덧붙일 결과 요약(단계, 보안 확인 기다린 결과). 서버가 결과를 버려도 노트북 기록에는 남는다(2026-12-03)."""
+    keys = ("stage", "wait", "wait_path")
+    parts = [f"{k}={outcome.result[k]}" for k in keys if isinstance(outcome.result, dict) and outcome.result.get(k)]
+    return f" [{' '.join(parts)}]" if parts else ""
+
+
+# 작업 받기 표. 대답을 못 받으면(연결 끊김) 같은 표로 다시 물어 서버가 이미 준 작업을 다시 받는다.
+# 대답을 받으면 다음 물음에는 새 표를 쓴다(2026-12-03 작업 82: 서버는 줬는데 대답이 끊겨 60분 묶임).
+_claim = {"token": ""}
+
+
 def serve_once(api: Api, handlers: dict, aside_bin: str) -> bool:
     """작업이 있으면 하나 하고 True."""
-    claimed = api.json("POST", "/api/agent/jobs/claim", {"kinds": sorted(handlers)})
+    if not _claim["token"]:
+        _claim["token"] = uuid.uuid4().hex
+    claimed = api.json("POST", "/api/agent/jobs/claim", {"kinds": sorted(handlers), "claim_token": _claim["token"]})
+    _claim["token"] = ""
     job = claimed.get("job")
     if not job:
         return False
     log(f"작업 {job['id']} 시작: {job['kind']}")
     outcome = run_job(api, job, handlers, aside_bin)
-    log(f"작업 {job['id']} 끝: {outcome.status} {outcome.message}")
+    log(f"작업 {job['id']} 끝: {outcome.status} {outcome.message}{result_note(outcome)}")
     send_result(api, job["id"], outcome)
     return True
 

@@ -299,7 +299,10 @@ def pick_prompt(prompt: str, max_count: int, criteria: str = "", exclude: list |
 
 # 보안 확인(QR 등)으로 멈추면 바로 끝내지 않고, 사람이 노트북에서 확인해 줄 때까지 기다렸다가 이어서 고른다(2026-12-02 사용자).
 # 기다리는 동안 하는 일은 '열려 있는 핀둬둬 탭의 주소와 글을 읽기'뿐이다. 새로 열지도, 누르지도, 확인을 풀지도 않는다.
-CHECK_WAIT_S = 600   # 사람을 기다리는 시간. 고르기 15분 + 10분 + 이어 고르기 15분 < 서버 STALE_MINUTES(60분)
+# 사람을 기다리는 시간(시계로 잰다). 고르기 15분 + 10분(+마지막 확인 2분) + 이어 고르기 15분 < 서버 STALE_MINUTES(60분).
+# 2026-12-03: 처음에는 '20초 쉬고 확인'을 30번 세어서, 확인 한 번마다 Aside를 띄우는 시간까지 더해져 60분을 넘겼다.
+# 서버가 먼저 '확인 필요'로 바꿔 QR을 찍어 준 고르기(82번) 결과가 버려졌다.
+CHECK_WAIT_S = 600
 CHECK_POLL_S = 20
 CHECK_MISSES = 3     # 탭을 못 찾거나 읽기가 실패한 횟수가 이만큼 이어지면 그만 기다린다
 WAIT_NOTE = " 확인해 주시면 저절로 이어서 골라요(10분 기다려요)."
@@ -337,7 +340,8 @@ def wait_for_check(ctx, check_text: str = "") -> dict:
     needle = check_text[:12] if len(check_text) >= 4 else ""
     last = {"state": "blocked"}
     misses = 0
-    for _ in range(max(1, CHECK_WAIT_S // max(1, CHECK_POLL_S))):
+    deadline = _clock() + CHECK_WAIT_S
+    while True:
         time.sleep(CHECK_POLL_S)
         try:
             out = repl_output(ctx.aside_repl(check_script(needle), timeout_s=60))
@@ -350,9 +354,13 @@ def wait_for_check(ctx, check_text: str = "") -> dict:
         if last["state"] == "clear":
             return last
         misses = misses + 1 if last["state"] in ("no_tab", "error") else 0
-        if misses >= CHECK_MISSES:
+        if misses >= CHECK_MISSES or _clock() >= deadline:
             return last
-    return last
+
+
+def _clock() -> float:
+    """기다린 시간을 재는 시계(테스트에서 바꿔 끼운다)."""
+    return time.monotonic()
 
 
 def tell_waiting(ctx, job: dict, message: str) -> None:

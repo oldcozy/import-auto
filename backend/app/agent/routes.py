@@ -2,7 +2,8 @@
 
 연결기
 - GET  /api/agent/ping                                      → 연결 확인(마지막 접속 시각을 남긴다)
-- POST /api/agent/jobs/claim {kinds}                        → {job: {id, kind, bundle_id, payload, aside_profile} | null}
+- POST /api/agent/jobs/claim {kinds, claim_token}           → {job: {id, kind, bundle_id, payload, aside_profile} | null}
+  claim_token: 대답을 못 받았으면 연결기는 같은 값으로 다시 묻고, 서버는 그 값으로 준 running 작업을 다시 준다.
 - POST /api/agent/jobs/{id}/result {status, result, message} → {accepted, status}
   status: done / failed / needs_check. 이미 끝난 작업이면 accepted=false(같은 요청 재전송은 연결기가 성공으로 본다).
 - POST /api/agent/jobs/{id}/waiting {message}                → 작업 중 사람을 기다림(핀둬둬 QR 인증 등). running 그대로, 관리자에게 한 번 알림
@@ -107,6 +108,7 @@ def status_text(session: Session = Depends(get_session)) -> str:
 
 class ClaimIn(BaseModel):
     kinds: list[str] = Field(default_factory=list, max_length=20)
+    claim_token: str = Field("", max_length=64)  # 대답을 못 받아 다시 물을 때 같은 값(같은 작업을 다시 받음)
 
 
 class ResultIn(BaseModel):
@@ -122,7 +124,7 @@ def ping() -> dict:
 
 @router.post("/agent/jobs/claim", dependencies=[Depends(require_agent)])
 def claim(body: ClaimIn, session: Session = Depends(get_session)) -> dict:
-    job = jobs.claim(session, body.kinds)
+    job = jobs.claim(session, body.kinds, body.claim_token)
     session.commit()
     if job is None:
         _last_seen.pop("working", None)
