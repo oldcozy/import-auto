@@ -101,6 +101,26 @@ def test_stale_running_becomes_needs_check(db, handler_calls):
     assert jobs.claim(db, ["test_kind"]) is None
 
 
+def test_alive_signal_keeps_long_job_running(client, db, handler_calls):
+    """연결기가 '아직 하는 중'을 보내면 가져간 지 오래돼도 '확인 필요'로 바꾸지 않는다. 신호가 끊기면 바꾼다(2026-12-03)."""
+    user = _user_with_profile(db)
+    job = jobs.enqueue(db, user, "test_kind_alive", {})
+    db.commit()
+    client.post("/api/agent/jobs/claim", json={"kinds": ["test_kind_alive"]}, headers=AUTH)
+    assert client.post(f"/api/agent/jobs/{job.id}/alive").status_code == 401
+    db.refresh(job)
+    job.claimed_at = jobs.now() - timedelta(minutes=90)  # 고르기가 1시간 반째
+    db.commit()
+    assert client.post(f"/api/agent/jobs/{job.id}/alive", headers=AUTH).json() == {"ok": True, "status": "running"}
+    assert jobs.mark_stale(db) == 0
+    db.refresh(job)
+    job.alive_at = jobs.now() - timedelta(minutes=jobs.STALE_MINUTES + 1)  # 신호가 끊김(연결기 꺼짐)
+    db.commit()
+    assert jobs.mark_stale(db) == 1 and job.status == "needs_check"
+    db.commit()
+    assert client.post(f"/api/agent/jobs/{job.id}/alive", headers=AUTH).json() == {"ok": False, "status": "needs_check"}
+
+
 def test_list_and_cancel_own_jobs(client, db):
     user = _user_with_profile(db)
     other = _user_with_profile(db, "son", "profile-2")

@@ -188,6 +188,8 @@ class Job(Base):
     finished_at: Mapped[datetime | None] = mapped_column(default=None)
     # 연결기가 작업을 받을 때 보낸 표. 대답이 끊겨 같은 표로 다시 물으면 같은 작업을 다시 준다(2026-12-03 작업 82)
     claim_token: Mapped[str] = mapped_column(String(64), default="", server_default="", index=True)
+    # 연결기가 작업하는 동안 1분마다 보내는 '아직 하는 중' 신호의 마지막 시각. 이게 끊기면 '확인 필요'로 둔다(2026-12-03 고르기 시간 제한 없앰)
+    alive_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
 class PddSettings(Base):

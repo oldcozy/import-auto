@@ -6,8 +6,9 @@
 
 규칙
 - 같은 사람·같은 kind·같은 묶음의 작업이 이미 queued/running이면 새로 만들지 않고 그것을 돌려준다(중복 실행 방지).
-- running이 STALE_MINUTES를 넘으면 needs_check로 둔다. 실패가 아니라 '결과를 모름'이다(올리기·결제처럼
-  다시 하면 안 되는 일이 있으므로 다시 queued로 돌리지 않는다).
+- running인데 연결기 신호(가져간 시각 또는 마지막 '아직 하는 중' alive_at)가 STALE_MINUTES 넘게 없으면
+  needs_check로 둔다. 실패가 아니라 '결과를 모름'이다(올리기·결제처럼 다시 하면 안 되는 일이 있으므로 다시 queued로
+  돌리지 않는다). 연결기는 작업하는 동안 1분마다 신호를 보내므로 작업이 길어도 묶이지 않는다(2026-12-03 고르기 시간 제한 없앰).
 - payload와 result에는 개인정보·통관번호를 넣지 않는다. 작업 코드가 필요하면 연결기 API로 따로 받는다.
 """
 
@@ -15,14 +16,14 @@ import json
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import models
 
 ACTIVE = ("queued", "running")
 RESULT_STATUSES = ("done", "failed", "needs_check")
-STALE_MINUTES = 60
+STALE_MINUTES = 20  # 신호가 이만큼 끊기면 연결기가 죽은 것으로 본다(신호는 1분마다)
 
 ResultHandler = Callable[[Session, models.Job, str, dict], None]
 _handlers: dict[str, ResultHandler] = {}
@@ -81,9 +82,8 @@ def enqueue(
 
 def mark_stale(session: Session) -> int:
     limit = now() - timedelta(minutes=STALE_MINUTES)
-    stale = session.scalars(
-        select(models.Job).where(models.Job.status == "running", models.Job.claimed_at < limit)
-    ).all()
+    last_signal = func.coalesce(models.Job.alive_at, models.Job.claimed_at)
+    stale = session.scalars(select(models.Job).where(models.Job.status == "running", last_signal < limit)).all()
     for job in stale:
         _finish(session, job, "needs_check", {}, "연결기에서 결과가 오지 않았어요. 실제로 됐는지 확인해 주세요.")
     return len(stale)
@@ -121,6 +121,15 @@ def claim(session: Session, kinds: list[str], token: str = "") -> models.Job | N
         job.claim_token = token
         session.flush()
         return job
+
+
+def alive(session: Session, job: models.Job) -> bool:
+    """연결기의 '아직 하는 중' 신호. running일 때만 기록하고 True."""
+    if job.status != "running":
+        return False
+    job.alive_at = now()
+    session.flush()
+    return True
 
 
 def finish(session: Session, job: models.Job, status: str, result: dict, message: str = "") -> bool:

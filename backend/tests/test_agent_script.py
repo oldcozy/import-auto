@@ -71,6 +71,46 @@ def test_aside_exec_args(fake_aside):
     assert seen["argv"] == ["exec", "--profile", "p-1", "--json", "--timeout", "5m", "read orders"]
 
 
+def test_aside_exec_without_time_limit(fake_aside):
+    """timeout=None이면 --timeout을 붙이지 않고 Aside가 끝날 때까지 기다린다(고르기, 2026-12-03 사용자)."""
+    seen = {}
+
+    def handler(j, ctx):
+        seen.update(ctx.aside_exec("pick", timeout=None).json())
+        return agent.Outcome("done")
+
+    agent.serve_once(FakeApi([job()]), {"k": handler}, fake_aside)
+    assert seen["argv"] == ["exec", "--profile", "p-1", "--json", "pick"]
+
+
+def test_long_job_sends_alive_signal(fake_aside, monkeypatch):
+    """작업하는 동안 ALIVE_SECONDS마다 '아직 하는 중'을 보낸다. 보내기가 실패해도 작업은 계속한다."""
+    import threading
+
+    monkeypatch.setattr(agent, "ALIVE_SECONDS", 0.05)
+    beats = threading.Event()
+
+    class Api(FakeApi):
+        calls = 0
+
+        def json(self, method, path, body=None):
+            if path.endswith("/alive"):
+                Api.calls += 1
+                if Api.calls == 1:
+                    raise ConnectionError("끊김")
+                beats.set()
+                return {"ok": True}
+            return super().json(method, path, body)
+
+    def slow(j, ctx):
+        assert beats.wait(5)
+        return agent.Outcome("done")
+
+    api = Api([job()])
+    agent.serve_once(api, {"k": slow}, fake_aside)
+    assert Api.calls >= 2 and api.sent[-1][0] == "/api/agent/jobs/7/result"
+
+
 def test_handler_error_becomes_needs_check(fake_aside):
     def boom(j, ctx):
         raise RuntimeError("x")

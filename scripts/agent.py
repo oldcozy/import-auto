@@ -18,12 +18,14 @@
 """
 
 import argparse
+import contextlib
 import importlib.util
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import urllib.error
@@ -108,7 +110,7 @@ class Context:
         target.write_bytes(self.api.request("GET", path, timeout=60))
         return target
 
-    def _aside(self, args: list[str], stdin: str | None, timeout_s: int) -> AsideRun:
+    def _aside(self, args: list[str], stdin: str | None, timeout_s: int | None) -> AsideRun:
         if not self.profile:
             raise RuntimeError("Aside 프로필이 없어 실행하지 않아요")
         cmd = [*self.aside_bin.split(), *args[:1], "--profile", self.profile, *args[1:]]
@@ -119,7 +121,7 @@ class Context:
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=timeout_s + 30,
+            timeout=None if timeout_s is None else timeout_s + 30,
             cwd=self.workdir,
         )
         return AsideRun(proc.returncode, proc.stdout, proc.stderr)
@@ -128,11 +130,14 @@ class Context:
         """Playwright 방식 코드를 Aside 브라우저에서 돌린다(정해진 순서의 일). 코드는 stdin으로 넘긴다."""
         return self._aside(["repl", "--json", "--file", "-"], code, timeout_s)
 
-    def aside_exec(self, prompt: str, timeout: str = "15m", permission: str | None = None) -> AsideRun:
-        """AI 브라우저 작업(읽기·고르기 등). permission은 파일을 써야 할 때만 준다."""
-        args = ["exec", "--json", "--timeout", timeout]
+    def aside_exec(self, prompt: str, timeout: str | None = "15m", permission: str | None = None) -> AsideRun:
+        """AI 브라우저 작업(읽기·고르기 등). permission은 파일을 써야 할 때만 준다.
+        timeout=None이면 시간 제한 없이 Aside가 끝날 때까지(성공·오류) 기다린다(고르기, 2026-12-03 사용자)."""
+        args = ["exec", "--json"] + (["--timeout", timeout] if timeout else [])
         if permission:
             args += ["--permission", permission]
+        if timeout is None:
+            return self._aside([*args, prompt], None, None)
         minutes = int(timeout.rstrip("m")) if timeout.endswith("m") else 15
         return self._aside([*args, prompt], None, minutes * 60)
 
@@ -173,11 +178,36 @@ def error_detail(e: Exception) -> str:
     return f"{type(e).__name__}: {text}"[:300] + where
 
 
+ALIVE_SECONDS = 60
+
+
+@contextlib.contextmanager
+def keep_alive(api: Api, job_id: int):
+    """작업하는 동안 ALIVE_SECONDS마다 서버에 '아직 하는 중'을 보낸다. 서버는 이 신호가 20분 끊겨야 '확인 필요'로 둔다.
+    그래서 고르기처럼 오래 걸리는 작업도 시간 제한 없이 끝까지 할 수 있다(2026-12-03 사용자). 못 보내면 다음 차례에 다시 보낸다."""
+    stop = threading.Event()
+
+    def beat() -> None:
+        while not stop.wait(ALIVE_SECONDS):
+            try:
+                api.json("POST", f"/api/agent/jobs/{job_id}/alive", {})
+            except Exception as e:  # 연결 오류 등: 작업은 계속한다
+                log(f"작업 {job_id} '하는 중' 신호를 못 보냈어요: {e}")
+
+    thread = threading.Thread(target=beat, name=f"alive-{job_id}", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+
+
 def run_job(api: Api, job: dict, handlers: dict, aside_bin: str) -> Outcome:
     handler = handlers.get(job["kind"])
     if handler is None:
         return Outcome("failed", f"이 연결기는 '{job['kind']}' 작업을 모르네요. 연결기를 새로 받아 주세요.")
-    with tempfile.TemporaryDirectory(prefix=f"job{job['id']}-") as tmp:
+    with tempfile.TemporaryDirectory(prefix=f"job{job['id']}-") as tmp, keep_alive(api, job["id"]):
         ctx = Context(api, job, Path(tmp), aside_bin)
         try:
             outcome = handler(job, ctx)
@@ -200,7 +230,7 @@ def send_result(api: Api, job_id: int, outcome: Outcome) -> None:
         try:
             answer = api.json("POST", f"/api/agent/jobs/{job_id}/result", body)
             if answer.get("accepted") is False:
-                # 서버가 이미 끝난 작업으로 봄(60분 넘어 '확인 필요'가 됐거나 취소됨). 결과는 버려진다
+                # 서버가 이미 끝난 작업으로 봄('하는 중' 신호가 20분 끊겨 '확인 필요'가 됨). 결과는 버려진다
                 log(f"결과를 받지 않았어요(작업 {job_id}: 서버에서는 이미 {answer.get('status')}). 보낸 결과: {outcome.status} {outcome.message}")
             return
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:

@@ -119,7 +119,9 @@ def host_info(raw: object = None, url: object = None) -> dict:
         host = urlsplit(url).hostname or ""
     return {"pdd_home": PDD_HOME, "host": host if host in PDD_HOSTS else ""}
 
-PICK_TIMEOUT = "15m"
+# 고르기는 시간 제한을 두지 않는다. Aside가 끝내거나(성공) 오류·로그인·보안 확인으로 멈출 때만 멈춘다(2026-12-03 사용자).
+# 예전 15분 제한은 20개 고르기를 끊어 그때까지 고른 후보까지 버렸다(작업 76·84). 서버는 연결기의 1분마다 신호로 살아 있음을 안다.
+PICK_TIMEOUT = None
 MAX_CANDIDATES = 30
 
 STOP_MESSAGES = {
@@ -299,9 +301,8 @@ def pick_prompt(prompt: str, max_count: int, criteria: str = "", exclude: list |
 
 # 보안 확인(QR 등)으로 멈추면 바로 끝내지 않고, 사람이 노트북에서 확인해 줄 때까지 기다렸다가 이어서 고른다(2026-12-02 사용자).
 # 기다리는 동안 하는 일은 '열려 있는 핀둬둬 탭의 주소와 글을 읽기'뿐이다. 새로 열지도, 누르지도, 확인을 풀지도 않는다.
-# 사람을 기다리는 시간(시계로 잰다). 고르기 15분 + 10분(+마지막 확인 2분) + 이어 고르기 15분 < 서버 STALE_MINUTES(60분).
-# 2026-12-03: 처음에는 '20초 쉬고 확인'을 30번 세어서, 확인 한 번마다 Aside를 띄우는 시간까지 더해져 60분을 넘겼다.
-# 서버가 먼저 '확인 필요'로 바꿔 QR을 찍어 준 고르기(82번) 결과가 버려졌다.
+# 사람을 기다리는 시간(시계로 잰다). 2026-12-03: 처음에는 '20초 쉬고 확인'을 30번 세어서, 확인 한 번마다
+# Aside를 띄우는 시간까지 더해져 40분 가까이 기다릴 수 있었다.
 CHECK_WAIT_S = 600
 CHECK_POLL_S = 20
 CHECK_MISSES = 3     # 탭을 못 찾거나 읽기가 실패한 횟수가 이만큼 이어지면 그만 기다린다

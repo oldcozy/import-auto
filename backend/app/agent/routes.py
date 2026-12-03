@@ -6,6 +6,7 @@
   claim_token: 대답을 못 받았으면 연결기는 같은 값으로 다시 묻고, 서버는 그 값으로 준 running 작업을 다시 준다.
 - POST /api/agent/jobs/{id}/result {status, result, message} → {accepted, status}
   status: done / failed / needs_check. 이미 끝난 작업이면 accepted=false(같은 요청 재전송은 연결기가 성공으로 본다).
+- POST /api/agent/jobs/{id}/alive                            → 작업 중 1분마다 '아직 하는 중'. 신호가 20분 끊기면 needs_check
 - POST /api/agent/jobs/{id}/waiting {message}                → 작업 중 사람을 기다림(핀둬둬 QR 인증 등). running 그대로, 관리자에게 한 번 알림
 - 기능별 연결기 API(예: 올릴 엑셀 받기)는 각 기능 라우터에서 require_agent로 막아 만든다.
 바깥 감시(infra watchdog)
@@ -94,8 +95,8 @@ def status_text(session: Session = Depends(get_session)) -> str:
 
     1. 붙음: 1/0. 화면의 'PC가 꺼져 있어요'와 같은 기준(60초 안에 소식이 있거나 작업 중).
     2. 연결기 수: 연결기는 하나라서 붙었으면 1, 아니면 0.
-    3. 마지막 응답 뒤 초: 한 번도 못 들었으면 999999. 연결기는 작업하는 동안 서버에 묻지 않으므로
-       작업 중에는(넷째 숫자 > 0) 이 값이 커져도 정상이다(고르기는 최대 40분).
+    3. 마지막 응답 뒤 초: 한 번도 못 들었으면 999999. 연결기는 작업하는 동안에도 1분마다 '아직 하는 중'을
+       보내므로(2026-12-03부터) 보통 60초 안쪽이다.
     4. 진행 중 작업 수(running).
     서버를 다시 켠 직후에는 연결기가 다시 물을 때까지(6초쯤) 0 0 999999 로 보인다.
     """
@@ -155,6 +156,20 @@ def result(job_id: int, body: ResultIn, session: Session = Depends(get_session))
     return {"accepted": accepted, "status": job.status}
 
 
+@router.post("/agent/jobs/{job_id}/alive", dependencies=[Depends(require_agent)])
+def alive(job_id: int, session: Session = Depends(get_session)) -> dict:
+    """연결기가 작업하는 동안 1분마다 보내는 '아직 하는 중' 신호. 신호가 이어지는 동안은 '확인 필요'로 바꾸지 않는다
+    (2026-12-03 사용자: 고르기 시간 제한을 없앰). 이미 끝난 작업이면 ok=false(연결기는 기록만 남긴다)."""
+    job = session.get(models.Job, job_id)
+    if job is None:
+        raise HTTPException(404, "작업이 없어요")
+    ok = jobs.alive(session, job)
+    session.commit()
+    if ok:
+        _last_seen["working"] = time.time()
+    return {"ok": ok, "status": job.status}
+
+
 class WaitingIn(BaseModel):
     message: str = Field("", max_length=500)
 
@@ -170,6 +185,7 @@ def waiting(job_id: int, body: WaitingIn, session: Session = Depends(get_session
         return {"ok": False, "status": job.status}
     first = not job.message
     job.message = body.message[:500] or "사람의 확인을 기다리는 중이에요."
+    jobs.alive(session, job)
     if first:
         from app import notify
 
