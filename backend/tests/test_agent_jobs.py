@@ -167,15 +167,15 @@ def test_waiting_keeps_job_running_and_notifies_admins_once(client, db, monkeypa
 
 
 def test_status_txt_is_open_and_numbers_only(client, db):
-    """infra watchdog용: 로그인·토큰 없이 숫자 넷 한 줄(붙음 연결기수 마지막응답뒤초 진행중작업수)."""
+    """infra watchdog용: 로그인·토큰 없이 숫자 다섯 한 줄(붙음 연결기수 마지막응답뒤초 진행중작업수 로그인풀린수)."""
     from app.agent import routes
 
     routes._last_seen.clear()
     r = client.get("/api/agent/status.txt")
     assert r.status_code == 200 and r.headers["content-type"].startswith("text/plain")
-    assert r.text == "0 0 999999 0\n"
+    assert r.text == "0 0 999999 0 0\n"
     client.get("/api/agent/ping", headers=AUTH)
-    online, count, seconds, running = client.get("/api/agent/status.txt").text.split()
+    online, count, seconds, running, _out = client.get("/api/agent/status.txt").text.split()
     assert (online, count, running) == ("1", "1", "0") and 0 <= int(seconds) <= 5
     user = _user_with_profile(db)
     jobs.enqueue(db, user, "test_kind_status", {}, bundle_id=None)

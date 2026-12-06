@@ -1,5 +1,13 @@
 # 인계 기록
 
+## 2026-12-06: 정기 로그인 확인 (집 PC 메인)
+- 사용자 요청: 로그인 풀림을 작업하다 걸릴 때만 알던 것(하루 3번, 할 일 없으면 안 돎)을 정기 확인으로.
+- `backend/app/agent/login_check.py`: `LOGIN_CHECK_MINUTES`(기본 30, 0이면 끔)마다 Aside 프로필마다 `pdd_login_check`·`asap_login_check`를 줄 세움. 연결기가 안 붙었거나 그 계정에 다른 작업이 진행 중이면 건너뜀. ok → login/security로 바뀔 때만 관리자 알림 한 번. 이틀 지난 기록은 지움. `/api/jobs` 기본 목록에서 뺌.
+- 연결기: 핀둬둬는 `personal.html`(안 되면 다른 도메인), 에이셉은 신청 내역 화면을 열어 로그인·보안 확인 화면인지만 봄. 누르는 코드 없음.
+- 상태 주소 `/api/agent/status.txt`가 숫자 **다섯**이 됨(다섯째 = 로그인 풀린 서비스 수). infra watchdog은 다섯째가 있으면 `laptop_agent_logged_out_services{app="ruda"}`로 냄(코드 그대로 됨). infra `laptop/watchdog/README.md`의 루다 설명(숫자 넷)은 monitor가 고칠 것.
+- 관리자 API: `GET/POST /api/login-check`(상태 보기 / 지금 확인). 화면은 아직 없음.
+- 실제 노트북 확인 안 함. 배포 뒤 연결기가 새 작업 종류를 받는지(연결기 다시 켜짐), 30분 뒤 status.txt 다섯째 숫자를 본다.
+
 ## 2026-12-03: 연결 끊김, 고르기 시간 제한 없앰 (회사 PC 메인)
 
 ### 지금 상태

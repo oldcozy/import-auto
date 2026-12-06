@@ -1121,4 +1121,40 @@ def run_match(job: dict, ctx) -> Outcome:
     return Outcome("done", message, result)
 
 
-HANDLERS = {"asap_upload": run_upload, "asap_status": run_status, "asap_match": run_match}
+# ---------------------------------------------------------------- asap_login_check
+#
+# 정기 로그인 확인(서버 app/agent/login_check.py가 30분마다 줄 세움). 신청 내역 화면을 열어 로그인 화면·보안 확인인지만 본다.
+# 누르는 코드는 없다. 결과 state: ok / login / security. 관리자 알림은 서버가 상태가 바뀔 때 한 번만 한다(need_admin 없음).
+
+_LOGIN_CHECK_JS = r"""
+// step: login_check
+const out = await (async () => {
+  await go(P.url);
+  await settle(8000);
+  const g = await guard();
+  return { stage: "login_check", state: g || "ok" };
+})();
+console.log(JSON.stringify(out));
+"""
+
+LOGIN_CHECK_MESSAGES = {"ok": "에이셉 로그인 돼 있어요.", "login": STOP_MESSAGES["login"], "security": STOP_MESSAGES["security"]}
+
+
+def login_check_script() -> str:
+    return _script(_LOGIN_CHECK_JS, {"url": f"{BASE_URL}{LIST_PATH}?type=ship"})
+
+
+def run_login_check(job: dict, ctx) -> Outcome:
+    out = parse(ctx.aside_repl(login_check_script(), timeout_s=90))
+    state = out.get("state")
+    if out.get("stage") != "login_check" or state not in LOGIN_CHECK_MESSAGES:
+        return _fail("login_check_error", "에이셉 로그인 상태를 읽지 못했어요.")
+    return Outcome("done", LOGIN_CHECK_MESSAGES[state], {"stage": "login_check", "state": state})
+
+
+HANDLERS = {
+    "asap_upload": run_upload,
+    "asap_status": run_status,
+    "asap_match": run_match,
+    "asap_login_check": run_login_check,
+}

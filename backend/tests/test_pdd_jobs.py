@@ -613,7 +613,7 @@ def test_results_record_host_used(aside):
 
 def test_no_pay_handler():
     assert "pdd_pay" not in pdd_jobs.HANDLERS
-    assert sorted(pdd_jobs.HANDLERS) == ["pdd_cart_import", "pdd_fill", "pdd_images", "pdd_import", "pdd_pick",
+    assert sorted(pdd_jobs.HANDLERS) == ["pdd_cart_import", "pdd_fill", "pdd_images", "pdd_import", "pdd_login_check", "pdd_pick",
                                          "pdd_wish_check"]
     for name in ("run_pay", "pay_script", "read_script", "_start_pay", "_PAY_JS", "_COMMON_JS", "OPEN_PROMPT"):
         assert not hasattr(pdd_jobs, name), name

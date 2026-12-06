@@ -932,7 +932,53 @@ def run_wish(job: dict, ctx) -> Outcome:
         "stage": "wishlist", "items": items[:MAX_WISH_ITEMS]})
 
 
+# ---------------------------------------------------------------- pdd_login_check
+#
+# 정기 로그인 확인(서버 app/agent/login_check.py가 30분마다 줄 세움). '내 정보'(personal.html)를 열어 로그인 화면·보안 확인
+# 화면인지만 본다. 누르는 코드는 없다. 로그인 화면이면 다른 도메인으로 한 번 더 열어 본다(로그인은 도메인마다 따로).
+# 결과 state: ok / login / security. 관리자 알림은 서버가 상태가 바뀔 때 한 번만 한다(need_admin을 넣지 않는다).
+
+LOGIN_CHECK_PATH = "/personal.html"
+
+_LOGIN_CHECK_JS = r"""
+// step: login_check
+const out = await (async () => {
+  let host = "";
+  for (const home of [P.home, P.otherHome]) {
+    const url = home + P.path;
+    if (!page) await openTab(url);
+    else await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await settle(8000);
+    host = new URL(page.url()).hostname;
+    const g = await guard();
+    if (g === "security") return { stage: "login_check", state: "security", host };
+    if (!g) return { stage: "login_check", state: "ok", host };
+  }
+  return { stage: "login_check", state: "login", host };
+})();
+console.log(JSON.stringify(out));
+"""
+
+
+def login_check_script() -> str:
+    params = {"home": PDD_HOME, "otherHome": PDD_OTHER_HOME, "path": LOGIN_CHECK_PATH}
+    return _GUARD_JS.replace("__PARAMS__", json.dumps(params, ensure_ascii=False)) + _LOGIN_CHECK_JS
+
+
+LOGIN_CHECK_MESSAGES = {"ok": "핀둬둬 로그인 돼 있어요.", "login": STOP_MESSAGES["login"], "security": STOP_MESSAGES["security"]}
+
+
+def run_login_check(job: dict, ctx) -> Outcome:
+    out = repl_output(ctx.aside_repl(login_check_script(), timeout_s=90))
+    state = out.get("state")
+    if out.get("stage") != "login_check" or state not in LOGIN_CHECK_MESSAGES:
+        return Outcome("failed", "핀둬둬 로그인 상태를 읽지 못했어요.", {"stage": "login_check_error"})
+    host = out.get("host") if out.get("host") in PDD_HOSTS else ""
+    return Outcome("done", LOGIN_CHECK_MESSAGES[state], {"stage": "login_check", "state": state, "host": host})
+
+
 HANDLERS = {
+    "pdd_login_check": run_login_check,
     "pdd_pick": with_admin_flag(with_host(run_pick)),
     "pdd_cart_import": with_admin_flag(with_host(run_cart)),
     "pdd_import": with_admin_flag(with_host(run_import)),

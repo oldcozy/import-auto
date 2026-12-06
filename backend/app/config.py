@@ -34,6 +34,8 @@ class Settings(BaseSettings):
     schedule_enabled: bool = True
     # 정해진 일이 이미 돈 시각을 남기는 파일(DB와 같은 볼륨). 서버를 다시 켜도 같은 시각을 또 돌지 않게. 비우면 메모리만
     schedule_state: str = "./data/schedule.json"
+    # 핀둬둬·에이셉 로그인만 확인하는 간격(분, app/agent/login_check.py). 0이면 끈다. 서버를 다시 켜야 바뀐다
+    login_check_minutes: int = 30
 
 
 @lru_cache

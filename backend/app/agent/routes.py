@@ -10,11 +10,13 @@
 - POST /api/agent/jobs/{id}/waiting {message}                → 작업 중 사람을 기다림(핀둬둬 QR 인증 등). running 그대로, 관리자에게 한 번 알림
 - 기능별 연결기 API(예: 올릴 엑셀 받기)는 각 기능 라우터에서 require_agent로 막아 만든다.
 바깥 감시(infra watchdog)
-- GET  /api/agent/status.txt   → 로그인 없이 text/plain 한 줄, 숫자 넷: `붙음(1/0) 연결기수 마지막응답뒤초 진행중작업수`
-  예) `1 1 12 0`. 숫자만 낸다(비밀값·이름 없음). 자세한 뜻은 아래 status_text.
+- GET  /api/agent/status.txt   → 로그인 없이 text/plain 한 줄, 숫자 다섯: `붙음(1/0) 연결기수 마지막응답뒤초 진행중작업수 로그인풀린서비스수`
+  예) `1 1 12 0 0`. 숫자만 낸다(비밀값·이름 없음). 자세한 뜻은 아래 status_text.
 화면
 - GET  /api/jobs?kind=&bundle_id=   → 내 작업 최근 20개, 연결기 상태, 내 Aside 프로필이 정해졌는지
 - POST /api/jobs/{id}/cancel        → queued일 때만
+- GET  /api/login-check (관리자)    → 프로필별 마지막 로그인 상태 {states: {계정: {pdd, asap}}, minutes}
+- POST /api/login-check (관리자)    → 지금 바로 확인 작업을 줄 세운다
 """
 
 import hmac
@@ -27,8 +29,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import models
-from app.agent import jobs
-from app.auth import current_user
+from app.agent import jobs, login_check
+from app.auth import current_user, require_admin
 from app.config import get_settings
 from app.db import get_session
 
@@ -98,13 +100,15 @@ def status_text(session: Session = Depends(get_session)) -> str:
     3. 마지막 응답 뒤 초: 한 번도 못 들었으면 999999. 연결기는 작업하는 동안에도 1분마다 '아직 하는 중'을
        보내므로(2026-12-03부터) 보통 60초 안쪽이다.
     4. 진행 중 작업 수(running).
+    5. 로그인이 풀렸거나 보안 확인에 걸린 서비스 수(핀둬둬·에이셉, 정기 로그인 확인의 마지막 결과. app/agent/login_check.py).
     서버를 다시 켠 직후에는 연결기가 다시 물을 때까지(6초쯤) 0 0 999999 로 보인다.
     """
     state = agent_state()
     seen = state["last_seen_seconds_ago"]
     running = session.scalar(select(func.count()).select_from(models.Job).where(models.Job.status == "running")) or 0
     online = 1 if state["online"] else 0
-    return f"{online} {online} {NEVER_SEEN if seen is None else min(seen, NEVER_SEEN)} {running}\n"
+    logged_out = login_check.logged_out_count(session)
+    return f"{online} {online} {NEVER_SEEN if seen is None else min(seen, NEVER_SEEN)} {running} {logged_out}\n"
 
 
 class ClaimIn(BaseModel):
@@ -207,6 +211,8 @@ def list_jobs(
     query = select(models.Job).where(models.Job.owner_id == user.id)
     if kind:
         query = query.where(models.Job.kind == kind)
+    else:
+        query = query.where(models.Job.kind.notin_(login_check.KINDS))  # 30분마다 도는 확인은 목록을 덮지 않게 뺀다
     if bundle_id is not None:
         query = query.where(models.Job.bundle_id == bundle_id)
     rows = session.scalars(query.order_by(models.Job.id.desc()).limit(20)).all()
@@ -222,3 +228,15 @@ def cancel_job(job_id: int, user: models.User = Depends(current_user), session: 
         raise HTTPException(409, "이미 시작했거나 끝난 작업은 멈출 수 없어요")
     session.commit()
     return jobs.job_out(job)
+
+
+@router.get("/login-check")
+def login_check_state(_admin: models.User = Depends(require_admin), session: Session = Depends(get_session)) -> dict:
+    return {"states": login_check.states(session), "minutes": get_settings().login_check_minutes}
+
+
+@router.post("/login-check")
+def login_check_now(_admin: models.User = Depends(require_admin), session: Session = Depends(get_session)) -> dict:
+    queued = login_check.enqueue_all(session, force=True)
+    session.commit()
+    return {"queued": queued}
