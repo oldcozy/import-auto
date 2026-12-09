@@ -1,5 +1,12 @@
 # 인계 기록
 
+## 2026-12-09~10: CLAUDE.md 정리, infra 관제, 연결기 다시 시도 (회사 PC 메인)
+- CLAUDE.md(393ab40): 작업 줄 구조, 운영 주의점, 시험 하나 돌리기를 더하고 깨진 Orca 경로를 고침. infra 관제 블록 추가(12-09 사용자 B안: 공용 시설·노트북 전체에 영향 주는 일은 infra에 먼저, 작업한 날 끝에 infra 메인에 세 줄 보고).
+- 노트북 Windows→WSL 중계가 가끔 연결을 바로 끊는다(curl 56, 앱 셋 함께, 1분 안 회복. infra가 다룸). Tailscale·127.0.0.1이 같은 중계를 지나 함께 끊김.
+- a3acd56 `scripts/agent.py` `Api.request`: 두 주소 다 실패하면 2초·5초 쉬고 두 바퀴 더(시간 초과만 난 바퀴는 안 함), `IncompleteRead`도 연결 오류로. 서버는 같은 요청 두 번에 안전함을 확인(작업 받기 표, 결과 한 번, 주문 번호로 합치기, 사진 안 덮음).
+- Deploy #18은 GitHub에서 "runner lost communication"(프런트 빌드 중)으로 실패로 보였지만, infra 기록상 노트북 배포는 08:11 성공(a3acd56, 250초), 연결기 다시 켜짐. 다음 배포가 정상으로 끝나는지 본다.
+- 12-10 status.txt `1 1 9 0 1`: 로그인 풀린 서비스 1개. 어느 쪽인지 관리자 계정으로 `/api/login-check` 확인 필요(회사 PC 브라우저는 관리자 아님).
+
 ## 2026-12-06: 정기 로그인 확인 (집 PC 메인)
 - 사용자 요청: 로그인 풀림을 작업하다 걸릴 때만 알던 것(하루 3번, 할 일 없으면 안 돎)을 정기 확인으로.
 - `backend/app/agent/login_check.py`: `LOGIN_CHECK_MINUTES`(기본 30, 0이면 끔)마다 Aside 프로필마다 `pdd_login_check`·`asap_login_check`를 줄 세움. 연결기가 안 붙었거나 그 계정에 다른 작업이 진행 중이면 건너뜀. ok → login/security로 바뀔 때만 관리자 알림 한 번. 이틀 지난 기록은 지움. `/api/jobs` 기본 목록에서 뺌.
