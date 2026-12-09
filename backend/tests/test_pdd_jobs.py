@@ -290,6 +290,42 @@ def test_api_falls_back_to_next_address_only_on_connection_error(monkeypatch):
     assert tried == ["http://100.1.1.1:8100"]
 
 
+def test_api_retries_rounds_when_all_addresses_reset(monkeypatch):
+    """두 주소가 함께 끊기면(WSL 중계, 2026-12-10 infra) 2초·5초 쉬고 두 바퀴 더 돈다.
+    응답을 읽다 끊김(IncompleteRead)도 연결 오류로 본다. 시간 초과만 난 바퀴는 다시 돌지 않는다."""
+    import http.client
+
+    api = agent.Api("http://100.1.1.1:8100,http://127.0.0.1:8100", "t")
+    slept, tried = [], []
+    monkeypatch.setattr(agent.time, "sleep", slept.append)
+    errors = [ConnectionResetError(10054, "reset"), urllib_error.URLError(ConnectionResetError()),
+              http.client.IncompleteRead(b""), ConnectionResetError()]
+
+    def send(base, method, path, body, timeout):
+        tried.append(base)
+        if errors:
+            raise errors.pop(0)
+        return b'{"ok": true}'
+
+    monkeypatch.setattr(api, "_send", send)
+    assert api.json("POST", "/api/agent/jobs/claim", {}) == {"ok": True}
+    assert slept == [2, 5] and len(tried) == 5
+
+    # 세 바퀴 다 끊기면 연결 오류로 끝난다(연결기 반복이 잡아서 다음 차례에 다시 묻는다)
+    slept.clear()
+    monkeypatch.setattr(api, "_send", lambda *a: (_ for _ in ()).throw(http.client.IncompleteRead(b"")))
+    with pytest.raises(ConnectionError):
+        api.request("GET", "/api/agent/ping")
+    assert slept == [2, 5]
+
+    # 시간 초과(서버가 멈춤)는 한 바퀴만
+    slept.clear()
+    monkeypatch.setattr(api, "_send", lambda *a: (_ for _ in ()).throw(urllib_error.URLError(TimeoutError("timed out"))))
+    with pytest.raises(urllib_error.URLError):
+        api.request("GET", "/api/agent/ping")
+    assert slept == []
+
+
 def test_server_laptop_agent_uses_tailscale_first_and_keeps_byte_layout():
     """run_agent.cmd는 돌고 있는 동안 cmd가 바이트 위치로 다시 읽는다. 반복(:loop) 뒤 python 줄까지의 길이는 바꾸지 않는다."""
     text = (SCRIPTS / "server" / "run_agent.cmd").read_bytes()

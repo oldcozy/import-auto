@@ -19,6 +19,7 @@
 
 import argparse
 import contextlib
+import http.client
 import importlib.util
 import json
 import os
@@ -61,6 +62,11 @@ class AsideRun:
         return value if isinstance(value, dict) else {"value": value}
 
 
+def _is_timeout(error: Exception | None) -> bool:
+    reason = getattr(error, "reason", None) if isinstance(error, urllib.error.URLError) else error
+    return isinstance(reason, TimeoutError)
+
+
 class Api:
     """server는 쉼표로 여러 주소를 줄 수 있다. 앞 주소가 연결 오류·시간 초과면 그 요청을 다음 주소로 다시 보낸다.
     서버 노트북: Tailscale 주소 먼저, 127.0.0.1(WSL 중계) 다음(2026-12-03 infra: 루프백 중계가 10~20초씩 끊김).
@@ -70,15 +76,27 @@ class Api:
         self.servers = [s.strip().rstrip("/") for s in server.split(",") if s.strip()]
         self.token = token
 
+    # 주소를 한 바퀴 다 실패하면 쉬었다가 다시 돈다(2026-12-10 infra: Windows→WSL 중계가 가끔 연결을 바로 끊음, curl 56,
+    # 1분 안에 회복. Tailscale·127.0.0.1 둘 다 이 중계를 지나 함께 끊긴다). 시간 초과만으로 실패한 바퀴는 다시 돌지 않는다
+    # (서버가 멈춘 경우 오래 묶이지 않게).
+    RETRY_WAITS = (2, 5)
+
     def request(self, method: str, path: str, body: dict | None = None, timeout: float = 30) -> bytes:
         error: Exception | None = None
-        for base in self.servers:
-            try:
-                return self._send(base, method, path, body, timeout)
-            except urllib.error.HTTPError:
-                raise  # 서버가 대답했다(401·500 등). 다른 주소로 다시 보내지 않는다
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-                error = e
+        for wait in (0, *self.RETRY_WAITS):
+            if wait:
+                if _is_timeout(error):
+                    break
+                time.sleep(wait)
+            for base in self.servers:
+                try:
+                    return self._send(base, method, path, body, timeout)
+                except urllib.error.HTTPError:
+                    raise  # 서버가 대답했다(401·500 등). 다른 주소로 다시 보내지 않는다
+                except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                    error = e
+                except http.client.HTTPException as e:  # 응답을 읽다 끊김(IncompleteRead 등): 연결 오류로 본다
+                    error = ConnectionError(f"응답을 끝까지 받지 못했어요({type(e).__name__})")
         raise error or urllib.error.URLError("서버 주소가 없어요")
 
     def _send(self, base: str, method: str, path: str, body: dict | None, timeout: float) -> bytes:
