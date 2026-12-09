@@ -1,3 +1,7 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 # 루다 (import-auto)
 
 어머니가 쓸 물건(먼저)과 옷가게에서 팔 물건을 핀둬둬에서 사서 에이셉(ASAP, https://asap-china.com/) 배대지로 들여오는 일을 줄이는 개인용 서비스다. 사용자는 어머니와 사용자 둘이고, 휴대폰과 웹으로 쓴다.
@@ -44,6 +48,26 @@
 - 올리는 순서와 사용자가 할 일(도메인, Cloudflare Tunnel·Access, Aside 로그인, 작업 스케줄러)은 `docs/DEPLOY.md`에 있다.
 - Docker로 프런트 3100, 백엔드 8100에서 돈다. 연결기는 호스트에서 돌린다(`scripts/install_tasks.ps1`).
 - 알림은 웹 푸시(`app/notify.py`)로 보낸다. 관리자 알림은 연결기 꺼짐, 로그인 풀림, 확인 필요다.
+- `main`에 push하면 GitHub Actions(`deploy.yml`)가 노트북에 바로 올린다. 그래서 코드 push는 매번 사용자에게 묻는다. CI(`ci.yml`)는 pytest와 `npm run typecheck`를 돌린다.
+- 노트북 인프라(deploy.sh, 감시 watchdog, 모니터링, WSL 설정)는 `D:\dev\infra` 저장소 담당이다. 여기서 고치지 말고 그쪽 세션에 부탁한다.
+- `scripts/server/run_agent.cmd`는 돌고 있는 cmd가 python이 끝난 뒤 파일을 바이트 위치로 다시 읽는다. python 줄 끝까지의 바이트 수(CRLF 기준 996)를 바꾸지 않는다(`test_pdd_jobs.py`가 지킨다). env는 cmd 창을 새로 띄울 때만 다시 읽힌다.
+
+## infra 관제 (2026-12-09)
+- 이 앱은 infra(`oldcozy/infra`)의 공통 규칙을 따른다: https://github.com/oldcozy/infra/blob/main/docs/app-rules.md
+- 공용 시설(배포 방식·러너·watchdog·감시·노트북 설정)은 직접 바꾸지 않고 infra 메인 세션에 요청한다.
+- 노트북 전체에 영향을 주는 일(WSL 재시작·.wslconfig·Docker 정리·큰 빌드·GPU 등)은 infra에 먼저 말하고 순서를 받는다.
+- 배포 실패·이상은 바로, 작업이 있던 날은 끝날 때 한 번 infra 메인에 세 줄로 보고한다(바뀐 것·걸린 것·부탁할 것).
+
+## 작업 줄 구조 (여러 파일에 걸쳐 있음)
+서버는 브라우저를 직접 만지지 않는다. 핀둬둬·에이셉 화면 일은 모두 "작업(Job)"으로 줄 세우고, 노트북의 연결기가 가져가 Aside로 한다.
+1. 화면 API(`app/pdd/*`, `app/asap/*`)가 `jobs.enqueue(session, user, kind, payload)`로 작업을 만든다(같은 종류가 진행 중이면 그걸 돌려준다).
+2. 연결기(`scripts/agent.py serve`)가 `POST /api/agent/jobs/claim`으로 가져간다. `claim_token`이 같으면 대답을 잃었을 때 같은 작업을 다시 받는다. `AGENT_SERVER`는 쉼표 목록이고 연결 오류일 때만 다음 주소로 넘어간다.
+3. 연결기는 `kind`로 `scripts/pdd_jobs.py`·`scripts/asap_jobs.py`의 `HANDLERS`에서 함수를 찾아 `aside exec`/`aside repl`을 부른다. 하는 동안 1분마다 `/alive`를 보내고, 사람 확인(QR 등)을 기다릴 때는 `/waiting`을 보낸다.
+4. 결과는 `/result`(done/failed/needs_check)로 온다. 서버는 기능 모듈이 import 때 `jobs.on_result(KIND, handle)`로 등록한 처리 함수를 같은 트랜잭션 안에서 부른다.
+5. 신호가 `STALE_MINUTES`(20분) 끊긴 running 작업은 `mark_stale`가 needs_check로 바꾼다.
+- 정해진 시각의 일은 `app/schedule.py`(`register` → `main.py`가 1분마다 `tick`). 30분마다 로그인 확인은 `app/agent/login_check.py`.
+- 바깥 감시용 `GET /api/agent/status.txt`는 숫자 다섯 한 줄이다(뜻은 `app/agent/routes.py`). 형식을 바꾸면 infra watchdog도 바뀌어야 한다.
+- 새 작업 종류를 더할 때: 서버 쪽 `KIND`+`on_result`, 연결기 쪽 `HANDLERS`, 두 쪽 시험을 함께 만든다.
 
 ## 실행 (회사 PC, Docker 없이 SQLite)
 - 처음 한 번
@@ -61,6 +85,8 @@
   - 연결기 실행: `.venv\Scripts\python scripts\agent.py serve`(확인만 할 때는 `ping`)
   - 작업 코드는 `scripts/asap_jobs.py`, `scripts/pdd_jobs.py`의 `HANDLERS`에 둔다.
 - 테스트: `cd backend && ..\.venv\Scripts\python -X utf8 -m pytest -q -p no:cacheprovider`, 프런트 타입 검사는 `cd frontend && npm run typecheck`
+  - 하나만: `... pytest -q -p no:cacheprovider tests/test_agent_jobs.py::test_claim_and_result`(`-k 이름`도 된다). 린터 설정은 없다.
+- 저장소를 새로 받으면 한 번: `git config core.hooksPath .githooks`(커밋 제목 형식 검사)
 - DB 표 변경: `models.py`를 고친 뒤 `cd backend && ..\.venv\Scripts\alembic revision --autogenerate --rev-id 00NN -m "영문_요약"`로 리비전을 만들고 내용을 검토한다. `alembic.ini`는 ASCII로만 쓴다.
 
 ## 인계
@@ -73,7 +99,7 @@
   - `asap`(에이셉 쪽)
 - 정의는 `.claude/agents/`에, 담당 파일과 규칙은 `.claude/agent-rules.md`에 있다.
 - Orca 작업 폴더
-  - 고정 작업 폴더(worktree)에 하나씩 띄워 둔다. Orca 이름은 `pdd`, `asap`이고, 위치는 `C:SERSJY.AHNORCAWORKSPACESIMPORT-AUTOPDD`, `...SAP`이다.
+  - 고정 작업 폴더(worktree)에 하나씩 띄워 둔다. Orca 이름은 `pdd`, `asap`이고, 위치는 `C:\Users\jy.ahn\orca\workspaces\import-auto\pdd`, `...\asap`이다.
   - 메인이 `orca orchestration send`로 일을 준다.
   - 기능 에이전트는 자기 브랜치에 커밋하고, 공통 파일과 DB 변경은 메인에 요청한다.
 - 에이전트가 끝나면 메인이 테스트하고 `main`에 합친다.
