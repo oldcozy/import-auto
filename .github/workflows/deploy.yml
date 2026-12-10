@@ -7,6 +7,8 @@
 # - workflow_run·workflow_dispatch는 기본 브랜치(main)의 이 파일로만 돈다. PR이 이 파일을 바꿔도 반영되지 않는다.
 # - 비밀값은 쓰지 않는다. (infra 저장소를 비공개로 돌리면 INFRA_READ_TOKEN 비밀값이 필요: ci-cd/RUNNER.md 참고)
 name: Deploy
+# 실행 목록 이름(run-name): CI 뒤 자동 배포는 "배포 · <배포하는 CI 실행 이름>", 수동은 "배포 · 수동 · 브랜치".
+run-name: "${{ github.event_name == 'workflow_run' && format('배포 · {0}', github.event.workflow_run.display_title) || format('배포 · 수동 · {0}', github.ref_name) }}"
 
 on:
   workflow_run:
