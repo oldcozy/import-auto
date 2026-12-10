@@ -5,6 +5,8 @@
 - 노트북 Windows→WSL 중계가 가끔 연결을 바로 끊는다(curl 56, 앱 셋 함께, 1분 안 회복. infra가 다룸). Tailscale·127.0.0.1이 같은 중계를 지나 함께 끊김.
 - a3acd56 `scripts/agent.py` `Api.request`: 두 주소 다 실패하면 2초·5초 쉬고 두 바퀴 더(시간 초과만 난 바퀴는 안 함), `IncompleteRead`도 연결 오류로. 서버는 같은 요청 두 번에 안전함을 확인(작업 받기 표, 결과 한 번, 주문 번호로 합치기, 사진 안 덮음).
 - Deploy #18은 GitHub에서 "runner lost communication"(프런트 빌드 중)으로 실패로 보였지만, infra 기록상 노트북 배포는 08:11 성공(a3acd56, 250초), 연결기 다시 켜짐. 다음 배포가 정상으로 끝나는지 본다.
+- 실행 목록 이름(run-name, infra 틀 25993bf) 반영 5b7484f, Deploy #20 성공. 러너가 #18 뒤 오프라인이었다가 08:45쯤 다시 붙음(사용자가 노트북에서 다시 켬).
+- **코드 수정은 클라우드 작업자가 함**(12-10 사용자, infra 표준 `docs/cloud-workers.md`, CLAUDE.md ca2f0a0). 클라우드 첫 작업: ruda-20261210-idem-tests, PR #1, claude-sonnet-5-5, 약 2분(PR CI 포함 3분), 문제: 작업자 환경 시스템 pip에서 http-ece 빌드 실패(venv로 해결). 연결기 재전송 안전 시험 2개.
 - 12-10 status.txt `1 1 9 0 1`: 로그인 풀린 서비스 1개. 어느 쪽인지 관리자 계정으로 `/api/login-check` 확인 필요(회사 PC 브라우저는 관리자 아님).
 
 ## 2026-12-06: 정기 로그인 확인 (집 PC 메인)
