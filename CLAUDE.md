@@ -57,6 +57,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 공용 시설(배포 방식·러너·watchdog·감시·노트북 설정)은 직접 바꾸지 않고 infra 메인 세션에 요청한다.
 - 노트북 전체에 영향을 주는 일(WSL 재시작·.wslconfig·Docker 정리·큰 빌드·GPU 등)은 infra에 먼저 말하고 순서를 받는다.
 - 배포 실패·이상은 바로, 작업이 있던 날은 끝날 때 한 번 infra 메인에 세 줄로 보고한다(바뀐 것·걸린 것·부탁할 것).
+- **코드 수정은 클라우드 작업자가 한다**(2026-12-10 사용자). 메인은 배정서로 클라우드 작업(RemoteTrigger 한 번 실행)을 만들고, 작업자가 `claude/<배정 키>` 브랜치에서 PR까지 올리면 메인이 검토해 사용자 승인 뒤 합친다. 표준: https://github.com/oldcozy/infra/blob/main/docs/cloud-workers.md (흐름·등급과 모델·배정서 틀·작업자 규칙). 노트북·비밀값·로그인·결제·운영 폴더 일은 클라우드에 맡기지 않는다. PR CI는 GitHub 서버 러너만 쓴다.
 
 ## 작업 줄 구조 (여러 파일에 걸쳐 있음)
 서버는 브라우저를 직접 만지지 않는다. 핀둬둬·에이셉 화면 일은 모두 "작업(Job)"으로 줄 세우고, 노트북의 연결기가 가져가 Aside로 한다.
