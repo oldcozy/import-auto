@@ -135,3 +135,19 @@ def test_other_account_cannot_start(ready, client):
     client.cookies.clear()
     login(client, "me")
     assert client.post(f"/api/picks/{state['pick']['id']}/images").status_code == 404
+
+
+def test_same_body_twice_keeps_images(ready):
+    """연결기 재전송(2026-12-10): 같은 사진 본문이 두 번 와도 후보 사진 목록은 첫 번째 뒤와 같고 두 번째는 saved 0."""
+    state = cart(ready, [cart_item(1)])
+    c1 = state["pick"]["candidates"][0]
+    job = claim(ready, "pdd_images")
+    body = {"images": {str(c1["id"]): big(1, 5)}}
+    first = ready.post(f"/api/agent/pdd/images/{job['id']}", headers=AGENT, json=body)
+    assert first.json()["saved"] == 1
+    with SessionLocal() as s:
+        after_first = s.get(models.Candidate, c1["id"]).images_json
+    second = ready.post(f"/api/agent/pdd/images/{job['id']}", headers=AGENT, json=body)
+    assert second.status_code == 200 and second.json()["saved"] == 0
+    with SessionLocal() as s:
+        assert s.get(models.Candidate, c1["id"]).images_json == after_first

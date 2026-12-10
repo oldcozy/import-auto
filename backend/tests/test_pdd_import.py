@@ -310,3 +310,19 @@ def test_group_buy_waiting_is_paid_refunded_skipped(ready):
     assert summary["skipped"] == {"pending": 0, "cancelled": 1}
     got = orders(ready)["261127-000000000000011"]
     assert got["status"] == "paid" and got["tracking_missing"] is True and got["delivery_status"] == "拼单中"
+
+
+def test_same_body_twice_changes_nothing(ready):
+    """연결기 재전송(2026-12-10): 대답만 끊겨 같은 본문이 두 번 와도 주문·물건·트래킹·메모가 늘지 않는다."""
+    job = start_and_claim(ready)
+    body = [pdd_order()]
+    send_orders(ready, job, body)
+    first = orders(ready)
+    summary = send_orders(ready, job, body)
+    assert summary["created"] == 0 and summary["tracking_new"] == 0 and summary["tracking_diff"] == []
+    second = orders(ready)
+    assert len(second) == 1 and len(second["261127-000000000000001"]["items"]) == 1
+    assert second["261127-000000000000001"]["tracking_no"] == "SF5140972469632"
+    assert second["261127-000000000000001"]["note"] == first["261127-000000000000001"]["note"]
+    with SessionLocal() as s:
+        assert s.query(models.Order).count() == 1 and s.query(models.OrderItem).count() == 1
