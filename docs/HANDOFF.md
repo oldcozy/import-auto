@@ -15,7 +15,7 @@
 1. `git pull`로 표준을 받는다(CLAUDE.md의 infra 관제·클라우드 작업자 절, 이 인계).
 2. 코드 일은 클라우드 작업자에게 배정서로 맡긴다(infra `docs/cloud-workers.md`). 클라우드 작업은 계정 단위라 집에서도 같은 목록이 보인다. 합치기와 push는 사용자 승인 뒤.
 3. 집 PC에 Orca 작업 폴더(import-auto pdd·asap 등)가 있으면 오늘처럼 확인한다: `git log --oneline main..<브랜치>`가 비었는지, `git -C <폴더> status --short`에 고친 파일이 없는지(줄바꿈만 다른지 `git diff --ignore-cr-at-eol --stat`), 추적 안 하는 파일이 메인 사본과 같은지. 그 뒤 사용자 승인을 받아 `orca worktree rm --worktree "path:<폴더>" --force --delete-branch`.
-4. Claude 메모리는 PC마다 따로다. 지켜야 할 규칙은 CLAUDE.md에 둔다(회사 PC 메모리의 "작업 끝나면 HANDOFF 갱신·커밋·push(docs만)"도 CLAUDE.md로 옮길지 사용자 판단 필요).
+4. Claude 메모리는 PC마다 따로다. 지켜야 할 규칙은 CLAUDE.md에 둔다(회사 PC 메모리에만 있던 "작업 끝나면 HANDOFF 갱신·커밋·push(docs만)"는 12-10 사용자 요청으로 CLAUDE.md "인계"로 옮김).
 
 ## 2026-12-06: 정기 로그인 확인 (집 PC 메인)
 - 사용자 요청: 로그인 풀림을 작업하다 걸릴 때만 알던 것(하루 3번, 할 일 없으면 안 돎)을 정기 확인으로.

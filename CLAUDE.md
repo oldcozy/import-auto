@@ -92,6 +92,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 인계
 - 지금 상태, 다음 할 일, 집 PC에서 시작하는 법은 `docs/HANDOFF.md`에 있다.
+- **작업 덩어리를 마칠 때마다 HANDOFF를 최신으로**(2026-12-03 사용자, 12-10 메모리에서 옮김: 회사 PC와 집 개발 PC를 오가며 이어 한다). 마지막 보고 전에 그날 상태·한 일·남은 일을 적고 `docs(docs): ...`로 커밋해 `main`까지 push한다. 사용자가 묻기 전에 한다. 이 승인은 인계 문서만 바뀐 push에만 해당하고, 코드 push는 매번 묻는다. 끝낼 때 `git status -sb`가 `main...origin/main`인지 본다.
+- Claude 메모리는 PC마다 따로다. 두 PC에서 지킬 규칙은 메모리가 아니라 이 파일에 둔다.
 
 ## 에이전트 분담 (2026-11-27 사용자 결정, 써봄 방식)
 - **메인 세션**: 사용자의 말을 받아 일을 나눠 주고 결과를 모아 알린다. 공통 파일·DB 표·문서를 맡고, `main` 합치기를 한다. push는 사용자에게 묻는다.
