@@ -7,7 +7,9 @@
 - Deploy #18은 GitHub에서 "runner lost communication"(프런트 빌드 중)으로 실패로 보였지만, infra 기록상 노트북 배포는 08:11 성공(a3acd56, 250초), 연결기 다시 켜짐. 다음 배포가 정상으로 끝나는지 본다.
 - 실행 목록 이름(run-name, infra 틀 25993bf) 반영 5b7484f, Deploy #20 성공. 러너가 #18 뒤 오프라인이었다가 08:45쯤 다시 붙음(사용자가 노트북에서 다시 켬).
 - **코드 수정은 클라우드 작업자가 함**(12-10 사용자, infra 표준 `docs/cloud-workers.md`, CLAUDE.md ca2f0a0). 클라우드 첫 작업: ruda-20261210-idem-tests, PR #1, claude-sonnet-5-5, 약 2분(PR CI 포함 3분), 문제: 작업자 환경 시스템 pip에서 http-ece 빌드 실패(venv로 해결). 연결기 재전송 안전 시험 2개.
-- 12-10 status.txt `1 1 9 0 1`: 로그인 풀린 서비스 1개. 어느 쪽인지 관리자 계정으로 `/api/login-check` 확인 필요(회사 PC 브라우저는 관리자 아님).
+- 12-10 아침 status.txt `1 1 9 0 1`(로그인 풀린 서비스 1개) → 사용자가 Aside에서 다시 로그인, 13:43 `1 1 4 0 0`으로 해결. 회사 PC에서는 Tailscale 주소가 안 닿아 공개 주소(Chrome, Access 통과)로 봄.
+- infra 표준 13b74ca: 배정서에 "준비:" 줄(앱에만 필요한 설치 명령, 없으면 "없음"). 루다는 "venv 만들고 backend/requirements-dev.txt 설치"를 적는다.
+- Orca 작업 폴더 pdd·asap과 브랜치 oldcozy/pdd·oldcozy/asap 지움(12-10 사용자, 안 합친 커밋 없음 확인). CLAUDE.md "에이전트 분담"의 Orca 설명은 아직 옛 내용.
 
 ## 2026-12-06: 정기 로그인 확인 (집 PC 메인)
 - 사용자 요청: 로그인 풀림을 작업하다 걸릴 때만 알던 것(하루 3번, 할 일 없으면 안 돎)을 정기 확인으로.
