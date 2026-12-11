@@ -58,6 +58,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 노트북 전체에 영향을 주는 일(WSL 재시작·.wslconfig·Docker 정리·큰 빌드·GPU 등)은 infra에 먼저 말하고 순서를 받는다.
 - 배포 실패·이상은 바로, 작업이 있던 날은 끝날 때 한 번 infra 메인에 세 줄로 보고한다(바뀐 것·걸린 것·부탁할 것).
 - **코드 수정은 클라우드 작업자가 한다**(2026-12-10 사용자). 메인은 배정서로 클라우드 작업(RemoteTrigger 한 번 실행)을 만들고, 작업자가 `claude/<배정 키>` 브랜치에서 PR까지 올리면 메인이 검토해 사용자 승인 뒤 합친다. 표준: https://github.com/oldcozy/infra/blob/main/docs/cloud-workers.md (흐름·등급과 모델·배정서 틀·작업자 규칙). 노트북·비밀값·로그인·결제·운영 폴더 일은 클라우드에 맡기지 않는다. PR CI는 GitHub 서버 러너만 쓴다.
+  - **배정은 이 저장소 GitHub 이슈로**(2026-12-11, infra fd006fc). 배정서(왜·정한 것·과거 결함 포함, 10줄 안팎·링크로)를 이슈 본문에 쓰고(제목 `[배정] <한 일>`), 클라우드 작업에는 배정 키와 "이슈 #N의 본문과 댓글을 모두 읽고 그대로 해"만 보낸다. 이슈 만들기는 바깥에 글을 쓰는 일이라 매번 사용자에게 묻는다(회사 PC는 `gh` 로그인이 없어 Chrome으로).
+  - 루다 배정서 "준비:" 줄: `python -m venv .venv && .venv/bin/pip install -r backend/requirements-dev.txt`(시스템 pip는 http-ece 빌드가 실패했다).
+  - 작업자 댓글은 사용자 계정 이름이라 알림이 안 올 수 있다. 메인이 실행 기록(`list_runs`)과 이슈의 `[작업자 보고]`·`[작업자 질문]`을 직접 보고, 질문에는 `[메인]`으로 답한 뒤 같은 키·브랜치로 이어 맡긴다.
 
 ## 작업 줄 구조 (여러 파일에 걸쳐 있음)
 서버는 브라우저를 직접 만지지 않는다. 핀둬둬·에이셉 화면 일은 모두 "작업(Job)"으로 줄 세우고, 노트북의 연결기가 가져가 Aside로 한다.
@@ -95,14 +98,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **작업 덩어리를 마칠 때마다 HANDOFF를 최신으로**(2026-12-03 사용자, 12-10 메모리에서 옮김: 회사 PC와 집 개발 PC를 오가며 이어 한다). 마지막 보고 전에 그날 상태·한 일·남은 일을 적고 `docs(docs): ...`로 커밋해 `main`까지 push한다. 사용자가 묻기 전에 한다. 이 승인은 인계 문서만 바뀐 push에만 해당하고, 코드 push는 매번 묻는다. 끝낼 때 `git status -sb`가 `main...origin/main`인지 본다.
 - Claude 메모리는 PC마다 따로다. 두 PC에서 지킬 규칙은 메모리가 아니라 이 파일에 둔다.
 
-## 에이전트 분담 (2026-11-27 사용자 결정, 써봄 방식)
-- **메인 세션**: 사용자의 말을 받아 일을 나눠 주고 결과를 모아 알린다. 공통 파일·DB 표·문서를 맡고, `main` 합치기를 한다. push는 사용자에게 묻는다.
-- **기능 에이전트**
-  - `pdd`(핀둬둬, Aside 쪽)
-  - `asap`(에이셉 쪽)
-- 정의는 `.claude/agents/`에, 담당 파일과 규칙은 `.claude/agent-rules.md`에 있다.
-- Orca 작업 폴더
-  - 고정 작업 폴더(worktree)에 하나씩 띄워 둔다. Orca 이름은 `pdd`, `asap`이고, 위치는 `C:\Users\jy.ahn\orca\workspaces\import-auto\pdd`, `...\asap`이다.
-  - 메인이 `orca orchestration send`로 일을 준다.
-  - 기능 에이전트는 자기 브랜치에 커밋하고, 공통 파일과 DB 변경은 메인에 요청한다.
-- 에이전트가 끝나면 메인이 테스트하고 `main`에 합친다.
+## 에이전트 분담 (2026-11-27 사용자 결정, 2026-12-10 클라우드 작업자로 바꿈)
+- **메인 세션**(로컬): 사용자의 말을 받아 배정서를 쓰고, 클라우드 작업자의 PR을 검토해 사용자 승인 뒤 `main`에 합친다. 공통 파일·DB 표·문서를 맡는다. push는 사용자에게 묻는다.
+- **코드 일은 클라우드 작업자**가 한다(위 "infra 관제"). 영역은 `pdd`(핀둬둬, Aside 쪽)와 `asap`(에이셉 쪽)으로 나눠 배정서 "고쳐도 되는 파일"에 적는다. 영역별 담당 파일과 규칙은 `.claude/agent-rules.md`, 옛 기능 에이전트 정의는 `.claude/agents/`에 있다.
+- 옛 Orca 작업 폴더(pdd·asap)는 2026-12-10 사용자 승인으로 지웠다. 다시 만들지 않는다.
