@@ -1,5 +1,11 @@
 # 인계 기록
 
+## 2026-12-12: 집 PC 맞춤 끝 (집 PC 메인, infra 부탁)
+- `git pull`(12커밋, 2b97b38까지), `core.hooksPath`=`.githooks` 확인.
+- 집 PC Orca 작업 폴더 pdd·asap과 브랜치 oldcozy/pdd·oldcozy/asap 지움(사용자 승인, 합치지 않은 커밋·고친 파일 없음 확인). 이제 회사 PC와 같다.
+- status.txt `1 1 1 0 1`: 로그인 풀린 서비스 1개(노트북 WSL이 00:31에 다시 켜진 뒤). 어느 서비스인지는 관리자 `GET /api/login-check`나 노트북 `agent.log`로 봐야 한다(집 PC에선 못 봄). 사람이 Aside에서 다시 로그인해야 한다.
+- 집 PC → 노트북 Tailscale 8100이 몇십 초씩 시간 초과(health·ping·status 모두)였다가 회복. 12-09 기록의 WSL 중계 끊김과 같은 모양. 10:44~11:06 끊김 때 연결기 작업이 실패로 남았는지는 같은 이유로 집 PC에서 확인 못 함.
+
 ## 2026-12-09~10: CLAUDE.md 정리, infra 관제, 연결기 다시 시도 (회사 PC 메인)
 - CLAUDE.md(393ab40): 작업 줄 구조, 운영 주의점, 시험 하나 돌리기를 더하고 깨진 Orca 경로를 고침. infra 관제 블록 추가(12-09 사용자 B안: 공용 시설·노트북 전체에 영향 주는 일은 infra에 먼저, 작업한 날 끝에 infra 메인에 세 줄 보고).
 - 노트북 Windows→WSL 중계가 가끔 연결을 바로 끊는다(curl 56, 앱 셋 함께, 1분 안 회복. infra가 다룸). Tailscale·127.0.0.1이 같은 중계를 지나 함께 끊김.
