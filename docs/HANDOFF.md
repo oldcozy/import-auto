@@ -4,6 +4,8 @@
 - `git pull`(12커밋, 2b97b38까지), `core.hooksPath`=`.githooks` 확인.
 - 집 PC Orca 작업 폴더 pdd·asap과 브랜치 oldcozy/pdd·oldcozy/asap 지움(사용자 승인, 합치지 않은 커밋·고친 파일 없음 확인). 이제 회사 PC와 같다.
 - status.txt `1 1 1 0 1`: 로그인 풀린 서비스 1개(노트북 WSL이 00:31에 다시 켜진 뒤). 어느 서비스인지는 관리자 `GET /api/login-check`나 노트북 `agent.log`로 봐야 한다(집 PC에선 못 봄). 사람이 Aside에서 다시 로그인해야 한다.
+- infra 부탁(12-12 장애 재발 막기 4번): cloudflared를 `--protocol http2`로 바꿈(4cf5b77). 배포는 성공했지만 터널이 안 붙어 바깥 manifest가 5분 넘게 530 → infra 지시로 되돌림(343750e). 되돌린 뒤 200. 노트북 WSL에서 TCP 7844가 막혔는지는 infra가 노트북에서 본다. 원인이 풀리기 전에는 다시 하지 않는다. 3번(로그인 없이 여는 확인 주소)은 루다에 이미 있음(/manifest.webmanifest).
+- 사용자 지시(12-12): 판단 질문은 사용자 대신 infra 메인에 묻는다. push·PR 합치기도 infra 메인이 괜찮다면 진행한다(Claude 메모리에 적음, PC마다 따로).
 - 집 PC → 노트북 Tailscale 8100이 몇십 초씩 시간 초과(health·ping·status 모두)였다가 회복. 12-09 기록의 WSL 중계 끊김과 같은 모양. 10:44~11:06 끊김 때 연결기 작업이 실패로 남았는지는 같은 이유로 집 PC에서 확인 못 함.
 
 ## 2026-12-09~10: CLAUDE.md 정리, infra 관제, 연결기 다시 시도 (회사 PC 메인)
