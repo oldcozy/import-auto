@@ -48,7 +48,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 올리는 순서와 사용자가 할 일(도메인, Cloudflare Tunnel·Access, Aside 로그인, 작업 스케줄러)은 `docs/DEPLOY.md`에 있다.
 - Docker로 프런트 3100, 백엔드 8100에서 돈다. 연결기는 호스트에서 돌린다(`scripts/install_tasks.ps1`).
 - 알림은 웹 푸시(`app/notify.py`)로 보낸다. 관리자 알림은 연결기 꺼짐, 로그인 풀림, 확인 필요다.
-- `main`에 push하면 GitHub Actions(`deploy.yml`)가 노트북에 바로 올린다. 그래서 코드 push는 매번 사용자에게 묻는다. CI(`ci.yml`)는 pytest와 `npm run typecheck`를 돌린다.
+- `main`에 push하면 GitHub Actions(`deploy.yml`)가 노트북에 바로 올린다. 그래서 코드 push와 `main` 합치기는 infra 메인 검토를 거친 것만 한다(2026-12-12 사용자: infra가 괜찮다면 사용자에게 다시 묻지 않음, 판단 질문도 infra 메인에). CI(`ci.yml`)는 pytest와 `npm run typecheck`를 돌린다.
 - 노트북 인프라(deploy.sh, 감시 watchdog, 모니터링, WSL 설정)는 `D:\dev\infra` 저장소 담당이다. 여기서 고치지 말고 그쪽 세션에 부탁한다.
 - `scripts/server/run_agent.cmd`는 돌고 있는 cmd가 python이 끝난 뒤 파일을 바이트 위치로 다시 읽는다. python 줄 끝까지의 바이트 수(CRLF 기준 996)를 바꾸지 않는다(`test_pdd_jobs.py`가 지킨다). env는 cmd 창을 새로 띄울 때만 다시 읽힌다.
 
@@ -97,10 +97,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 인계
 - 지금 상태, 다음 할 일, 집 PC에서 시작하는 법은 `docs/HANDOFF.md`에 있다.
-- **작업 덩어리를 마칠 때마다 HANDOFF를 최신으로**(2026-12-03 사용자, 12-10 메모리에서 옮김: 회사 PC와 집 개발 PC를 오가며 이어 한다). 마지막 보고 전에 그날 상태·한 일·남은 일을 적고 `docs(docs): ...`로 커밋해 `main`까지 push한다. 사용자가 묻기 전에 한다. 이 승인은 인계 문서만 바뀐 push에만 해당하고, 코드 push는 매번 묻는다. 끝낼 때 `git status -sb`가 `main...origin/main`인지 본다.
+- **작업 덩어리를 마칠 때마다 HANDOFF를 최신으로**(2026-12-03 사용자, 12-10 메모리에서 옮김: 회사 PC와 집 개발 PC를 오가며 이어 한다). 마지막 보고 전에 그날 상태·한 일·남은 일을 적고 `docs(docs): ...`로 커밋해 `main`까지 push한다. 사용자가 묻기 전에 한다. 이 승인은 인계 문서만 바뀐 push에만 해당하고, 코드 push는 infra 메인 검토를 받는다. 끝낼 때 `git status -sb`가 `main...origin/main`인지 본다.
 - Claude 메모리는 PC마다 따로다. 두 PC에서 지킬 규칙은 메모리가 아니라 이 파일에 둔다.
 
 ## 에이전트 분담 (2026-11-27 사용자 결정, 2026-12-10 클라우드 작업자로 바꿈)
-- **메인 세션**(로컬): 사용자의 말을 받아 배정서를 쓰고, 클라우드 작업자의 PR을 검토해 사용자 승인 뒤 `main`에 합친다. 공통 파일·DB 표·문서를 맡는다. push는 사용자에게 묻는다.
+- **메인 세션**(로컬): 사용자의 말을 받아 배정서를 쓰고, 클라우드 작업자의 PR을 검토해 infra 메인 승인 뒤 `main`에 합친다. 공통 파일·DB 표·문서를 맡는다. push도 infra 메인 승인 뒤.
 - **코드 일은 클라우드 작업자**가 한다(위 "infra 관제"). 영역은 `pdd`(핀둬둬, Aside 쪽)와 `asap`(에이셉 쪽)으로 나눠 배정서 "고쳐도 되는 파일"에 적는다. 영역별 담당 파일과 규칙은 `.claude/agent-rules.md`, 옛 기능 에이전트 정의는 `.claude/agents/`에 있다.
 - 옛 Orca 작업 폴더(pdd·asap)는 2026-12-10 사용자 승인으로 지웠다. 다시 만들지 않는다.
