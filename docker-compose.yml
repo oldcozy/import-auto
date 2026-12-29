@@ -52,6 +52,8 @@ services:
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+      # 올리기 회선이 꽉 차면 기본 방식(QUIC) 연결이 통째로 끊겨 502·530이 나서 TCP(http2)로 붙는다(이슈 #6)
+      TUNNEL_TRANSPORT_PROTOCOL: http2
     depends_on:
       - frontend
     logging: *logging

@@ -67,6 +67,7 @@ wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app
 2. (사용자) Access 먼저: **Zero Trust → 액세스 제어 → 애플리케이션 → 자체 호스팅**, 공개 호스트 이름 `ruda.oldcozy.com`, 정책 허용(어머니·아들 이메일), 세션 1개월, 로그인은 One-time PIN만(써봄 9절의 주의 그대로).
 3. (사용자) 터널 → 경로 추가 → 게시된 애플리케이션: `ruda` / `oldcozy.com` → 서비스 URL `http://frontend:3100`.
 4. `setup.sh https://ruda.oldcozy.com`을 다시 돌린다(PUBLIC_URL이 들어가고 cloudflared가 뜬다).
+- 터널은 TCP(http2)로 붙는다(`docker-compose.yml`의 `TUNNEL_TRANSPORT_PROTOCOL`). 올리기 회선이 꽉 차면 QUIC 연결이 끊겨 502·530이 났다.
 
 연결기(Windows, Python 3.12 필요)
 - `.env`의 `AGENT_TOKEN`과 같은 값을 연결기가 쓴다(같은 `.env`를 읽는다). 서버 주소는 `http://100.118.184.104:8100,http://127.0.0.1:8100`(노트북 Tailscale 주소 먼저, 끊기면 그 요청만 루프백. 2026-12-03 infra: WSL 중계 127.0.0.1이 10~20초씩 끊김). `run_agent.cmd`의 주소는 연결기 창(cmd)이 새로 뜰 때 읽으므로, 바꾼 뒤에는 `schtasks /run /tn "import-auto 연결기"`로 새 연결기를 띄운다(옛 연결기는 하던 작업을 마치고 스스로 끝낸다).
