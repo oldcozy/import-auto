@@ -69,9 +69,13 @@ const UPLOAD_VIEW: Record<UploadJob["view"], { label: string; tone: string; help
   cancelled: { label: "멈춤(직접 멈춤)", tone: "", help: "올리기를 멈췄어요. 다시 할 수 있어요." },
 };
 
+// 신청을 누르지 않는 미리 채워 보기가 끊긴 것(결과를 모름). 다시 해도 된다
+const PREVIEW_LOST = { label: "멈춤", tone: "error", help: "미리 채워 보기가 끊겼어요. 다시 눌러 주세요." };
+
 // 어머니에게는 상태에 맞는 고정 문구(view.help)만 보인다. 작업 결과 원문(job.message: GR 번호·에이셉 오류 줄 등)은 관리자에게만.
 function UploadStatus({ job, isAdmin, editable }: { job: UploadJob; isAdmin: boolean; editable: boolean }) {
-  const view = UPLOAD_VIEW[job.view] ?? UPLOAD_VIEW.needs_check;
+  const previewLost = !job.submit && job.view === "failed" && job.status !== "failed";
+  const view = previewLost ? PREVIEW_LOST : (UPLOAD_VIEW[job.view] ?? UPLOAD_VIEW.needs_check);
   return (
     <div className="card">
       <div className="row">
@@ -84,7 +88,7 @@ function UploadStatus({ job, isAdmin, editable }: { job: UploadJob; isAdmin: boo
         </span>
       )}
       {view.help && <span className="card-sub">{view.help}</span>}
-      {job.view === "failed" && editable && (
+      {job.view === "failed" && !previewLost && editable && (
         <span className="card-sub">아래 단추를 눌러 다시 해 주세요.</span>
       )}
       {isAdmin && job.message && <span className="card-sub">관리자용: {job.message}</span>}
