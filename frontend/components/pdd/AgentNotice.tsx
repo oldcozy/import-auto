@@ -7,23 +7,30 @@ import type { AgentJob, AgentNotice as Notice, LoginWait } from "../../lib/api";
 
 export const WAIT_HINT = "화면을 닫아도 돼요. 끝나면 알림이 와요.";
 
-type MaybeJob = AgentJob | null | undefined;
+export function AgentStatus({ state }: { state: Notice }) {
+  if (!state.agent_notice) return null;
+  return (
+    <div className="notice warn" role="note">
+      <p>{state.agent_notice}</p>
+      {state.is_admin && state.admin_detail && <p className="muted">관리자용: {state.admin_detail}</p>}
+    </div>
+  );
+}
 
 /** 로그인을 기다리느라 아직 시작하지 않은 작업이면 그 사이트, 아니면 null */
-function loginWait(job: MaybeJob): LoginWait["service"] | null {
+export function loginWait(job: AgentJob | null | undefined): LoginWait["service"] | null {
   if (job?.status !== "queued" || job.result?.stage !== "login_wait") return null;
   return (job.result as LoginWait).service;
 }
 
-/** 로그인 기다림 안내. 같은 사이트를 기다리는 작업이 여럿이어도 한 번만 보인다 */
-export function LoginWaiting({ jobs, isAdmin }: { jobs: MaybeJob[]; isAdmin: boolean }) {
-  const services = [...new Set(jobs.map(loginWait).filter((s) => s !== null))];
-  return services.map((service) => (
-    <div key={service} className="notice warn" role="status">
+/** 로그인 기다림 글. '도우미 차례를 기다려요' 대신 그 자리에 보인다(상자는 부르는 쪽이 그린다) */
+export function LoginWaiting({ service, isAdmin }: { service: LoginWait["service"]; isAdmin: boolean }) {
+  return (
+    <>
       <p>{service === "pdd" ? "핀둬둬" : "에이셉"} 로그인을 기다려요. 로그인되면 저절로 시작해요.</p>
       {isAdmin && service === "pdd" && <QrLink />}
-    </div>
-  ));
+    </>
+  );
 }
 
 function QrLink() {
@@ -31,23 +38,6 @@ function QrLink() {
     <p>
       <Link href="/pdd-login">핀둬둬 로그인 QR 보기</Link>
     </p>
-  );
-}
-
-/** 이 화면의 작업(가져오기 상태의 job, 고르기 상태의 pick.job·wish_job)이 로그인을 기다리면 그것도 알린다 */
-type Status = Notice & { job?: MaybeJob; pick?: { job: MaybeJob } | null; wish_job?: MaybeJob };
-
-export function AgentStatus({ state }: { state: Status }) {
-  return (
-    <>
-      {state.agent_notice && (
-        <div className="notice warn" role="note">
-          <p>{state.agent_notice}</p>
-          {state.is_admin && state.admin_detail && <p className="muted">관리자용: {state.admin_detail}</p>}
-        </div>
-      )}
-      <LoginWaiting jobs={[state.job, state.pick?.job, state.wish_job]} isAdmin={state.is_admin} />
-    </>
   );
 }
 

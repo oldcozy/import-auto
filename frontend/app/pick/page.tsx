@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import CandidateRow from "../../components/pdd/CandidateRow";
-import { AgentStatus, JobStopped, WAIT_HINT } from "../../components/pdd/AgentNotice";
+import { AgentStatus, JobStopped, LoginWaiting, loginWait, WAIT_HINT } from "../../components/pdd/AgentNotice";
 import { WishResult, WishSheet } from "../../components/pdd/WishPanel";
 import { ApiError, pddApi, type Candidate, type PickState } from "../../lib/api";
 import { estimate, krwText, spendNotices, type Choice } from "../../components/pdd/estimate";
@@ -70,6 +70,7 @@ export default function PickPage() {
 
   const pick = state?.pick ?? null;
   const picking = pick?.job?.status === "queued" || pick?.job?.status === "running";
+  const pickWait = loginWait(pick?.job);
   const loadingImages = Boolean(state?.images_job_active);
   const checkingWish = state?.wish_job?.status === "queued" || state?.wish_job?.status === "running";
 
@@ -381,14 +382,18 @@ export default function PickPage() {
       )}
 
       {pick && picking && (
-        <div className="notice" role="status">
-          <Working className="">
-            {pick.job?.status === "queued"
-              ? "도우미 차례를 기다려요."
-              : pick.prompt === "장바구니에서 불러옴"
-                ? "자동 도우미가 핀둬둬 장바구니를 읽는 중이에요."
-                : "자동 도우미가 핀둬둬에서 고르는 중이에요. 몇 분 걸려요."}
-          </Working>
+        <div className={`notice ${pickWait ? "warn" : ""}`} role="status">
+          {pickWait ? (
+            <LoginWaiting service={pickWait} isAdmin={state?.is_admin ?? false} />
+          ) : (
+            <Working className="">
+              {pick.job?.status === "queued"
+                ? "도우미 차례를 기다려요."
+                : pick.prompt === "장바구니에서 불러옴"
+                  ? "자동 도우미가 핀둬둬 장바구니를 읽는 중이에요."
+                  : "자동 도우미가 핀둬둬에서 고르는 중이에요. 몇 분 걸려요."}
+            </Working>
+          )}
           <p>{WAIT_HINT}</p>
         </div>
       )}

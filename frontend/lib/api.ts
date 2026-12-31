@@ -695,7 +695,15 @@ export type Shipment = {
 export type ShipmentList = {
   active: Shipment[];
   received: Shipment[];
-  status_job: { id: number; status: string; message: string; created_at: string | null; finished_at: string | null } | null;
+  status_job: {
+    id: number;
+    status: string;
+    message: string;
+    /** 에이셉 로그인이 풀려 시작하지 않고 기다리는 중 */
+    login_wait: boolean;
+    created_at: string | null;
+    finished_at: string | null;
+  } | null;
   check_times: string[];
   agent_online: boolean;
   has_aside_profile: boolean;

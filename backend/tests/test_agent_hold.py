@@ -201,6 +201,66 @@ def test_submit_is_refused_and_test_result_is_kept(box):
     assert client.post(f"/api/bundles/{bundle_id}/submit").status_code == 200  # 미리 채워 본 것은 그대로다
 
 
+CHECKING = "에이셉 로그인이 풀려 있어요. 지금 로그인을 다시 확인하고 있어요. 잠시 뒤 다시 눌러 주세요"
+
+
+def test_refused_press_checks_login_at_once(box):
+    """사람이 Aside에서 직접 로그인했으면 다음 정기 확인(30분)이 아니라 바로 확인해서 다시 누를 수 있게 한다."""
+    client, bundle_id = box
+    seen("asap", "login")
+    pass_time(10)
+    for _ in range(2):  # 잇달아 눌러도 확인은 하나, 줄에 있는 동안은 같은 말
+        r = client.post(f"/api/bundles/{bundle_id}/upload")
+        assert r.status_code == 400 and r.json()["detail"] == CHECKING
+    assert [jobs.loads(j.payload) for j in rows(CHECK["asap"])[1:]] == [{"waiting_job": True}]
+    assert rows("asap_upload") == [] and rows(CHECK["pdd"]) == []
+    send(client, claim(client)["id"], {"state": "ok"})
+    assert claim(client) is None  # 저절로 올리지 않는다
+    assert client.post(f"/api/bundles/{bundle_id}/upload").status_code == 200
+
+
+def test_refused_presses_share_five_minute_limit(box):
+    client, bundle_id = box
+    seen("asap", "login")
+    pass_time(6)
+    client.post(f"/api/bundles/{bundle_id}/upload")
+    send(client, claim(client)["id"], {"state": "login"})
+    add("asap_status")
+    assert claim(client) is None and claim(client) is None  # 거절 때 한 확인도 기다리는 작업의 5분에 든다
+    assert client.post(f"/api/bundles/{bundle_id}/upload").json()["detail"] == ASK  # 방금 확인했다
+    assert len(rows(CHECK["asap"])) == 2
+
+
+def test_refused_press_does_not_check_when_pc_is_off(box):
+    client, bundle_id = box
+    seen("asap", "login")
+    pass_time(10)
+    agent_routes._last_seen.clear()
+    assert client.post(f"/api/bundles/{bundle_id}/upload").json()["detail"] == ASK
+    assert len(rows(CHECK["asap"])) == 1
+
+
+def test_refused_presses_never_press_login(box, monkeypatch):
+    """한 시간 동안 1분마다 눌러도 저절로 로그인은 정기 확인에서만 두 번이다."""
+    client, bundle_id = box
+    monkeypatch.setattr(get_settings(), "asap_auto_login", True)
+    seen("asap", "ok")
+    pressed = []
+    for minute in range(90):
+        if minute % 30 == 0:
+            with SessionLocal() as s:
+                login_check.enqueue_all(s)
+                s.commit()
+        if minute:
+            assert client.post(f"/api/bundles/{bundle_id}/upload").status_code == 400
+        while job := claim(client):
+            if job["payload"].get("auto_login"):
+                pressed.append(minute)
+            send(client, job["id"], {"state": "login"})
+        pass_time(1)
+    assert pressed == [0, 30]
+
+
 def test_queued_upload_ends_and_never_starts_by_itself(box, told):
     client, bundle_id = box
     client.post(f"/api/bundles/{bundle_id}/upload")
@@ -299,6 +359,18 @@ def test_screen_sees_wait_and_cancel_works(agent, user):
     assert agent.post(f"/api/jobs/{job['id']}/cancel").json()["status"] == "cancelled"
     seen("pdd", "ok")
     assert claim(agent) is None
+
+
+def test_shipments_screen_sees_wait(box):
+    client, _ = box
+    seen("asap", "login")
+    add("asap_status")
+    assert client.get("/api/shipments").json()["status_job"]["login_wait"] is False
+    claim(client)
+    assert client.get("/api/shipments").json()["status_job"]["login_wait"] is True
+    seen("asap", "ok")
+    claim(client)
+    assert client.get("/api/shipments").json()["status_job"]["login_wait"] is False
 
 
 # ---------------------------------------------------------------- 로그인 확인과 함께

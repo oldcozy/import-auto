@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pddApi, type Candidate, type ImportState, type PickState } from "../../lib/api";
-import { JobStopped, WAIT_HINT } from "./AgentNotice";
+import { JobStopped, LoginWaiting, loginWait, WAIT_HINT } from "./AgentNotice";
 import type { Choice } from "./estimate";
 import { displayName } from "./names";
 import Spinner, { Working } from "../Spinner";
@@ -109,6 +109,7 @@ export function PaidInApp({
   }, [take]);
 
   const active = imp?.job?.status === "queued" || imp?.job?.status === "running";
+  const wait = loginWait(imp?.job);
   useEffect(() => {
     if (!active) return;
     const timer = setInterval(() => void pddApi.importState().then(take, () => {}), POLL_MS);
@@ -149,9 +150,11 @@ export function PaidInApp({
       </div>
       {active && imp && (
         <>
-          {/* PC가 꺼져 있으면 그 안내를(켜지면 바로 시작), 아니면 도는 중 표시 */}
+          {/* PC가 꺼져 있으면 그 안내를(켜지면 바로 시작), 로그인을 기다리면 그 안내를, 아니면 도는 중 표시 */}
           {imp.agent_notice ? (
             <p>{imp.agent_notice}</p>
+          ) : wait ? (
+            <LoginWaiting service={wait} isAdmin={isAdmin} />
           ) : (
             <Working className="">
               {imp.job?.status === "queued" ? "도우미 차례를 기다려요." : "산 물건을 확인하는 중이에요."}
@@ -196,9 +199,14 @@ export function WishResult({
     return null;
   }
   if (job.status === "queued" || job.status === "running") {
+    const wait = loginWait(job);
     return (
-      <div className="notice" role="status">
-        <Working className="">{job.status === "queued" ? "도우미 차례를 기다려요." : "찜했는지 확인하는 중이에요."}</Working>
+      <div className={`notice ${wait ? "warn" : ""}`} role="status">
+        {wait ? (
+          <LoginWaiting service={wait} isAdmin={state.is_admin} />
+        ) : (
+          <Working className="">{job.status === "queued" ? "도우미 차례를 기다려요." : "찜했는지 확인하는 중이에요."}</Working>
+        )}
         <p>{WAIT_HINT}</p>
       </div>
     );
