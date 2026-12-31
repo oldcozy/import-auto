@@ -8,13 +8,14 @@
 
 import json
 import re
+import time
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session, object_session
 
-from app import models, notify, schedule
+from app import models, notify, schedule, told
 from app.agent import hold, jobs, login_check
 from app.asap.service import approx_krw, box_name, order_goods_cny
 
@@ -79,6 +80,11 @@ def stage_of(state_text: str, kr_tracking: list[str]) -> str | None:
     에이셉은 입고대기 때부터 신청서 머리에 한국 택배 번호를 미리 붙여 두므로(2026-11-30 실제 확인) 한국 운송장만으로는
     '출고됨'으로 보지 않는다. 화면이 바뀌어 단계 글을 못 읽을 때 잘못 '한국으로 출발'이 되면 되돌릴 수 없다(2026-12-02 검토)."""
     return status_for(state_text) if (state_text or "").strip() else None
+
+
+def box_url(bundle: models.Bundle) -> str:
+    """배송내역에서 그 상자가 바로 보이는 주소(frontend/app/shipments/page.tsx의 카드 id와 같다)."""
+    return f"/shipments#box-{bundle.id}"
 
 
 def rank(status: str) -> int:
@@ -432,15 +438,30 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
         read = clean_read(raw)
         if not read["found"] and should_be_listed(bundle, now.date()):
             missing.append(bundle)
+        if read["found"]:
+            tell_unknown_stage(session, bundle, read["state_text"])
         new = apply_read(session, bundle, read, now)
         if new:
             title, body = change_notice(bundle, new, now)
             if title:
-                notify.notify(session, job.owner_id, title, body, "/shipments")
+                notify.notify(session, job.owner_id, title, body, box_url(bundle))
     if status != "done":  # 가리는 데 센 상자는 jobs의 실패 알림이 맡고, 뺀 상자만 여기서 알린다
         counted = {b.get("bundle_id") for b in payload.get("bundles") or [] if b.get("expect_listed")}
         missing = [b for b in missing if b.id not in counted]
     tell_missing(session, job, missing, now)
+
+
+def tell_unknown_stage(session: Session, bundle: models.Bundle, state_text: str) -> None:
+    """모르는 단계 글(예: 취소)을 관리자에게 알린다(같은 상자·같은 글은 한 번만, 상자 상태는 그대로).
+    단계 글은 바깥 자료라 한 줄로 줄이고, 번호처럼 보이는 긴 숫자(통관부호·전화)는 지운다."""
+    if not state_text or status_for(state_text):
+        return
+    text = re.sub(r"P?\d(?:[\d-]{4,})\d", "…", " ".join(state_text.split()))[:30]
+    key = f"unknown_stage:{bundle.id}:{text}"
+    if not text or told.at(key) is not None:
+        return
+    notify.notify_admins(session, "에이셉에 모르는 단계가 나왔어요", f"{box_name(bundle)}: {text}", box_url(bundle))
+    told.mark(key, time.time())
 
 
 def missing_day(days: int) -> bool:
@@ -681,7 +702,7 @@ def shipment_todo(session: Session, user: models.User, now: datetime | None = No
                     # 일부만 왔으면 '9개 중 8개'(물건 하나만 와도 상자는 arrived라 다 온 것처럼 보였음, 2026-12-01 사용자)
                     "title": f"중국 창고에 {part[0]}개 중 {part[1]}개 도착했어요" if part else "중국 창고에 다 도착했어요. 사진을 확인해 주세요",
                     "detail": f"{name} · 도착한 물건 사진을 확인해 주세요" if part else name,
-                    "url": "/shipments",
+                    "url": box_url(b),
                     "level": "action",
                     "priority": 20,
                     "button": "사진 보기",
@@ -694,7 +715,7 @@ def shipment_todo(session: Session, user: models.User, now: datetime | None = No
                 {
                     "title": "배송비 결제가 필요해요",
                     "detail": f"{name} · {fee} · {deadline}쯤까지(에이셉에서 결제)",
-                    "url": "/shipments",
+                    "url": box_url(b),
                     "level": "action",
                     "priority": 10,
                     "button": "결제 안내 보기",
