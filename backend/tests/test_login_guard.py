@@ -210,14 +210,14 @@ def test_write_from_other_site_is_refused(client, user, headers):
 )
 def test_own_and_unknown_writes_pass(client, user, headers):
     login(client, "mom")
-    assert client.put("/api/asap/settings", json={"phone": "010"}, headers=headers).status_code == 200
+    assert client.put("/api/asap/settings", json={"phone": "010-0000-0000"}, headers=headers).status_code == 200
 
 
 def test_public_address_is_ours(client, user, monkeypatch):
     monkeypatch.setattr(get_settings(), "public_url", HERE)
     login(client, "mom")
     headers = {"Origin": HERE, "X-Forwarded-Host": "frontend:3100"}
-    assert client.put("/api/asap/settings", json={"phone": "010"}, headers=headers).status_code == 200
+    assert client.put("/api/asap/settings", json={"phone": "010-0000-0000"}, headers=headers).status_code == 200
 
 
 def test_agent_and_watchdog_pass(client, user):
