@@ -60,7 +60,7 @@ const UPLOAD_VIEW: Record<UploadJob["view"], { label: string; tone: string; help
   needs_check: {
     label: "확인 필요",
     tone: "error",
-    help: "신청까지 됐는지 몰라요. 다시 올리지 마세요.",
+    help: "신청까지 됐는지 몰라요. 에이셉 신청 내역을 봐야 해요.",
   },
   rejected: {
     label: "에이셉이 안 받음",
@@ -71,13 +71,20 @@ const UPLOAD_VIEW: Record<UploadJob["view"], { label: string; tone: string; help
   cancelled: { label: "멈춤(직접 멈춤)", tone: "", help: "올리기를 멈췄어요. 다시 할 수 있어요." },
 };
 
+// 신청됐는지 모를 때 어머니에게 보이는 것. 확인은 관리자가 하므로 할 일이 없다
+const CHECKING = { label: "확인 중", tone: "warn", help: "확인하고 있어요. 다시 누르지 마세요. 기다리면 돼요." };
+
 // 신청을 누르지 않는 미리 채워 보기가 끊긴 것(결과를 모름). 다시 해도 된다
 const PREVIEW_LOST = { label: "멈춤", tone: "error", help: "미리 채워 보기가 끊겼어요. 다시 눌러 주세요." };
 
 // 어머니에게는 상태에 맞는 고정 문구(view.help)만 보인다. 작업 결과 원문(job.message: GR 번호·에이셉 오류 줄 등)은 관리자에게만.
 function UploadStatus({ job, isAdmin, editable }: { job: UploadJob; isAdmin: boolean; editable: boolean }) {
   const previewLost = !job.submit && job.view === "failed" && job.status !== "failed";
-  const view = previewLost ? PREVIEW_LOST : (UPLOAD_VIEW[job.view] ?? UPLOAD_VIEW.needs_check);
+  const view = previewLost
+    ? PREVIEW_LOST
+    : job.view === "needs_check" && !isAdmin
+      ? CHECKING
+      : (UPLOAD_VIEW[job.view] ?? UPLOAD_VIEW.needs_check);
   return (
     <div className="card">
       <div className="row">
@@ -89,7 +96,7 @@ function UploadStatus({ job, isAdmin, editable }: { job: UploadJob; isAdmin: boo
           신청서 번호 <span className="mono">{job.request_no}</span>
         </span>
       )}
-      {view.help && <span className="card-sub">{view.help}</span>}
+      {view === CHECKING ? <strong>{view.help}</strong> : view.help && <span className="card-sub">{view.help}</span>}
       {job.view === "failed" && !previewLost && editable && (
         <span className="card-sub">아래 단추를 눌러 다시 해 주세요.</span>
       )}
@@ -151,6 +158,132 @@ function OrderBody({ order, editable = true }: { order: BundleOrder; editable?: 
       {order.items.map((item) => (
         <ItemLine key={item.id} item={item} editable={editable} />
       ))}
+    </>
+  );
+}
+
+type OtherBoxProps = {
+  bundle: BundleDetail;
+  busy: boolean;
+  onApplied: () => void;
+  onNotInAsap: () => void;
+  onExcel: () => void;
+};
+
+// 관리자가 연 다른 사람 상자(이슈 #48). 할 수 있는 것은 [에이셉에 올렸어요]·[에이셉에 없음]·엑셀 받기뿐이다(서버도 그것만 받는다).
+function OtherBox({ bundle, busy, onApplied, onNotInAsap, onExcel }: OtherBoxProps) {
+  const { check, can_help: canHelp } = bundle;
+  const editable = bundle.status === "draft" || bundle.status === "excel_made";
+  const unknown = editable && bundle.upload?.status === "needs_check" && bundle.upload.view === "needs_check";
+  const problems = [...check.missing, ...check.errors];
+  const applied = (
+    <button type="button" className={unknown ? "btn primary grow" : "btn grow"} disabled={busy} onClick={onApplied}>
+      에이셉에 올렸어요
+    </button>
+  );
+  const excel = (
+    <button
+      type="button"
+      className={unknown ? "btn grow" : "btn primary grow"}
+      disabled={busy || !check.can_download}
+      onClick={onExcel}
+    >
+      {bundle.status === "excel_made" ? "엑셀 다시 받기" : "엑셀 받기"}
+    </button>
+  );
+  return (
+    <>
+      {editable && !canHelp && (
+        <p className="notice" role="note">
+          지금은 풀어 줄 것이 없어요. 이 상자는 {bundle.owner_name}님만 바꿀 수 있어요.
+        </p>
+      )}
+      {!editable && (
+        <p className="notice" role="note">
+          에이셉에 신청한 상자예요. 더 할 일이 없어요.
+        </p>
+      )}
+
+      {unknown && (
+        <section className="section">
+          <h2>에이셉에 신청됐나요?</h2>
+          <p>에이셉 신청 내역에서 아래 트래킹 넘버를 찾아보고 눌러 주세요.</p>
+          <ul>
+            {bundle.orders.map((o) => (
+              <li key={o.id} className="mono">
+                {o.tracking_no || "트래킹 넘버 없음"}
+              </li>
+            ))}
+          </ul>
+          {/* 한 줄에 하나씩: 글자가 끊기지 않고 잘못 누르기 어렵다 */}
+          <div className="actions">{applied}</div>
+          <div className="actions">
+            <button type="button" className="btn grow" disabled={busy} onClick={onNotInAsap}>
+              에이셉에 없음
+            </button>
+          </div>
+        </section>
+      )}
+
+      {editable && bundle.upload && (
+        <section className="section">
+          <h2>마지막 올리기</h2>
+          <UploadStatus job={bundle.upload} isAdmin editable={false} />
+        </section>
+      )}
+
+      {canHelp && !unknown && (
+        <section className="section">
+          <h2>엑셀로 직접 올리기</h2>
+          <p>
+            엑셀을 받아 에이셉 엑셀대량등록 → 배송대행신청에 올리고(예치금 자동결제[배송비]는 끄고), 다 올렸으면 [에이셉에
+            올렸어요]를 눌러요.
+          </p>
+          {problems.length > 0 && (
+            <div className="notice error" role="note">
+              <p>
+                <strong>{bundle.owner_name}님이 먼저 고쳐야 해요</strong>
+              </p>
+              {problems.map((m, i) => (
+                <p key={i}>{m}</p>
+              ))}
+            </div>
+          )}
+          <div className="actions">{excel}</div>
+          {bundle.status === "excel_made" && <div className="actions">{applied}</div>}
+        </section>
+      )}
+      {canHelp && unknown && (
+        <section className="section">
+          <details className="more plain">
+            <summary>엑셀 받기</summary>
+            <p>신청 내역에 없는 것을 확인한 뒤에만 올려 주세요. 두 번 신청될 수 있어요.</p>
+            <div className="actions">{excel}</div>
+          </details>
+        </section>
+      )}
+
+      <section className="section">
+        <h2>들어간 주문</h2>
+        {bundle.orders.length === 0 && <p className="muted">아직 없어요.</p>}
+        <div className="stack">
+          {bundle.orders.map((order) => (
+            <div key={order.id} className="card">
+              <OrderBody order={order} editable={editable} />
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {bundle.admin_notes.length > 0 && editable && (
+        <div className="notice" role="note">
+          {bundle.admin_notes.map((n, i) => (
+            <p key={i} className="mono">
+              {n}
+            </p>
+          ))}
+        </div>
+      )}
     </>
   );
 }
@@ -226,6 +359,10 @@ export default function BundleDetailPage() {
   const { check } = bundle;
   const reason = blockReason(bundle);
   const working = uploadView === "waiting" || uploadView === "running";
+  // 신청됐는지 모르는 상자: 확인이 끝날 때까지 바꾸거나 지우지 못한다(서버도 막는다)
+  const checking = editable && uploadView === "needs_check";
+  // 손으로 '신청함'이 된 상자에는 멈춘 옛 작업('확인 중'·'멈춤')을 보이지 않는다
+  const upload = editable || uploadView === "submitted" ? bundle.upload : null;
   const canSubmit = editable && uploadView === "ready" && bundle.submit_block === "";
   const uploadBlock = bundle.upload_block || reason;
 
@@ -248,6 +385,15 @@ export default function BundleDetailPage() {
 
   const setStatus = (status: BundleStatus) =>
     run(() => asapApi.updateBundle(id, { status }), "상태를 바꾸지 못했어요.");
+
+  // 되돌리기 어려우니 어느 상자의 무엇이 바뀌는지 보이고 한 번 더 묻는다
+  const which = bundle.mine ? bundle.box_name : `${bundle.owner_name}님의 ${bundle.box_name}`;
+  const markApplied = () => {
+    const after = bundle.mine
+      ? "'신청함'으로 바뀌고 배송내역으로 넘어가요."
+      : `'신청함'으로 바뀌고 ${bundle.owner_name}님 배송내역으로 넘어가요. 되돌릴 수 없어요.`;
+    if (window.confirm(`${which}\n\n에이셉 신청 내역에 이 상자가 있나요? ${after}`)) void setStatus("applied");
+  };
 
   const startUpload = () =>
     run(async () => {
@@ -274,7 +420,7 @@ export default function BundleDetailPage() {
     run(async () => {
       if (
         !window.confirm(
-          "에이셉 신청 내역에 이 상자의 신청서가 정말 없나요? 확인하면 이 올리기를 실패로 바꾸고, 다시 미리 채워 보기부터 할 수 있어요.",
+          `${which}\n\n에이셉 신청 내역에 이 상자가 정말 없나요? 신청 안 된 것으로 바뀌고, ${bundle.mine ? "" : `${bundle.owner_name}님이 `}다시 신청할 수 있게 돼요. 되돌릴 수 없어요.`,
         )
       )
         return;
@@ -304,7 +450,7 @@ export default function BundleDetailPage() {
     }, "상자를 지우지 못했어요.");
 
   // 주 버튼은 하나: 고른 주문 넣기 > 신청 승인 > 올리기(시험 또는 신청까지). 일하는 중에는 없다.
-  const primary = !editable || working
+  const primary = !editable || working || checking
     ? null
     : picked.length > 0
       ? { label: `선택한 주문 넣기 (${picked.length}건)`, onClick: addPicked, disabled: busy, hint: "" }
@@ -325,6 +471,48 @@ export default function BundleDetailPage() {
     : working
       ? "PC가 꺼져 있어요. PC가 켜지면 이어서 해요."
       : "PC가 꺼져 있어요. 눌러 두면 PC가 켜질 때 올려요.";
+
+  const loadNotice = loadError && (
+    <div className="notice error" role="alert">
+      <p>{loadError}</p>
+      <p>
+        <button type="button" className="btn small" onClick={() => void load(true)}>
+          다시 불러오기
+        </button>
+      </p>
+    </div>
+  );
+  const errorNotice = error && (
+    <div className="notice error" role="alert">
+      {error.split("\n").map((line, i) => (
+        <p key={i}>{line}</p>
+      ))}
+    </div>
+  );
+
+  if (!bundle.mine) {
+    return (
+      <main>
+        <Link href="/bundles" className="btn small">
+          ‹ 배송신청
+        </Link>
+        <h1>{bundle.owner_name}님 상자</h1>
+        <p>
+          <strong>{bundle.box_name}</strong> · 약 {bundle.approx_krw}원 · <span className="mono">{bundle.bundle_no}</span>
+        </p>
+        <Steps status={bundle.status} />
+        {loadNotice}
+        {errorNotice}
+        <OtherBox
+          bundle={bundle}
+          busy={busy}
+          onApplied={markApplied}
+          onNotInAsap={confirmNotInAsap}
+          onExcel={downloadExcel}
+        />
+      </main>
+    );
+  }
 
   return (
     <main>
@@ -364,26 +552,11 @@ export default function BundleDetailPage() {
         물건 {bundle.item_count}개 · <strong>약 {bundle.approx_krw}원</strong>
       </p>
 
-      {loadError && (
-        <div className="notice error" role="alert">
-          <p>{loadError}</p>
-          <p>
-            <button type="button" className="btn small" onClick={() => void load(true)}>
-              다시 불러오기
-            </button>
-          </p>
-        </div>
-      )}
-      {error && (
-        <div className="notice error" role="alert">
-          {error.split("\n").map((line, i) => (
-            <p key={i}>{line}</p>
-          ))}
-        </div>
-      )}
+      {loadNotice}
+      {errorNotice}
 
       {/* 막힘: 무엇을 어디서 고치는지 */}
-      {editable && (check.missing.length > 0 || check.errors.length > 0) && (
+      {editable && !checking && (check.missing.length > 0 || check.errors.length > 0) && (
         <div className="notice error" role="note">
           <p>
             <strong>에이셉에 올리려면 고쳐 주세요</strong>
@@ -422,13 +595,22 @@ export default function BundleDetailPage() {
             신청서 번호 <strong className="mono">{bundle.asap_request_no}</strong>
           </p>
         )}
-        {bundle.upload && <UploadStatus job={bundle.upload} isAdmin={bundle.is_admin} editable={editable} />}
-        {bundle.is_admin && editable && uploadView === "needs_check" && (
-          <div className="actions">
-            <button type="button" className="btn ghost small" disabled={busy} onClick={confirmNotInAsap}>
-              에이셉에 없음 확인(관리자)
-            </button>
-          </div>
+        {upload && <UploadStatus job={upload} isAdmin={bundle.is_admin} editable={editable} />}
+        {!editable && !upload && <p>에이셉에 신청했어요.</p>}
+        {bundle.is_admin && checking && (
+          <>
+            <p>에이셉 신청 내역에서 이 상자를 찾아보고 눌러 주세요.</p>
+            <div className="actions">
+              <button type="button" className="btn grow" disabled={busy} onClick={markApplied}>
+                에이셉에 올렸어요
+              </button>
+            </div>
+            <div className="actions">
+              <button type="button" className="btn grow" disabled={busy} onClick={confirmNotInAsap}>
+                에이셉에 없음
+              </button>
+            </div>
+          </>
         )}
         {working && (
           <Working className="notice">
@@ -455,7 +637,7 @@ export default function BundleDetailPage() {
             <p>신청 전에 아래 &apos;들어간 주문&apos;에서 물건 이름과 품목을 한 번 훑어봐 주세요.</p>
           </div>
         )}
-        {editable && !working && (
+        {editable && !working && !checking && (
           <p className="muted">
             {bundle.auto_submit
               ? "자동 도우미가 에이셉에 올리고 [신청하기]까지 눌러요."
@@ -463,7 +645,7 @@ export default function BundleDetailPage() {
             예치금 자동결제[배송비]는 끄고 올려요(창고 사진을 보고 나서 배송비를 내요).
           </p>
         )}
-        {pcNote && editable && <p className="notice warn">{pcNote}</p>}
+        {pcNote && editable && !checking && <p className="notice warn">{pcNote}</p>}
         {bundle.is_admin && bundle.admin_notes.length > 0 && (
           <div className="notice" role="note">
             <p>
@@ -480,7 +662,7 @@ export default function BundleDetailPage() {
 
       <section className="section">
         <h2>들어간 주문</h2>
-        {editable && bundle.orders.length > 0 && (
+        {editable && !checking && bundle.orders.length > 0 && (
           <p className="muted">
             신청 전에 물건 이름과 품목을 한 번 훑어봐 주세요. 이상한 것만 [주문 고치기]에서 고치면 돼요.
           </p>
@@ -492,9 +674,9 @@ export default function BundleDetailPage() {
               <OrderBody order={order} editable={editable} />
               <div className="actions">
                 <Link href={`/orders/${order.id}`} className="btn ghost small">
-                  {!editable ? "주문 보기" : order.tracking_problem ? "트래킹 넘버 적기" : "주문 고치기"}
+                  {!editable || checking ? "주문 보기" : order.tracking_problem ? "트래킹 넘버 적기" : "주문 고치기"}
                 </Link>
-                {editable && !working && (
+                {editable && !working && !checking && (
                   <button
                     type="button"
                     className="btn ghost small"
@@ -510,7 +692,7 @@ export default function BundleDetailPage() {
         </div>
       </section>
 
-      {editable && !working && (
+      {editable && !working && !checking && (
         <OrderPicker
           orders={bundle.available_orders}
           picked={picked}
@@ -520,7 +702,7 @@ export default function BundleDetailPage() {
         />
       )}
 
-      {bundle.is_admin && editable && !working && (
+      {bundle.is_admin && editable && !working && !checking && (
         <section className="section">
           <h2>항구 선택</h2>
           <div className="field">
@@ -575,8 +757,8 @@ export default function BundleDetailPage() {
               >
                 {bundle.status === "excel_made" ? "엑셀 다시 받기" : "엑셀 받기"}
               </button>
-              {bundle.status === "excel_made" && (
-                <button type="button" className="btn grow" disabled={busy || working} onClick={() => setStatus("applied")}>
+              {bundle.status === "excel_made" && !checking && (
+                <button type="button" className="btn grow" disabled={busy || working} onClick={markApplied}>
                   에이셉에 올렸어요
                 </button>
               )}
@@ -593,8 +775,8 @@ export default function BundleDetailPage() {
         </section>
       )}
 
-      {/* 신청 전 상자는 누구나 지울 수 있다(확인 창). 일하는 중에는 숨긴다 */}
-      {editable && !working && !bundle.asap_request_no && (
+      {/* 신청 전 상자는 주인이 지울 수 있다(확인 창). 일하는 중과 신청됐는지 모를 때는 숨긴다 */}
+      {editable && !working && !checking && !bundle.asap_request_no && (
         <section className="section">
           <div className="actions">
             <button type="button" className="btn danger small" disabled={busy} onClick={remove}>

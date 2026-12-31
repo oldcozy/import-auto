@@ -253,7 +253,7 @@ def test_result_needs_check_after_submit_blocks_retry(ready):
     detail = client.get(f"/api/bundles/{b['id']}").json()
     assert detail["upload"]["view"] == "needs_check"
     assert detail["status"] == "excel_made"
-    assert "신청 내역" in detail["upload_block"]
+    assert "다시 누르지 마세요" in detail["upload_block"]
     assert client.post(f"/api/bundles/{b['id']}/upload").status_code == 400
 
 

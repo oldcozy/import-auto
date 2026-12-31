@@ -1,6 +1,9 @@
 """에이셉 쪽 API: 신청 정보(/api/asap/settings)와 묶음(/api/bundles).
 
 - 로그인한 사람의 것만 보고 바꾼다. 다른 계정의 묶음·주문은 '없음'(404)으로 답한다.
+- 관리자만 남의 묶음을 열어 본다(이슈 #48). 할 수 있는 것은 [에이셉에 올렸어요]·[에이셉에 없음]·엑셀 받기 셋이고,
+  _get_for_help를 지나는 길뿐이다. 나머지는 _get_bundle이 403으로 막는다. 연 것과 누른 것은 helplog에 남긴다.
+  수취인·통관번호·프로필·항구는 언제나 상자 주인 것을 쓴다(보는 사람 것이 아니다).
 - 통관번호는 응답·오류 문구·로그에 넣지 않는다. 가린 값과 '적혀 있음' 여부만 준다.
 - 판매용 묶음은 만들 수는 있지만 엑셀은 막는다(사업자 통관 준비 뒤). 판매용을 개인통관부호로 신청하는 길은 없다.
 - 150달러를 넘어도 알리기만 한다. 묶음을 쪼개거나 금액을 낮추지 않는다.
@@ -24,10 +27,10 @@ from app import models
 from app.agent import hold, jobs
 from app.agent.routes import agent_state, require_agent
 from app import notify, told
-from app.asap import match, service, status, todo, upload
+from app.asap import helplog, match, service, status, todo, upload
 from app.asap.excel import ExcelError
 from app.asap.rules import SHIP_INCHEON, SHIP_METHODS, SHIP_PYEONGTAEK, Purpose, check_personal_customs_no
-from app.auth import current_user
+from app.auth import current_user, require_admin
 from app.db import get_session
 from app.pdd import common
 
@@ -53,6 +56,9 @@ EDITABLE_STATUSES = ("draft", "excel_made")  # 이 상태에서만 주문·항�
 LOCKED_MESSAGE = "에이셉에 이미 올린 상자라 바꿀 수 없어요."
 NO_PROFILE_MESSAGE = "자동 도우미가 아직 준비되지 않았어요."
 UPLOADING_MESSAGE = "에이셉에 올리는 중이라 바꿀 수 없어요. 올리기를 멈추거나 끝난 뒤에 바꿔 주세요."
+CHECKING_MESSAGE = "에이셉에 신청됐는지 확인하고 있어요. 다시 누르지 마세요."
+CHECKING_LOCKED_MESSAGE = "에이셉에 신청됐는지 확인하고 있어요. 확인이 끝난 뒤에 할 수 있어요."
+NOT_YOURS_MESSAGE = "다른 사람 상자에서는 할 수 없어요."
 
 
 # ---------------------------------------------------------------- 신청 정보
@@ -171,15 +177,51 @@ class OrderIds(BaseModel):
     order_ids: list[int] = Field(min_length=1, max_length=200)
 
 
-def _get_bundle(session: Session, user: models.User, bundle_id: int) -> models.Bundle:
-    bundle = session.scalar(
+def _find_bundle(session: Session, bundle_id: int) -> models.Bundle | None:
+    return session.scalar(
         select(models.Bundle)
-        .where(models.Bundle.id == bundle_id, models.Bundle.owner_id == user.id)
+        .where(models.Bundle.id == bundle_id)
         .options(selectinload(models.Bundle.orders).selectinload(models.Order.items))
     )
-    if bundle is None:
+
+
+def _get_bundle(session: Session, user: models.User, bundle_id: int) -> models.Bundle:
+    """내 상자만. 남의 상자는 관리자에게는 403, 그 밖에는 있는지도 알리지 않는다(404)."""
+    bundle = _find_bundle(session, bundle_id)
+    if bundle is None or (bundle.owner_id != user.id and not user.is_admin):
+        raise HTTPException(404, "상자를 찾을 수 없어요.")
+    if bundle.owner_id != user.id:
+        raise HTTPException(403, NOT_YOURS_MESSAGE)
+    return bundle
+
+
+def _get_to_view(session: Session, user: models.User, bundle_id: int) -> models.Bundle:
+    """내 상자, 관리자는 남의 상자도(보기만)."""
+    bundle = _find_bundle(session, bundle_id)
+    if bundle is None or (bundle.owner_id != user.id and not user.is_admin):
         raise HTTPException(404, "상자를 찾을 수 없어요.")
     return bundle
+
+
+def _get_for_help(session: Session, user: models.User, bundle_id: int) -> tuple[models.Bundle, bool]:
+    """내 상자, 관리자는 올리기가 막힌 남의 상자도. (상자, 남의 상자인가)
+    쓰기 잠금을 먼저 잡고 읽는다: 관리자가 누르는 사이 주인이 다시 올리거나 늦은 결과가 와도 엇갈리지 않게."""
+    _get_to_view(session, user, bundle_id)
+    jobs._lock(session)
+    session.expire_all()
+    bundle = _get_to_view(session, user, bundle_id)
+    helping = bundle.owner_id != user.id
+    if helping and not upload.can_help(session, _owner(session, bundle), bundle):
+        if upload.active_job(session, bundle):
+            raise HTTPException(400, "지금 에이셉에 올리는 중이에요. 끝난 뒤에 다시 봐 주세요.")
+        raise HTTPException(400, "올리기가 막힌 상자가 아니에요. 화면을 다시 불러와 주세요.")
+    return bundle, helping
+
+
+def _owner(session: Session, bundle: models.Bundle) -> models.User:
+    owner = session.get(models.User, bundle.owner_id)
+    assert owner is not None  # 계정이 지워지면 상자도 함께 지워진다(CASCADE)
+    return owner
 
 
 def _require_editable(bundle: models.Bundle, session: Session | None = None) -> None:
@@ -187,6 +229,9 @@ def _require_editable(bundle: models.Bundle, session: Session | None = None) -> 
         raise HTTPException(400, LOCKED_MESSAGE)
     if session is not None and upload.active_job(session, bundle):
         raise HTTPException(400, UPLOADING_MESSAGE)
+    if session is not None and upload.unknown_submit(upload.latest_job(session, bundle)):
+        # 이미 신청됐을 수 있다. 주문을 빼서(또는 상자를 지워서) 새 상자에 넣으면 두 번 신청될 수 있다
+        raise HTTPException(400, CHECKING_LOCKED_MESSAGE)
 
 
 def _mark_changed(bundle: models.Bundle) -> None:
@@ -214,7 +259,25 @@ def list_bundles(user: models.User = Depends(current_user), session: Session = D
         .options(selectinload(models.Bundle.orders).selectinload(models.Order.items))
         .order_by(models.Bundle.id.desc())
     ).all()
-    return [service.bundle_summary(b) for b in bundles]
+    return [{**service.bundle_summary(b), "checking": upload.help_needed(session, b) == upload.HELP_UNKNOWN} for b in bundles]
+
+
+@router.get("/bundles/others")
+def list_others(admin: models.User = Depends(require_admin), session: Session = Depends(get_session)) -> list[dict]:
+    """관리자 전용: 다른 사람의 아직 신청 안 한 상자. 신청됐는지 모르는 것 → 올리기가 멈춘 것 → 나머지(각각 최근 것부터)."""
+    if jobs.mark_stale(session):
+        session.commit()
+    rows = session.scalars(
+        select(models.Bundle)
+        .where(models.Bundle.owner_id != admin.id, models.Bundle.status.in_(EDITABLE_STATUSES))
+        .options(selectinload(models.Bundle.orders).selectinload(models.Order.items))
+        .order_by(models.Bundle.id.desc())
+    ).all()
+    out = [
+        {**service.bundle_summary(b), "owner_name": todo.owner_name(_owner(session, b)), "help": upload.help_needed(session, b)}
+        for b in rows
+    ]
+    return sorted(out, key=lambda b: (upload.HELP_UNKNOWN, upload.HELP_STUCK, "").index(b["help"]))
 
 
 @router.get("/asap/available")
@@ -258,32 +321,41 @@ def create_bundle(
 
 
 def _detail(session: Session, user: models.User, bundle_id: int) -> dict:
+    """상자 화면. user는 보는 사람이고, 신청 정보·항구·프로필은 상자 주인 것으로 따진다."""
     jobs.mark_stale(session)  # 오래 결과가 없는 올리기는 '확인 필요'로
     session.commit()
     session.expire_all()  # 커밋 뒤에도 묶음에 든 주문 목록을 새로 읽는다(expire_on_commit=False)
-    bundle = _get_bundle(session, user, bundle_id)
-    settings = session.get(models.AsapSettings, user.id)
+    bundle = _get_to_view(session, user, bundle_id)
+    owner = _owner(session, bundle)
+    mine = owner.id == user.id
+    settings = session.get(models.AsapSettings, owner.id)
     available = session.scalars(
         select(models.Order)
         .where(
-            models.Order.owner_id == user.id,
+            models.Order.owner_id == owner.id,
             models.Order.purpose == bundle.purpose,
             models.Order.bundle_id.is_(None),
             models.Order.status.in_(service.BUNDLEABLE_ORDER_STATUSES),
         )
         .options(selectinload(models.Order.items))
         .order_by(models.Order.id.desc())
-    ).all()
-    previous = service.previous_ship_method(session, user.id, settings, exclude_id=bundle.id)
+    ).all() if mine else []  # 남의 상자에는 넣을 수 없으므로 보이지도 않는다
+    previous = service.previous_ship_method(session, owner.id, settings, exclude_id=bundle.id)
     data = service.bundle_detail(bundle, settings, list(available), previous)
-    data.update(_upload_info(session, user, bundle, settings, data["check"]))
+    data.update(_upload_info(session, user, owner, bundle, settings, data["check"]))
+    data.update(
+        mine=mine,
+        owner_name=todo.owner_name(owner),
+        # 남의 상자: 관리자가 지금 [에이셉에 올렸어요]·엑셀 받기를 할 수 있는가
+        can_help=not mine and upload.can_help(session, owner, bundle),
+    )
     return data
 
 
 def _upload_block(
-    session: Session, user: models.User, bundle: models.Bundle, check: dict, latest: models.Job | None
+    session: Session, owner: models.User, bundle: models.Bundle, check: dict, latest: models.Job | None
 ) -> str:
-    """[에이셉에 올리기]를 누를 수 없는 이유. 없으면 빈 글자."""
+    """상자 주인이 [에이셉에 올리기]를 누를 수 없는 이유. 없으면 빈 글자."""
     if bundle.purpose != "personal":
         return service.BUSINESS_NOT_READY
     if bundle.status not in EDITABLE_STATUSES or bundle.asap_request_no:
@@ -291,10 +363,10 @@ def _upload_block(
     if latest and latest.status in ("queued", "running"):
         return "올리기가 이미 진행 중이에요."
     if upload.unknown_submit(latest):
-        return "지난 올리기가 신청까지 됐는지 몰라요. 에이셉 신청 내역을 확인하고 [에이셉에 올렸어요]를 눌러 주세요."
+        return CHECKING_MESSAGE
     if not check["can_download"]:
         return "엑셀을 받을 수 없는 문제가 있어요. 위 빨간 칸을 먼저 고쳐 주세요."
-    if not user.aside_profile:
+    if not owner.aside_profile:
         return NO_PROFILE_MESSAGE
     return ""
 
@@ -317,22 +389,23 @@ def _tell_admins_once(session: Session, key: str, title: str, body: str) -> None
 def _upload_info(
     session: Session,
     user: models.User,
+    owner: models.User,
     bundle: models.Bundle,
     settings: models.AsapSettings | None,
     check: dict,
 ) -> dict:
     latest = upload.latest_job(session, bundle)
-    block = _upload_block(session, user, bundle, check, latest)
+    block = _upload_block(session, owner, bundle, check, latest)
     view = upload.job_state(latest)
     if view is not None and not user.is_admin:
         view["admin_detail"] = ""  # 누른 뒤 기록은 관리자에게만
     agent = agent_state()
-    if not user.aside_profile and bundle.status in EDITABLE_STATUSES:
-        _tell_admins_once(session, f"profile:{user.id}", "자동 도우미 프로필이 없어요", f"계정 {user.username}: set-profile이 필요해요")
+    if user.id == owner.id and not owner.aside_profile and bundle.status in EDITABLE_STATUSES:
+        _tell_admins_once(session, f"profile:{owner.id}", "자동 도우미 프로필이 없어요", f"계정 {owner.username}: set-profile이 필요해요")
     admin_notes: list[str] = []
     if user.is_admin:
         # 기술 설명은 관리자에게만 보인다
-        if not user.aside_profile:
+        if not owner.aside_profile:
             admin_notes.append("이 계정의 aside_profile이 비어 있어요: python -m app.users set-profile --username ... --profile ...")
         if not agent["online"]:
             seen = agent.get("last_seen_seconds_ago")
@@ -346,9 +419,11 @@ def _upload_info(
         "upload": view,
         "upload_block": block,
         # 시험 올리기(ready) 뒤 [에이셉에 신청하기]를 누를 수 없는 이유. 시험이 없으면 None.
-        "submit_block": _submit_block(user, bundle, settings, latest, session) if view and view["view"] == "ready" else None,
+        "submit_block": _submit_block(owner, bundle, settings, latest, session)
+        if view and view["view"] == "ready" and user.id == owner.id
+        else None,
         "agent_online": agent["online"],
-        "has_aside_profile": bool(user.aside_profile),
+        "has_aside_profile": bool(owner.aside_profile),
         "auto_submit": bool(settings.auto_submit) if settings else False,
     }
 
@@ -363,6 +438,27 @@ def asap_todo(user: models.User = Depends(current_user), session: Session = Depe
 def get_bundle(
     bundle_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)
 ) -> dict:
+    bundle = _get_to_view(session, user, bundle_id)
+    if bundle.owner_id != user.id:
+        helplog.opened(session, user, bundle)
+        session.commit()
+    return _detail(session, user, bundle_id)
+
+
+def _mark_applied(session: Session, user: models.User, bundle_id: int) -> dict:
+    """[에이셉에 올렸어요]: 신청 내역에서 본 상자(또는 엑셀로 직접 올린 상자)를 '신청함'으로."""
+    if _get_to_view(session, user, bundle_id).status == "applied":
+        return get_bundle(bundle_id, user, session)  # 대답을 못 받아 다시 누름
+    bundle, helping = _get_for_help(session, user, bundle_id)
+    # 신청됐는지 모르게 끝난 뒤 내용이 바뀌어 '모으는 중'으로 돌아간 상자도 관리자가 확인했으면 된다
+    checked = user.is_admin and bundle.status == "draft" and upload.unknown_submit(upload.latest_job(session, bundle))
+    if bundle.status != "excel_made" and not checked:
+        raise HTTPException(400, "엑셀을 먼저 받아 주세요." if bundle.status == "draft" else "지금은 그 상태로 바꿀 수 없어요.")
+    bundle.status = "applied"
+    bundle.applied_at = datetime.now().replace(microsecond=0)
+    if helping:
+        helplog.record(session, user, bundle, helplog.APPLIED)
+    session.commit()
     return _detail(session, user, bundle_id)
 
 
@@ -373,8 +469,10 @@ def update_bundle(
     user: models.User = Depends(current_user),
     session: Session = Depends(get_session),
 ) -> dict:
-    bundle = _get_bundle(session, user, bundle_id)
     fields = body.model_fields_set
+    if fields == {"status"} and body.status == "applied":
+        return _mark_applied(session, user, bundle_id)
+    bundle = _get_bundle(session, user, bundle_id)
 
     if "ship_method" in fields and body.ship_method != bundle.ship_method:
         _require_editable(bundle, session)
@@ -406,8 +504,7 @@ def delete_bundle(
     bundle = _get_bundle(session, user, bundle_id)
     if bundle.status not in EDITABLE_STATUSES or bundle.asap_request_no:
         raise HTTPException(400, "에이셉에 신청하기 전인 상자만 지울 수 있어요.")
-    if upload.active_job(session, bundle):
-        raise HTTPException(400, UPLOADING_MESSAGE)
+    _require_editable(bundle, session)
     for order in bundle.orders:
         order.bundle_id = None
     session.flush()
@@ -473,13 +570,13 @@ def remove_order(
 def download_excel(
     bundle_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)
 ) -> Response:
-    bundle = _get_bundle(session, user, bundle_id)
+    bundle, helping = _get_for_help(session, user, bundle_id)
     _require_editable(bundle)
     if bundle.purpose != Purpose.PERSONAL:
         return _excel_error([service.BUSINESS_NOT_READY])
 
-    settings = session.get(models.AsapSettings, user.id)
-    previous = service.previous_ship_method(session, user.id, settings, exclude_id=bundle.id)
+    settings = session.get(models.AsapSettings, bundle.owner_id)  # 관리자가 받아도 상자 주인의 수취인·통관번호
+    previous = service.previous_ship_method(session, bundle.owner_id, settings, exclude_id=bundle.id)
     try:
         result, method = service.build_excel(bundle, settings, previous)
     except ExcelError as e:
@@ -491,6 +588,8 @@ def download_excel(
     bundle.ship_method = method
     if bundle.status == "draft":
         bundle.status = "excel_made"
+    if helping:
+        helplog.record(session, user, bundle, helplog.EXCEL)
     session.commit()
 
     return Response(
@@ -607,14 +706,15 @@ def confirm_not_in_asap(
     에이셉 신청 내역에 정말 없는지는 관리자가 직접 본 뒤 누른다. 다시 올리기는 사람이 따로 누른다."""
     if not user.is_admin:
         raise HTTPException(403, "관리자만 할 수 있어요.")
-    session.expire_all()
-    bundle = _get_bundle(session, user, bundle_id)
+    bundle, helping = _get_for_help(session, user, bundle_id)
     latest = upload.latest_job(session, bundle)
     if latest is None or latest.status != "needs_check":
         raise HTTPException(400, "확인이 필요한 올리기가 없어요.")
     if bundle.status not in EDITABLE_STATUSES or bundle.asap_request_no:
         raise HTTPException(400, "이미 에이셉에 신청된 상자예요.")
     upload.mark_not_in_asap(session, latest, user)
+    if helping:
+        helplog.record(session, user, bundle, helplog.NOT_IN_ASAP)
     session.commit()
     return _detail(session, user, bundle_id)
 

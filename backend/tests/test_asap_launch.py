@@ -75,7 +75,8 @@ def test_notify_stopped_and_needs_check(ready):
     client.post(f"/api/bundles/{b['id']}/upload")
     send(client, claim(client)["id"], "needs_check", {"stage": "clicked"}, "결과를 몰라요")
     notes = sent_to("mom")
-    assert [n["title"] for n in notes] == ["에이셉 올리기가 멈췄어요", "확인이 필요해요"]
+    assert [n["title"] for n in notes] == ["에이셉 올리기가 멈췄어요", "에이셉에 신청됐는지 확인하고 있어요"]
+    assert "다시 누르지 마세요" in notes[1]["body"]
     assert "칸이 달라요" not in notes[0]["body"] and "잠시 멈췄어요" in notes[0]["body"]  # 원문은 관리자에게만
     no_personal_info(notes)
 
@@ -153,7 +154,7 @@ def test_todo_needs_check_and_stopped(ready):
     client.post(f"/api/bundles/{b['id']}/upload")
     send(client, claim(client)["id"], "needs_check", {"stage": "clicked"})
     [check] = todo_of(client)
-    assert check["level"] == "warn" and "확인" in check["title"]
+    assert check["level"] == "wait" and "확인하고 있어요" in check["title"]  # 어머니가 할 일은 없다(#48)
 
 
 def test_todo_gone_after_applied(ready):

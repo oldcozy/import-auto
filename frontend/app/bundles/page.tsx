@@ -13,6 +13,7 @@ import {
   PURPOSE_LABEL,
   type BundleStatus,
   type BundleSummary,
+  type OtherBundle,
   type Purpose,
 } from "../../lib/api";
 import { Working } from "../../components/Spinner";
@@ -24,6 +25,21 @@ const STATUS_TONE: Partial<Record<BundleStatus, string>> = {
   applied: "ok",
 };
 
+const HELP_LABEL = { unknown: "신청됐는지 확인", stuck: "올리기 멈춤" } as const;
+
+/** 관리자: 다른 사람 상자 한 줄. 누구 상자인지가 제목이다 */
+function OtherCard({ box }: { box: OtherBundle }) {
+  return (
+    <Link href={`/bundles/${box.id}`} className="card link-card">
+      <div className="row">
+        <strong>{box.owner_name}님 상자</strong>
+        {box.help && <span className={`badge ${box.help === "unknown" ? "error" : "warn"}`}>{HELP_LABEL[box.help]}</span>}
+      </div>
+      <span className="card-sub">{box.box_name}</span>
+    </Link>
+  );
+}
+
 export default function BundlesPage() {
   const router = useRouter();
   const [bundles, setBundles] = useState<BundleSummary[] | null>(null);
@@ -32,18 +48,25 @@ export default function BundlesPage() {
     item_count: number;
     settings_missing: boolean;
   } | null>(null);
+  // 관리자만. null이면 못 불러왔거나 관리자가 아님
+  const [others, setOthers] = useState<OtherBundle[] | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
   const fetchAll = useCallback(
-    () => Promise.all([asapApi.bundles(), asapApi.available().catch(() => null)]),
+    () => {
+      const available = asapApi.available().catch(() => null);
+      const others = available.then((a) => (a?.is_admin ? asapApi.otherBundles().catch(() => null) : null));
+      return Promise.all([asapApi.bundles(), available, others]);
+    },
     [],
   );
   const { loadError, load } = useReload(
     fetchAll,
-    ([list, a]) => {
+    ([list, a, o]) => {
       setBundles(list);
+      setOthers(o);
       setAvailable(a);
       if (a) setIsAdmin(a.is_admin);
     },
@@ -70,6 +93,9 @@ export default function BundlesPage() {
   // 넣을 물건이 없으면 새 상자를 만들 수 없게 흐리게 한다(모르면 막지 않음)
   const nothingToAdd = available !== null && available.item_count === 0;
 
+  const needHelp = others?.filter((b) => b.help) ?? [];
+  const restOthers = others?.filter((b) => !b.help) ?? [];
+
   return (
     <main>
       <div className="page-head">
@@ -79,6 +105,22 @@ export default function BundlesPage() {
         </Link>
       </div>
       <p className="muted">구매 목록의 물건을 상자 하나로 모아 에이셉에 보내 달라고 신청해요.</p>
+      {isAdmin && bundles !== null && others === null && (
+        <p className="notice warn" role="note">
+          다른 사람 상자를 불러오지 못했어요. 화면을 다시 열어 주세요.
+        </p>
+      )}
+      {needHelp.length > 0 && (
+        <section className="section">
+          <h2>확인이 필요한 상자</h2>
+          <div className="stack">
+            {needHelp.map((b) => (
+              <OtherCard key={b.id} box={b} />
+            ))}
+          </div>
+          <h2>내 상자</h2>
+        </section>
+      )}
       {available?.settings_missing && (
         <div className="notice warn" role="note">
           <p>
@@ -150,7 +192,11 @@ export default function BundlesPage() {
               <div className="row">
                 <strong>{b.box_name}</strong>
                 {b.purpose !== "personal" && <span className={`badge ${b.purpose}`}>{PURPOSE_LABEL[b.purpose]}</span>}
-                <span className={`badge ${STATUS_TONE[b.status] ?? ""}`}>{BUNDLE_STATUS_LABEL[b.status] ?? b.status}</span>
+                {b.checking ? (
+                  <span className="badge warn">확인 중</span>
+                ) : (
+                  <span className={`badge ${STATUS_TONE[b.status] ?? ""}`}>{BUNDLE_STATUS_LABEL[b.status] ?? b.status}</span>
+                )}
               </div>
               <span className="card-sub">
                 약 {b.approx_krw}원
@@ -172,6 +218,18 @@ export default function BundlesPage() {
         </div>
       </section>
 
+      {restOthers.length > 0 && (
+        <section className="section">
+          <details className="more plain">
+            <summary>다른 사람 상자 {restOthers.length}개</summary>
+            <div className="stack">
+              {restOthers.map((b) => (
+                <OtherCard key={b.id} box={b} />
+              ))}
+            </div>
+          </details>
+        </section>
+      )}
     </main>
   );
 }

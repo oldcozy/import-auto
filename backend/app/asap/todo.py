@@ -14,10 +14,40 @@ EDITABLE = ("draft", "excel_made")
 # 홈 순서(2026-11-29 사용자, push_routes): 배송비 결제 10 → 창고 사진 20 → 결제 기다림 30(pdd) → 아직 안 보낸 것 40 → 받았나요? 50
 PRIORITY_READY = 35  # 신청 준비 끝(상자를 다 만들었으니 아직 안 보낸 것보다 먼저)
 PRIORITY_LOOSE = 40
+PRIORITY_OTHERS = 1  # 관리자: 다른 사람이 기다리는 확인. '살펴봐 주세요' 가운데 맨 위
+
+
+def owner_name(user: models.User) -> str:
+    return user.display_name or user.username
+
+
+def _others_todo(session: Session, admin: models.User) -> list[dict]:
+    """관리자 처음 화면: 다른 사람의 상자 가운데 신청됐는지 모르게 끝난 것."""
+    rows = session.scalars(
+        select(models.Bundle)
+        .where(models.Bundle.owner_id != admin.id, models.Bundle.status.in_(EDITABLE))
+        .order_by(models.Bundle.id)
+    ).all()
+    items = []
+    for bundle in rows:
+        owner = session.get(models.User, bundle.owner_id)
+        if owner is None or upload.help_needed(session, bundle) != upload.HELP_UNKNOWN:
+            continue
+        items.append(
+            {
+                "title": f"{owner_name(owner)}님 상자가 에이셉에 신청됐는지 확인해 주세요",
+                "detail": service.box_name(bundle),
+                "url": f"/bundles/{bundle.id}",
+                "level": "warn",
+                "priority": PRIORITY_OTHERS,
+                "button": "확인하러 가기",
+            }
+        )
+    return items
 
 
 def asap_todo(session: Session, user: models.User) -> list[dict]:
-    items: list[dict] = []
+    items: list[dict] = _others_todo(session, user) if user.is_admin else []
     bundles = session.scalars(
         select(models.Bundle)
         .where(models.Bundle.owner_id == user.id, models.Bundle.status.in_(EDITABLE))
@@ -44,6 +74,11 @@ def asap_todo(session: Session, user: models.User) -> list[dict]:
         elif view in ("waiting", "running"):
             items.append(
                 {"title": "에이셉에 신청서를 채우는 중이에요", "detail": f"{name} · 끝나면 알림이 와요", "url": url, "level": "wait"}
+            )
+        elif view == "needs_check" and not user.is_admin:
+            # 관리자가 확인한다. 주인은 할 일이 없다
+            items.append(
+                {"title": "에이셉에 신청됐는지 확인하고 있어요", "detail": f"{name} · 다시 누르지 마세요", "url": url, "level": "wait"}
             )
         elif view == "needs_check":
             items.append(

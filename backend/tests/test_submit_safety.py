@@ -271,8 +271,10 @@ def test_late_failed_lets_the_person_try_again(ready):  # noqa: F811
 def test_late_result_does_not_overwrite_changed_box(ready):  # noqa: F811
     client, b = ready
     job = upload_and_lose(client, b["id"])
-    order = client.get(f"/api/bundles/{b['id']}").json()["orders"][0]["id"]
-    assert client.delete(f"/api/bundles/{b['id']}/orders/{order}").status_code == 200
+    with SessionLocal() as s:  # 화면에서는 이제 뺄 수 없다(#48). 앞서 바뀌어 있던 상자
+        s.query(models.Order).filter_by(bundle_id=b["id"]).first().bundle_id = None
+        s.get(models.Bundle, b["id"]).status = "draft"
+        s.commit()
     for _ in range(2):
         assert late(client, job, "done", SUBMITTED, "에이셉에 신청했어요.") is False
     detail = client.get(f"/api/bundles/{b['id']}").json()
@@ -311,9 +313,9 @@ def test_late_result_for_box_marked_by_hand(ready):  # noqa: F811
 
 def test_late_result_for_deleted_box(ready):  # noqa: F811
     client, b = ready
-    job = upload_and_lose(client, b["id"])
+    job = upload_and_lose(client, b["id"], submit=False)  # 신청까지 누르는 것이면 지울 수 없다(#48)
     assert client.delete(f"/api/bundles/{b['id']}").status_code == 200
-    assert late(client, job, "done", SUBMITTED) is False
+    assert late(client, job, "done", {"stage": "ready"}) is False
     assert len(told("son")) == 1 and "지웠어요" in told("son")[0]
 
 
@@ -444,7 +446,7 @@ def test_lost_submit_still_says_unknown(ready):  # noqa: F811
     set_auto_submit(True)
     client.post(f"/api/bundles/{b['id']}/upload")
     lose_signal(claim(client)["id"])
-    assert "신청됐는지 몰라요" in told("mom")[0]
+    assert "다시 누르지 마세요" in told("mom")[0]
     detail = client.get(f"/api/bundles/{b['id']}").json()
     assert detail["upload"]["view"] == "needs_check" and detail["upload_block"]
 
