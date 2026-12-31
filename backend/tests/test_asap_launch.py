@@ -8,8 +8,7 @@ from datetime import datetime
 
 import pytest
 
-from app import models, notify
-from app.asap import routes as asap_routes
+from app import models, notify, told
 from app.db import SessionLocal
 from tests.conftest import login, make_user
 from tests.test_asap_bundles import FAKE_CUSTOMS_NO, RECIPIENT, add, make_order, new_bundle, setup_settings
@@ -19,7 +18,7 @@ from tests.test_asap_upload import claim, send, set_profile
 @pytest.fixture(autouse=True)
 def clear_sent():
     notify._sent_for_tests.clear()
-    asap_routes._told.clear()
+    told.reset_for_tests()
     yield
 
 
