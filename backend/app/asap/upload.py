@@ -13,7 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import models, notify
-from app.agent import jobs
+from app.agent import hold, jobs
 from app.asap import service
 
 KIND = "asap_upload"
@@ -106,6 +106,9 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
     # 시험 올리기(ready), 이미 신청됨, 실패, 확인 필요는 묶음 상태를 바꾸지 않는다.
     # ready면 앱에서 [에이셉에 신청하기]로, 나머지는 신청 내역을 보고 [에이셉에 올렸어요]로 사람이 이어 간다.
     title, body = result_notice(bundle, job, status, result)
+    if status == "failed" and result.get("stage") not in (STAGE_ALREADY, hold.STAGE_ASK_AGAIN) and not result.get("need_admin"):
+        # 작업 원문은 관리자에게만. need_admin이면 공용 jobs가 이미 보낸다
+        notify.notify_admins(session, "에이셉 올리기가 멈췄어요", f"{service.box_name(bundle)}: {job.message}"[:150], "/")
     if title:
         # 알림 글에는 묶음번호·신청서 번호만 넣는다(개인정보·통관번호 없음)
         notify.notify(session, job.owner_id, title, body, f"/bundles/{bundle.id}")
@@ -127,9 +130,12 @@ def result_notice(bundle: models.Bundle, job: models.Job, status: str, result: d
     if status == "failed" and stage == STAGE_REJECTED:
         return "에이셉이 신청서를 받지 않았어요", f"{name}"
     if status == "failed":
-        reason = (job.message or "").strip()
         if result.get("need_admin"):
             reason = "로그인이나 보안 확인이 필요해요."
+        elif stage == hold.STAGE_ASK_AGAIN:
+            reason = (job.message or "").strip()  # 서버가 쓴 쉬운 말(로그인된 뒤 다시 눌러 주세요)
+        else:
+            reason = "잠시 멈췄어요. 눌러서 확인해 주세요."
         return "에이셉 올리기가 멈췄어요", f"{name}: {reason}"[:200]
     return "", ""
 

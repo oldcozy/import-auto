@@ -70,7 +70,7 @@ const UPLOAD_VIEW: Record<UploadJob["view"], { label: string; tone: string; help
 };
 
 // 어머니에게는 상태에 맞는 고정 문구(view.help)만 보인다. 작업 결과 원문(job.message: GR 번호·에이셉 오류 줄 등)은 관리자에게만.
-function UploadStatus({ job, isAdmin }: { job: UploadJob; isAdmin: boolean }) {
+function UploadStatus({ job, isAdmin, editable }: { job: UploadJob; isAdmin: boolean; editable: boolean }) {
   const view = UPLOAD_VIEW[job.view] ?? UPLOAD_VIEW.needs_check;
   return (
     <div className="card">
@@ -84,6 +84,9 @@ function UploadStatus({ job, isAdmin }: { job: UploadJob; isAdmin: boolean }) {
         </span>
       )}
       {view.help && <span className="card-sub">{view.help}</span>}
+      {job.view === "failed" && editable && (
+        <span className="card-sub">아래 단추를 눌러 다시 해 주세요.</span>
+      )}
       {isAdmin && job.message && <span className="card-sub">관리자용: {job.message}</span>}
       {isAdmin && job.admin_detail && <span className="card-sub mono">관리자용: {job.admin_detail}</span>}
     </div>
@@ -393,7 +396,7 @@ export default function BundleDetailPage() {
             신청서 번호 <strong className="mono">{bundle.asap_request_no}</strong>
           </p>
         )}
-        {bundle.upload && <UploadStatus job={bundle.upload} isAdmin={bundle.is_admin} />}
+        {bundle.upload && <UploadStatus job={bundle.upload} isAdmin={bundle.is_admin} editable={editable} />}
         {bundle.is_admin && editable && uploadView === "needs_check" && (
           <div className="actions">
             <button type="button" className="btn ghost small" disabled={busy} onClick={confirmNotInAsap}>

@@ -311,7 +311,7 @@ def test_scheduled_status_run_also_enqueues_match_once(ready):
         status.run_scheduled(s)  # 진행 중이면 새로 만들지 않는다
         s.commit()
         rows = s.query(models.Job).filter_by(kind="asap_match").all()
-    assert len(rows) == 1 and json.loads(rows[0].payload) == {}
+    assert len(rows) == 1 and json.loads(rows[0].payload) == {"auto": True}
 
 
 def test_scheduled_run_skips_match_when_all_checked(ready):

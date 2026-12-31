@@ -27,7 +27,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app import models
-from app.agent import jobs
+from app.agent import hold, jobs
 from app.agent.routes import require_agent
 from app.db import get_session
 from app.pdd import common
@@ -248,7 +248,7 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
     still = {i for i in asked if (it := session.get(models.OrderItem, i)) is not None and (_missing(it) or _missing_ko(it))}
     skip = sorted({i for i in payload.get("skip") or [] if isinstance(i, int)} | still)
     if targets(session, job.owner_id, set(skip)):
-        jobs.enqueue(session, owner, KIND, {"skip": skip})
+        jobs.enqueue(session, owner, KIND, {"skip": skip, **hold.auto_mark(hold.is_auto(job))})
 
 
 jobs.on_result(KIND, handle_result)

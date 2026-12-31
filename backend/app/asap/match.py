@@ -18,7 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import models
-from app.agent import jobs
+from app.agent import hold, jobs
 from app.asap import status
 from app.asap.rules import Purpose
 
@@ -45,11 +45,12 @@ def unchecked_count(session: Session, owner_id: int) -> int:
     return len(session.scalars(candidates_query(owner_id)).all())
 
 
-def enqueue_if_needed(session: Session, user: models.User) -> models.Job | None:
-    """확인 안 한 주문이 있으면 찾기 작업을 하나 줄 세운다(진행 중이면 그것)."""
+def enqueue_if_needed(session: Session, user: models.User, auto: bool = False) -> models.Job | None:
+    """확인 안 한 주문이 있으면 찾기 작업을 하나 줄 세운다(진행 중이면 그것). auto: 저절로 돈 일(app/agent/hold.py)."""
     if not unchecked_count(session, user.id):
         return None
-    return jobs.enqueue(session, user, KIND, {})
+    job = jobs.enqueue(session, user, KIND, hold.auto_mark(auto))
+    return job if auto else hold.by_person(job)
 
 
 def latest_job(session: Session, owner_id: int) -> models.Job | None:
@@ -209,7 +210,7 @@ def handle_result(session: Session, job: models.Job, status_: str, result: dict)
         job.message = (job.message + f" 판매용 주문 {business_found}건은 신청 내역에 있었지만 묶지 않았어요.").strip()[:2000]
     owner = session.get(models.User, job.owner_id)
     if progressed and owner is not None and owner.aside_profile:
-        enqueue_if_needed(session, owner)
+        enqueue_if_needed(session, owner, hold.is_auto(job))
     if progressed:
         _tell_ready_to_bundle(session, job.owner_id)
 

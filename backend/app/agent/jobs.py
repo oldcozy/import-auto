@@ -24,6 +24,13 @@ from app import models
 ACTIVE = ("queued", "running")
 RESULT_STATUSES = ("done", "failed", "needs_check")
 STALE_MINUTES = 20  # 신호가 이만큼 끊기면 연결기가 죽은 것으로 본다(신호는 1분마다)
+# 실패해도 결과 처리에서 아무에게도 알리지 않는 작업. 관리자에게 종류마다 하루 한 번 알린다
+REPORT_KINDS = {
+    "asap_status": "배송 상태 확인",
+    "asap_match": "신청한 주문 찾기",
+    "pdd_fill": "영문 이름·품목 채우기",
+    "pdd_images": "물건 사진 가져오기",
+}
 
 ResultHandler = Callable[[Session, models.Job, str, dict], None]
 _handlers: dict[str, ResultHandler] = {}
@@ -163,7 +170,24 @@ def _finish(session: Session, job: models.Job, status: str, result: dict, messag
         pdd_login = job.kind.startswith("pdd_") and job.kind != "pdd_fill" and (result or {}).get("stage") in ("login", "security")
         notify.notify_admins(session, "확인이 필요한 작업이 있어요", (message or "")[:150] or job.kind,
                              "/pdd-login" if pdd_login else "/")
+    elif status == "failed" and job.kind in REPORT_KINDS and (result or {}).get("stage") != "login_wait_expired":
+        _report_failure(session, job, message)
     session.flush()
+
+
+def _report_failure(session: Session, job: models.Job, message: str) -> None:
+    """같은 종류의 실패는 하루 한 번만 관리자에게 알린다. 알린 작업의 result에 admin_told를 남겨 센다."""
+    today = now().replace(hour=0, minute=0, second=0)
+    told = session.scalar(select(models.Job.id).where(
+        models.Job.kind == job.kind, models.Job.finished_at >= today, models.Job.result.contains('"admin_told"')).limit(1))
+    if told is not None:
+        return
+    from app import notify
+
+    owner = session.get(models.User, job.owner_id)
+    who = f"{owner.display_name or owner.username} 계정: " if owner else ""
+    notify.notify_admins(session, f"{REPORT_KINDS[job.kind]}에 실패했어요", f"{who}{message or job.kind}"[:150], "/")
+    job.result = json.dumps({**loads(job.result), "admin_told": True}, ensure_ascii=False)
 
 
 def cancel(session: Session, job: models.Job) -> bool:
