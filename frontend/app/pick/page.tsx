@@ -9,6 +9,7 @@ import { ApiError, pddApi, type Candidate, type PickState } from "../../lib/api"
 import { estimate, krwText, spendNotices, type Choice } from "../../components/pdd/estimate";
 import { displayName } from "../../components/pdd/names";
 import Spinner, { Working } from "../../components/Spinner";
+import { useOnReturn } from "../../lib/useReload";
 
 const POLL_MS = 5000;
 const WISH_KEY = "ruda.wishQueue"; // 찜하러 가기 목록(이 브라우저에만)
@@ -16,6 +17,7 @@ const WISH_KEY = "ruda.wishQueue"; // 찜하러 가기 목록(이 브라우저�
 export default function PickPage() {
   const [state, setState] = useState<PickState | null>(null);
   const [error, setError] = useState("");
+  const [loadFailed, setLoadFailed] = useState(false);
   const [prompt, setPrompt] = useState<string | null>(null);
   const [maxCount, setMaxCount] = useState("10");
   const [sendingWish, setSendingWish] = useState(false); // [찜 다 했어요]를 보내는 중
@@ -48,9 +50,11 @@ export default function PickPage() {
       setState(s);
       setPrompt((p) => (p === null ? s.pick?.prompt ?? s.settings.pick_prompt : p));
       setError("");
+      setLoadFailed(false);
       return s;
     } catch (e) {
       setError(e instanceof Error ? e.message : "불러오지 못했어요.");
+      setLoadFailed(true);
       return null;
     }
   }, []);
@@ -58,6 +62,17 @@ export default function PickPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // 새로 고침과 다시 열기가 겹치면 한 번만 읽는다(10초 넘게 매달린 읽기는 기다리지 않는다)
+  const refreshedAt = useRef(0);
+  const refresh = useCallback(() => {
+    if (Date.now() - refreshedAt.current < 10_000) return;
+    refreshedAt.current = Date.now();
+    void load().finally(() => {
+      refreshedAt.current = 0;
+    });
+  }, [load]);
+  useOnReturn(refresh);
 
   /** 실패를 알린다. 다른 휴대폰에서 바뀐 물건(404·409)이면 목록을 새로 읽는다 */
   const fail = useCallback(
@@ -77,9 +92,9 @@ export default function PickPage() {
   // 진행 중이면 몇 초마다 새로 읽는다
   useEffect(() => {
     if (!picking && !loadingImages && !checkingWish) return;
-    const timer = setInterval(() => void load(), POLL_MS);
+    const timer = setInterval(refresh, POLL_MS);
     return () => clearInterval(timer);
-  }, [picking, loadingImages, checkingWish, load]);
+  }, [picking, loadingImages, checkingWish, refresh]);
 
   // 후보마다 고른 옵션·수량(서버에 기억된 값에서 시작)
   useEffect(() => {
@@ -292,6 +307,13 @@ export default function PickPage() {
       {error && (
         <div className="notice error" role="alert">
           <p>{error}</p>
+          {loadFailed && (
+            <p>
+              <button type="button" className="btn small" onClick={() => void load()}>
+                다시 불러오기
+              </button>
+            </p>
+          )}
         </div>
       )}
       {!state && !error && <Working>불러오는 중…</Working>}

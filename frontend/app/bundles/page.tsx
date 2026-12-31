@@ -5,7 +5,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   APPLY_STATUSES,
   asapApi,
@@ -16,6 +16,7 @@ import {
   type Purpose,
 } from "../../lib/api";
 import { Working } from "../../components/Spinner";
+import { useReload } from "../../lib/useReload";
 
 // 상태 배지 색: 사람이 할 일이 남았으면 warn, 끝났으면 ok
 const STATUS_TONE: Partial<Record<BundleStatus, string>> = {
@@ -35,16 +36,20 @@ export default function BundlesPage() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    asapApi.bundles().then(setBundles, (e) => setError(e instanceof Error ? e.message : "상자를 불러오지 못했어요."));
-    asapApi.available().then(
-      (a) => {
-        setAvailable(a);
-        setIsAdmin(a.is_admin);
-      },
-      () => setAvailable(null),
-    );
-  }, []);
+  const fetchAll = useCallback(
+    () => Promise.all([asapApi.bundles(), asapApi.available().catch(() => null)]),
+    [],
+  );
+  const { loadError, load } = useReload(
+    fetchAll,
+    ([list, a]) => {
+      setBundles(list);
+      setAvailable(a);
+      if (a) setIsAdmin(a.is_admin);
+    },
+    "상자를 불러오지 못했어요.",
+    () => setError(""),
+  );
 
   async function create(purpose: Purpose) {
     setBusy(true);
@@ -54,6 +59,7 @@ export default function BundlesPage() {
       router.push(`/bundles/${bundle.id}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "상자를 만들지 못했어요.");
+      await load(true); // 답만 못 받았으면 이미 생긴 상자가 보인다
       setBusy(false);
     }
   }
@@ -106,7 +112,7 @@ export default function BundlesPage() {
           <button
             type="button"
             className="btn primary grow"
-            disabled={busy || nothingToAdd}
+            disabled={busy || nothingToAdd || bundles === null || !!loadError}
             onClick={() => create("personal")}
           >
             새 상자 만들기
@@ -120,8 +126,19 @@ export default function BundlesPage() {
         </p>
       )}
 
+      {loadError && (
+        <div className="notice error" role="alert">
+          <p>{loadError}</p>
+          <p>
+            <button type="button" className="btn small" onClick={() => void load(true)}>
+              다시 불러오기
+            </button>
+          </p>
+        </div>
+      )}
+
       <section className="section">
-        {bundles === null && !error && <Working>불러오는 중…</Working>}
+        {bundles === null && !loadError && <Working>불러오는 중…</Working>}
         {bundles !== null && applying.length === 0 && (
           <p className="muted">
             {nothingToAdd ? "신청할 상자가 없어요." : "신청할 상자가 없어요. [새 상자 만들기]를 눌러 아직 안 보낸 물건을 모아요."}

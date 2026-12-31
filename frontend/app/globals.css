@@ -5,7 +5,7 @@
   --text: #1d1d1b;
   --muted: #57574f; /* 흐린 글씨도 어머니가 읽을 수 있게 진하게(2026-11-29 디자인 점검) */
   --line: #e3e2dd;
-  --accent: #d2491f; /* 핀둬둬 주황보다 차분한 색 */
+  --accent: #c2421a; /* 핀둬둬 주황보다 차분한 색. 흰 글자·바탕 위 글씨 모두 4.5:1 이상 */
   --accent-text: #ffffff;
   --ok: #2f7d4f;
   --warn-bg: #fff5dc;
@@ -15,6 +15,10 @@
   --error-text: #b3261e;
   --warn-text: #8a5a00;
   --radius: 12px;
+  /* 아래 탭 글씨와 높이. 글씨가 커지면 두 줄이 되고 아래 붙는 단추 줄도 같이 올라간다.
+     --tabbar-h의 em은 쓰는 곳 글씨 기준이라 .tab과 .sticky-actions 글씨 크기가 같아야 한다 */
+  --tab-font: min(0.95rem, 4.75vw);
+  --tabbar-h: max(56px, calc(2.4em + 11px));
   --tap: 48px; /* 손가락으로 누르기 쉬운 높이 */
 }
 
@@ -52,7 +56,7 @@ h1 { font-size: 1.4rem; margin: 8px 0 16px; }
 h2 { font-size: 1.15rem; margin: 20px 0 10px; }
 code { font-size: 0.85em; overflow-wrap: anywhere; }
 
-.page { max-width: 640px; margin: 0 auto; padding: 12px 16px calc(88px + env(safe-area-inset-bottom)); }
+.page { max-width: 640px; margin: 0 auto; padding: 12px 16px calc(max(88px, 5.1em) + env(safe-area-inset-bottom)); }
 
 /* 위 막대와 아래 탭 */
 .appbar {
@@ -67,8 +71,9 @@ code { font-size: 0.85em; overflow-wrap: anywhere; }
   padding-bottom: env(safe-area-inset-bottom);
 }
 .tab {
-  flex: 1; min-width: 0; min-height: 56px; white-space: nowrap; letter-spacing: -0.02em; display: flex; align-items: center; justify-content: center;
-  text-decoration: none; color: var(--muted); font-size: 0.95rem;
+  flex: 1; min-width: 0; min-height: var(--tabbar-h); letter-spacing: -0.02em; display: flex; align-items: center; justify-content: center;
+  text-align: center; line-height: 1.2; word-break: keep-all; overflow-wrap: anywhere;
+  text-decoration: none; color: var(--muted); font-size: var(--tab-font);
   border-top: 3px solid transparent;
 }
 /* 지금 탭은 글씨색만이 아니라 위 막대와 배경으로도 구별한다 */
@@ -83,6 +88,7 @@ code { font-size: 0.85em; overflow-wrap: anywhere; }
 .link-card { text-decoration: none; }
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.row > .row, .row > .mono, .row > .title-line { min-width: 0; } /* 글씨를 키워도 줄 밖으로 밀지 않게 */
 .muted { color: var(--muted); }
 .badge {
   display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.8rem;
@@ -98,7 +104,7 @@ code { font-size: 0.85em; overflow-wrap: anywhere; }
   display: inline-flex; align-items: center; justify-content: center; text-decoration: none;
 }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 700; }
-.btn.danger { color: #c0392b; border-color: var(--error-line); }
+.btn.danger { color: var(--error-text); border-color: var(--error-line); }
 .btn.ghost { border-color: transparent; background: transparent; }
 .btn.small { min-height: var(--tap); padding: 0 12px; font-size: 0.9rem; } /* 작은 글씨여도 누르는 곳은 48px(2026-11-29 디자인 점검) */
 .btn.grow { flex: 1; }
@@ -161,11 +167,15 @@ textarea { min-height: 96px; }
 
 /* 화면 아래에 붙는 버튼 줄(아래 탭 바로 위). 쓰는 화면은 맨 아래에 여백이 자동으로 생긴다 */
 .sticky-actions {
-  position: fixed; left: 0; right: 0; bottom: calc(56px + env(safe-area-inset-bottom)); z-index: 9;
-  background: var(--surface); border-top: 1px solid var(--line); padding: 8px 16px;
+  position: fixed; left: 0; right: 0; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); z-index: 9;
+  background: var(--surface); border-top: 1px solid var(--line); padding: 8px 16px; font-size: var(--tab-font);
 }
-.sticky-actions > .inner { max-width: 640px; margin: 0 auto; display: flex; gap: 8px; }
-.page:has(.sticky-actions) { padding-bottom: calc(160px + env(safe-area-inset-bottom)); }
+.sticky-actions > * { font-size: 17px; }
+.sticky-actions > .inner { max-width: 640px; margin: 0 auto; display: flex; flex-wrap: wrap; gap: 8px; }
+/* 저장 결과처럼 단추 바로 위에 보일 알림 */
+.sticky-actions > .notice { max-width: 640px; margin: 0 auto 8px; }
+.page:has(.sticky-actions) { padding-bottom: calc(max(160px, 9.4em) + env(safe-area-inset-bottom)); }
+.page:has(.sticky-actions > .notice) { padding-bottom: calc(max(240px, 14em) + env(safe-area-inset-bottom)); }
 
 /* 상태 배지 */
 .badge.ok { border-color: var(--ok); color: var(--ok); }
@@ -227,6 +237,7 @@ textarea { min-height: 96px; }
 /* 체크 카드 안 내용 칸: 줄어들 수 있게(min-width 0) 해서 사진 줄은 카드 안에서 옆으로 밀리고 제목은 줄을 바꾼다
    (2026-11-27: 사진 10장 후보에서 사진과 제목이 카드 밖으로 길게 넘침) */
 .check-row { min-width: 0; }
+.check-row > .stack { flex: 1; min-width: 0; }
 .check-row > .body, .media > .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .body .body { gap: 2px; }
 .thumbs { max-width: 100%; min-width: 0; scrollbar-width: thin; }
@@ -257,10 +268,10 @@ textarea { min-height: 96px; }
 .wish-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wish-list .btn { flex: none; }
 .page:has(.wish-sheet) { padding-bottom: calc(160px + 45vh + env(safe-area-inset-bottom)); }
-/* 아래 칸 왼쪽 요약(개수·금액)은 남는 폭을 쓰고, 단추 글자는 한 줄로 */
+/* 아래 칸 왼쪽 요약(개수·금액)은 남는 폭을 쓴다. 단추 글자는 한 줄에 안 들어갈 때만 줄을 바꾼다 */
 .sticky-actions > .inner { align-items: center; }
-.sticky-actions > .inner > span:first-child { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.sticky-actions .btn { white-space: nowrap; }
+.sticky-actions > .inner > span:first-child { flex: 1; min-width: min(4em, 100%); display: flex; flex-direction: column; }
+.sticky-actions .btn { max-width: 100%; min-width: 0; padding-top: 4px; padding-bottom: 4px; text-align: center; word-break: keep-all; overflow-wrap: anywhere; }
 
 /* ---- 고르기 목록(휴대폰 장바구니 모양, 2026-12-01 사용자) ----
    목록 위 고정 줄: [☑ 전체선택 (3/10)]            선택삭제 | 전체삭제
