@@ -27,7 +27,7 @@ TARGET_PREFIX = "ruda/"
 CRED_TYPE_GENERIC = 1
 CRED_PERSIST_LOCAL_MACHINE = 2  # 이 PC에만(다른 PC로 옮겨 가지 않음)
 ERROR_NOT_FOUND = 1168
-HANDOVER_SECONDS = 30
+HANDOVER_SECONDS = 90  # Aside를 띄우고 로그인 화면을 여는 시간까지. repl 제한 시간(asap_jobs.py)보다 짧게
 
 
 class CredentialError(Exception):

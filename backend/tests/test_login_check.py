@@ -154,8 +154,9 @@ def pass_time(**delta):
         s.commit()
 
 
-def check(client, state, relogin=None, minutes=30) -> bool:
-    """정기 확인 한 번. 저절로 로그인하게 맡겼는지 돌려준다. state=None이면 결과를 모르는 것(시간 초과 등)."""
+def check(client, state, relogin=None, minutes=30, sure=True, not_started=False) -> bool:
+    """정기 확인 한 번. 저절로 로그인하게 맡겼는지 돌려준다. state=None이면 결과를 모르는 것(시간 초과 등).
+    sure=False: ok지만 신청 내역 목록은 안 보임. not_started: 맡겼는데 상태도 못 읽어 시작하지 못함."""
     pass_time(minutes=minutes)
     with SessionLocal() as s:
         login_check.enqueue_all(s)
@@ -170,6 +171,10 @@ def check(client, state, relogin=None, minutes=30) -> bool:
                 body["result"]["relogin"] = relogin
             if state is None:
                 body = {"status": "failed", "result": {"stage": "login_check_error"}}
+            if state == "ok":
+                body["result"]["list_shown"] = sure
+            if not_started and sent:
+                body["result"]["not_started"] = True
         else:
             assert job["payload"] == {}  # 핀둬둬에는 넣지 않는다
         client.post(f"/api/agent/jobs/{job['id']}/result", json=body, headers=AGENT)
@@ -235,12 +240,53 @@ def test_auto_login_security_stops_at_once(client, auto):
 
 
 def test_auto_login_unknown_results_count(client, auto):
+    """시작한 뒤 결과를 모르면 센다. 시작도 못 한 것(노트북을 켠 직후 Aside가 안 뜸)은 몇 번이어도 세지 않는다."""
     check(client, "ok")
+    for _ in range(5):
+        assert check(client, None, minutes=1, not_started=True) is True
     assert check(client, None) is True
+    assert check(client, None, not_started=True) is True
     assert check(client, None) is True
     assert auto == []
     assert check(client, "login") is False
     assert len(auto) == 1 and "해 봤지만" in auto[0][1]
+
+
+@pytest.mark.parametrize("not_started", [False, True])
+def test_unsure_ok_does_not_reset_count_or_alert(client, auto, not_started):
+    """두 번을 쓴 뒤 점검·오류 화면이 ok로 와도 다시 누르지 않고, 또 알리지도 않는다."""
+    check(client, "login", "failed")
+    check(client, "login", "failed")
+    assert len(auto) == 1
+    for _ in range(2):
+        assert check(client, "ok", sure=False) is False
+        assert check(client, "login") is False
+    assert client.get("/api/agent/status.txt").text.split()[4] == "1"
+    assert len(auto) == 1
+    check(client, "ok")
+    assert check(client, "ok", sure=False, not_started=not_started) is True
+    assert check(client, "login", "failed") is True
+    assert check(client, "login", "failed") is not_started  # 누른 뒤의 확실하지 않은 ok는 한 번으로 센다
+
+
+def test_unsure_ok_is_ok_when_setting_is_off(client, user, admins, online):
+    set_profile("mom")
+    check(client, "login")
+    check(client, "ok", sure=False)
+    assert client.get("/api/agent/status.txt").text.split()[4] == "0"
+    check(client, "login")
+    assert admins == ["에이셉 로그인이 풀렸어요"] * 2
+
+
+def test_alert_is_not_put_off_forever_when_nothing_can_start(client, auto):
+    check(client, "ok")
+    check(client, "login", "failed")
+    for _ in range(login_check.UNREAD_LIMIT - 1):
+        assert check(client, None, not_started=True) is True
+    assert auto == []
+    for _ in range(3):
+        assert check(client, None, not_started=True) is True
+    assert len(auto) == 1 and "눌렀는데도" in auto[0][1]
 
 
 def test_auto_login_tells_once_even_if_state_stays_unknown(client, auto):

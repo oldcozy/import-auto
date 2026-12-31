@@ -35,6 +35,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import secrets
 import urllib.error
 import urllib.parse
 from dataclasses import dataclass, field
@@ -1142,19 +1143,36 @@ def run_match(job: dict, ctx) -> Outcome:
 # 결과 relogin: ok / no_credential(저장된 것 없음) / fill_error(받거나 채우다 멈춤) / not_filled(채웠는데 비어 있음) /
 #   no_button(누를 화면·단추를 못 정함) / failed(눌렀는데 안 됨) / security
 # 결과 why(자세한 까닭): RELOGIN_WHY
+# 결과 list_shown: state가 ok일 때 신청 내역 목록이 정말 보였는지. guard는 로그인 화면만 아니면 ok라 점검·오류·빈 화면도 ok가
+#   된다. 서버는 이것이 true일 때만 다시 로그인한 횟수를 0으로 돌린다.
+# 결과 not_started: 다시 로그인하라고 했는데 로그인 상태도 읽지 못해 시작하지 않음(서버가 횟수로 세지 않는다)
 
-_LOGIN_CHECK_JS = r"""
+_LIST_SHOWN_JS = r"""
+// 신청 내역 목록이 정말 보이는지(에이셉 https 주소, 경로, 목록)
+function onAsap(address) {
+  const u = new URL(address);
+  return u.protocol === "https:" && u.host === P.host;
+}
+async function listShown() {
+  try {
+    if (!onAsap(page.url()) || new URL(page.url()).pathname !== P.listPath) return false;
+    return (await page.locator(P.listBodySelector).count()) === 1;
+  } catch (e) { return false; }
+}
+"""
+
+_LOGIN_CHECK_JS = _LIST_SHOWN_JS + r"""
 // step: login_check
 const out = await (async () => {
   await go(P.url);
   await settle(8000);
   const g = await guard();
-  return { stage: "login_check", state: g || "ok" };
+  return { stage: "login_check", state: g || "ok", list_shown: !g && (await listShown()) };
 })();
 console.log(JSON.stringify(out));
 """
 
-_RELOGIN_JS = r"""
+_RELOGIN_JS = _LIST_SHOWN_JS + r"""
 // step: relogin
 // 연결기가 잠깐 연 주소에서 로그인 정보를 한 번 받는다(이 접속이 실제 Aside에서 되는지는 노트북에서만 알 수 있다)
 async function receiveLogin() {
@@ -1178,19 +1196,16 @@ async function securityShown() {
   if (await page.locator(marks).count()) return true;
   return SECURITY_TEXT.test(await page.locator("body").innerText());
 }
-function onAsap(address) {
-  const u = new URL(address);
-  return u.protocol === "https:" && u.host === P.host;
-}
 // 값은 밖으로 내보내지 않고 채워졌는지만
 async function bothFilled(found) {
   const filled = (loc) => loc.evaluate((el) => !!el.value);
   return (await filled(found.id)) && (await filled(found.pw));
 }
-// 지금 화면과 form이 보내질 곳(단추가 따로 정한 곳까지)이 에이셉 https인지. 아니면 까닭
-async function unsafe(found, btn) {
+// 지금 화면과 form이 보내질 곳(단추가 따로 정한 곳까지)이 에이셉 https이고, 처음에 확인한 칸과 단추가 그대로인지. 아니면 까닭
+async function unsafe(found) {
   if (!onAsap(page.url())) return "page";
-  for (const to of [await found.form.getAttribute("action"), await btn.getAttribute("formaction")])
+  for (const loc of [found.form, found.id, found.pw, found.btn]) if ((await loc.count()) !== 1) return "changed";
+  for (const to of [await found.form.getAttribute("action"), await found.btn.getAttribute("formaction")])
     if (!onAsap(new URL(to || page.url(), page.url()).href)) return "action";
   return "";
 }
@@ -1241,6 +1256,21 @@ async function findLoginButton(form) {
   const hits = named.length ? named : submits;
   return hits.length === 1 ? { btn: hits[0] } : { btn: null, why: hits.length ? "button_many" : "button_none" };
 }
+// locator는 쓸 때마다 화면에서 다시 찾는다. 확인한 바로 그 요소만 쓰도록 이번 작업만의 표시를 남기고 그 표시로 가리킨다
+// (요소를 붙들어 두는 elementHandle이 실제 Aside에 있는지는 확인하지 못해, 되는 것을 아는 evaluate와 속성 선택자로 한다)
+async function pin({ form, id, pw, btn }) {
+  await form.evaluate((el) => el.setAttribute("data-ruda", "__MARK__-form"));
+  await id.evaluate((el) => el.setAttribute("data-ruda", "__MARK__-id"));
+  await pw.evaluate((el) => el.setAttribute("data-ruda", "__MARK__-pw"));
+  await btn.evaluate((el) => el.setAttribute("data-ruda", "__MARK__-btn"));
+  const pinned = page.locator('form[data-ruda="__MARK__-form"]');
+  return {
+    form: pinned,
+    id: pinned.locator('[data-ruda="__MARK__-id"]'),
+    pw: pinned.locator('[data-ruda="__MARK__-pw"]'),
+    btn: pinned.locator('[data-ruda="__MARK__-btn"]'),
+  };
+}
 const out = await (async () => {
   const end = (state, relogin, why) => ({ stage: "login_check", state, relogin, why });
   await go(P.url);
@@ -1248,48 +1278,51 @@ const out = await (async () => {
   await settle(8000);
   const g = await guard();
   if (g === "security") return end("security", "security");
-  if (!g) return { stage: "login_check", state: "ok" };
+  if (!g) return { stage: "login_check", state: "ok", list_shown: await listShown() };
 
   // 1) 로그인 정보를 받기 전 확인: 에이셉 주소, 보안 확인 없음, 로그인 칸, 단추, 보낼 곳
   if (!onAsap(page.url())) return end("login", "no_button", "page");
   if (await securityShown()) return end("security", "security");
-  const found = await findLoginForm();
-  if (!found) return end("login", "no_button", "form");
-  let { btn, why } = await findLoginButton(found.form);
-  if (!btn) return end("login", "no_button", why);
-  if ((why = await unsafe(found, btn))) return end("login", "no_button", why);
+  const seen = await findLoginForm();
+  if (!seen) return end("login", "no_button", "form");
+  const button = await findLoginButton(seen.form);
+  if (!button.btn) return end("login", "no_button", button.why);
+  const found = await pin({ ...seen, btn: button.btn });
+  let why = await unsafe(found);
+  if (why) return end("login", "no_button", why);
 
   // 2) 받아서 바로 채운다. 오류 글에 값이 들어갈 수 있어 오류는 버린다
   try {
     let login = null;
     try { login = await receiveLogin(); } catch (e) { return end("login", "fill_error", "handover"); }
-    if ((why = await unsafe(found, btn))) return end("login", "no_button", why);
+    if ((why = await unsafe(found))) return end("login", "no_button", why);
     await found.id.fill(login.id);
-    if ((why = await unsafe(found, btn))) return end("login", "no_button", why);  // 그사이 화면이 바뀌었으면 비밀번호는 적지 않는다
+    if ((why = await unsafe(found))) return end("login", "no_button", why);  // 그사이 화면이 바뀌었으면 비밀번호는 적지 않는다
     await found.pw.fill(login.pw);
     login = null;
+    if ((why = await unsafe(found))) return end("login", "no_button", why);
+    if (!(await bothFilled(found))) return end("login", "not_filled");
   } catch (e) {
     return end("login", "fill_error", "fill");
   }
-  if (!(await bothFilled(found))) return end("login", "not_filled");
   if (await securityShown()) return end("security", "security");
-  ({ btn, why } = await findLoginButton(found.form));
-  if (!btn) return end("login", "no_button", why);
-  if ((why = await unsafe(found, btn))) return end("login", "no_button", why);
+  if ((why = await unsafe(found))) return end("login", "no_button", why);  // 누르기 직전에 한 번 더
 
   // 3) 한 번만 누른다. 누르다 난 오류는 눌린 것으로 본다
-  try { await btn.click(); } catch (e) {}
+  try { await found.btn.click(); } catch (e) {}
   await sleep(P.afterClickMs);
   await settle(15000);
   const blocked = await securityShown().catch(() => false);
   await clearPasswords().catch(() => {});
 
-  // 4) 신청 내역을 다시 열어 확인한다. 열리면 로그인된 것이고(누른 뒤 간 화면의 글에 속지 않게), 안 열리면 보안 확인 때문인지 가른다
+  // 4) 신청 내역을 다시 열어 확인한다. 목록이 보이면 로그인된 것이고(누른 뒤 간 화면의 글에 속지 않게), 아니면 보안 확인 때문인지
+  //    가른다. 로그인 화면도 목록도 아니면(점검·오류 화면) 됐는지 모르는 것이라 relogin 없이 list_shown=false로 둔다
   await go(P.url);
   await settle(8000);
   const after = await guard();
-  if (!after && onAsap(page.url()) && new URL(page.url()).pathname === P.listPath) return end("ok", "ok");
-  return blocked || dialogSecurity || after === "security" ? end("security", "security") : end("login", "failed");
+  if (!after && (await listShown())) return { ...end("ok", "ok"), list_shown: true };
+  if (blocked || dialogSecurity || after === "security") return end("security", "security");
+  return after ? end("login", "failed") : { stage: "login_check", state: "ok", list_shown: false };
 })().catch(() => ({ stage: "login_check_error" })).finally(async () => {
   if (!page) return;
   await clearPasswords().catch(() => {});
@@ -1312,6 +1345,7 @@ RELOGIN_WHY = {
     "page": "에이셉 주소가 아님",
     "form": "로그인 칸을 하나로 못 정함",
     "action": "보내는 곳이 에이셉이 아님",
+    "changed": "확인한 칸이나 단추가 바뀜",
     "button_none": "단추 없음",
     "button_many": "단추가 여럿",
     "handover": "로그인 정보를 건네받지 못함",
@@ -1319,22 +1353,24 @@ RELOGIN_WHY = {
 }
 
 
+def _login_check_params() -> dict:
+    return {
+        "url": f"{BASE_URL}{LIST_PATH}?type=ship",
+        "host": urllib.parse.urlsplit(BASE_URL).netloc,
+        "listPath": LIST_PATH,
+        "listBodySelector": LIST_BODY_SELECTOR,
+    }
+
+
 def login_check_script() -> str:
-    return _script(_LOGIN_CHECK_JS, {"url": f"{BASE_URL}{LIST_PATH}?type=ship"})
+    return _script(_LOGIN_CHECK_JS, _login_check_params())
 
 
 def relogin_script(handover_url: str) -> str:
     """handover_url: 로그인 정보를 한 번 받아 갈 주소. 로그인 정보 자체는 이 코드에 넣지 않는다."""
     return _script(
-        _RELOGIN_JS,
-        {
-            "url": f"{BASE_URL}{LIST_PATH}?type=ship",
-            "host": urllib.parse.urlsplit(BASE_URL).netloc,
-            "listPath": LIST_PATH,
-            "handover": handover_url,
-            "receiveMs": 10000,
-            "afterClickMs": 2000,
-        },
+        _RELOGIN_JS.replace("__MARK__", secrets.token_hex(8)),
+        {**_login_check_params(), "handover": handover_url, "receiveMs": 10000, "afterClickMs": 2000},
     )
 
 
@@ -1359,6 +1395,8 @@ def _login_check_outcome(out: dict) -> Outcome:
     if out.get("stage") != "login_check" or state not in LOGIN_CHECK_MESSAGES:
         return _fail("login_check_error", "에이셉 로그인 상태를 읽지 못했어요.")
     result = {"stage": "login_check", "state": state}
+    if state == "ok":
+        result["list_shown"] = out.get("list_shown") is True
     message = LOGIN_CHECK_MESSAGES[state]
     if relogin in RELOGIN_MESSAGES:
         result["relogin"] = relogin
@@ -1371,11 +1409,17 @@ def _login_check_outcome(out: dict) -> Outcome:
 
 def _check_and_relogin(ctx) -> Outcome:
     """먼저 읽기만 해서 보고, 풀렸으면 저장된 로그인 정보로 한 번 다시 로그인한다.
-    시간 초과 등 오류는 눌렀는지 모르는 것이라 failed로 남긴다(서버가 한 번 해 본 것으로 센다)."""
+    오류는 needs_check가 아니라 failed로 남긴다(needs_check면 그때마다 관리자에게 알림이 간다). 서버는 not_started가 아니면
+    눌렀는지 모르는 것으로 보고 한 번으로 센다."""
     try:
         seen = _login_check_outcome(parse(ctx.aside_repl(login_check_script(), timeout_s=90)))
-        if seen.result.get("state") != "login":
-            return seen
+    except Exception as e:  # Aside가 아직 안 뜸, 시간 초과 등
+        seen = _login_check_error(e)
+    if seen.result.get("state") not in ("login", "security") and not seen.result.get("list_shown"):
+        seen.result["not_started"] = True
+    if seen.result.get("state") != "login":
+        return seen
+    try:
         credentials = _credentials()
         try:
             login = credentials.read("asap")
@@ -1387,7 +1431,11 @@ def _check_and_relogin(ctx) -> Outcome:
             del login
             return _login_check_outcome(parse(ctx.aside_repl(relogin_script(url), timeout_s=180)))
     except Exception as e:
-        return _fail("login_check_error", f"에이셉 로그인 상태를 읽지 못했어요({type(e).__name__}).")
+        return _login_check_error(e)
+
+
+def _login_check_error(e: Exception) -> Outcome:
+    return _fail("login_check_error", f"에이셉 로그인 상태를 읽지 못했어요({type(e).__name__}).")
 
 
 HANDLERS = {

@@ -556,55 +556,75 @@ let loggedIn = false;
 let here = "";
 let dialogHandler = null;
 const field = (name) => S.form.find((f) => f.name === name);
-const empty = () => { for (const n of ["id", "pw"]) if (field(n)) field(n).value = ""; };
+// 화면이 새로 열림: 칸이 비고, 연결기가 남긴 표시도 사라진다
+const fresh = () => {
+  for (const n of ["id", "pw"]) field(n).value = "";
+  for (const d of [form, ...S.form]) if (d.attrs) delete d.attrs["data-ruda"];
+};
+const form = { tag: "form", items: S.form, attrs: { get action() { return S.action ?? "/bbs/login_check.php"; } } };
+const pinned = (sel, all) => {
+  const mark = sel.match(/\[data-ruda="([0-9a-f]{16}-\w+)"\]/)[1];
+  return list(() => all().filter((d) => (d.attrs || {})["data-ruda"] === mark).map(el));
+};
+// 연결기가 받아 간 바로 뒤에 화면을 바꿔 본다
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (...a) => { const r = await realFetch(...a); change(S.after_receive); return r; };
+function change(to) {
+  if (!to) return;
+  if (to.moves_to) here = to.moves_to;
+  if (to.new_fields) for (const d of S.form) delete (d.attrs || {})["data-ruda"];  // 같은 모양의 다른 칸으로 바뀜
+  Object.assign(S, to);
+}
 const el = (d) => ({
   tagName: (d.tag || "input").toUpperCase(), type: d.type, innerText: d.text || "", d,
   get value() { return d.value || ""; },
   set value(v) { d.value = v; },
+  setAttribute: (n, v) => { (d.attrs ??= {})[n] = v; },
   getAttribute: (n) => (n === "type" ? d.type : n === "value" ? d.value : (d.attrs || {})[n]) ?? null,
   querySelectorAll: () => (d.imgs || []).map((a) => ({ getAttribute: (n) => a[n] ?? null })),
 });
-const list = (els) => ({
-  count: async () => els.length,
-  nth: (i) => list([els[i]]),
-  isVisible: async () => els[0].d.visible !== false,
-  getAttribute: async (n) => els[0].getAttribute(n),
-  evaluate: async (fn) => fn(els[0]),
-  innerText: async () => els[0].innerText,
+// 진짜 locator처럼 쓸 때마다 화면에서 다시 찾는다(찾는 함수를 받으면)
+const list = (src) => { const now = () => (typeof src === "function" ? src() : src); return {
+  count: async () => now().length,
+  nth: (i) => list([now()[i]]),
+  isVisible: async () => now()[0].d.visible !== false,
+  getAttribute: async (n) => now()[0].getAttribute(n),
+  evaluate: async (fn) => fn(now()[0]),
+  innerText: async () => now()[0].innerText,
   fill: async (v) => {
-    const name = els[0].d.name;
+    const name = now()[0].d.name;
     did.push("fill " + name);
-    if (S.fill_ignored !== name) els[0].d.value = v;
+    if (S.fill_ignored !== name) now()[0].d.value = v;
     if (S.fill_error === name) throw new Error(`fill("${v}") failed`);  // 실제 도구처럼 오류 글에 값이 든다
-    if (name === "pw" && S.after_fill) Object.assign(S, S.after_fill);
-    if (name === "id" && S.moves_to) here = S.moves_to;
+    change(name === "id" ? S.after_id : S.after_fill);
   },
   click: async () => {
-    did.push(els[0].d.name);
+    did.push(now()[0].d.name);
     const both = field("id").value && field("pw").value;
     const text = `click ${field("id").value} ${field("pw").value}`;
     here = "https://asap-china.com/after";
-    empty();
+    fresh();
     if (S.alert) dialogHandler({ message: () => S.alert, dismiss: async () => {}, accept: async () => did.push("accept") });
     loggedIn = !!(S.accept && both);
     if (S.click_error) throw new Error(text);
   },
   locator: (sel) => {
     check(sel);
-    const inner = els[0].d.items.map(el);
+    if (sel.includes("data-ruda")) return pinned(sel, () => now().flatMap((e) => e.d.items));
+    const inner = now()[0].d.items.map(el);
     if (sel === 'input[type="password"]') return list(inner.filter((e) => e.type === "password"));
     if (sel === "input") return list(inner.filter((e) => e.tagName === "INPUT"));
     if (sel.startsWith("button")) return list(inner.filter((e) => e.d.button));
     throw new Error("모르는 선택자 " + sel);
   },
-});
+}; };
 // 실제 Aside에서 오류가 나는 선택자(.claude/agent-rules.md)
 function check(sel) {
   if (/:visible|text=/.test(sel) || (sel.includes(":has-text") && sel.includes(","))) throw new Error("DOMException " + sel);
 }
 let page = null;
 async function openTab(url) {
-  const visit = async (u) => { empty(); here = loggedIn || S.logged ? u : S.login_url || "https://asap-china.com/bbs/login.php"; };
+  const visit = async (u) => { fresh(); here = loggedIn || S.logged ? u : S.login_url || "https://asap-china.com/bbs/login.php"; };
   const onLogin = () => /login\.php/.test(here);
   page = {
     url: () => here,
@@ -614,7 +634,9 @@ async function openTab(url) {
     off: () => {},
     locator: (sel) => {
       check(sel);
-      const form = { tag: "form", attrs: { get action() { return S.action ?? "/bbs/login_check.php"; } }, items: S.form };
+      if (sel === P.listBodySelector) return list(!onLogin() && !S.no_list ? [el({})] : []);
+      if (sel.startsWith("form[data-ruda=")) return pinned(sel, () => (onLogin() ? [form] : []));
+      if (sel === "body" && field("pw").value) change(S.before_click);  // 채운 뒤 보안 확인 글을 보는 사이
       if (sel === "body") return list([el({ tag: "body", text: onLogin() ? S.text || "" : S.after_text || "" })]);
       if (sel.includes("captcha")) return list(onLogin() && S.captcha ? [el({})] : []);
       if (sel === 'input[type="password"]') return list(onLogin() ? S.form.filter((f) => f.type === "password").map(el) : []);
@@ -634,6 +656,12 @@ NAVER = {"name": "naver", "tag": "a", "text": "네이버 로그인", "button": T
 KAKAO = {"name": "kakao", "tag": "a", "button": True, "imgs": [{"alt": "로그인", "src": "/img/kakao_login.png"}]}
 JOIN = {"name": "join", "tag": "a", "text": "회원가입", "button": True}
 FILLED = ["fill id", "fill pw"]
+SEEN = {
+    "ok": {"stage": "login_check", "state": "ok", "list_shown": True},
+    "login": {"stage": "login_check", "state": "login"},
+    "security": {"stage": "login_check", "state": "security"},
+}
+UNSURE = {"stage": "login_check", "state": "ok", "list_shown": False}
 
 
 def secret_free(*texts: str) -> bool:
@@ -662,7 +690,7 @@ def run_relogin_js(tmp_path, *buttons, url=None, **scenario):
 @needs_node
 def test_relogin_fills_and_clicks_once(tmp_path):
     out, did = run_relogin_js(tmp_path, accept=True)
-    assert out == {"stage": "login_check", "state": "ok", "relogin": "ok"} and did == [*FILLED, "login"]
+    assert out == {**SEEN["ok"], "relogin": "ok"} and did == [*FILLED, "login"]
     # 로그인된 뒤 간 화면에 '인증번호' 같은 글이 있어도 신청 내역이 열리면 된 것이다
     assert run_relogin_js(tmp_path, accept=True, after_text="인증번호 안내")[0]["relogin"] == "ok"
 
@@ -670,7 +698,15 @@ def test_relogin_fills_and_clicks_once(tmp_path):
 @needs_node
 def test_relogin_does_nothing_when_already_logged_in(tmp_path):
     out, did = run_relogin_js(tmp_path, logged=True)
-    assert out == {"stage": "login_check", "state": "ok"} and did == []
+    assert out == SEEN["ok"] and did == []
+
+
+@needs_node
+def test_relogin_ok_needs_the_real_list(tmp_path):
+    """로그인 화면이 아니라고 다 된 것이 아니다. 점검·오류 화면이면 확실하지 않다고 남긴다(서버가 셈을 풀지 않는다)."""
+    out, did = run_relogin_js(tmp_path, accept=True, no_list=True)
+    assert out == UNSURE and did == [*FILLED, "login"]
+    assert run_relogin_js(tmp_path, logged=True, no_list=True)[0] == UNSURE
 
 
 @needs_node
@@ -727,16 +763,24 @@ def test_relogin_never_fills_on_other_address(tmp_path, scenario, why):
     assert (out["state"], out["relogin"], out["why"], did) == ("login", "no_button", why, [])
 
 
-@needs_node
-def test_relogin_checks_address_again_before_click(tmp_path):
-    out, did = run_relogin_js(tmp_path, accept=True, after_fill={"action": "https://example.net/login"})
-    assert (out["relogin"], out["why"], did) == ("no_button", "action", FILLED)
+CHANGES = [
+    ({"moves_to": "https://example.net/login.php"}, "page"),
+    ({"action": "https://example.net/login"}, "action"),
+    ({"new_fields": True}, "changed"),  # 확인한 칸이 아니면 같은 모양이어도 쓰지 않는다
+]
 
 
 @needs_node
-def test_relogin_keeps_password_when_page_changes_midway(tmp_path):
-    out, did = run_relogin_js(tmp_path, accept=True, moves_to="https://example.net/login.php")
-    assert (out["relogin"], out["why"], did) == ("no_button", "page", ["fill id"])
+@pytest.mark.parametrize("change, why", CHANGES)
+@pytest.mark.parametrize("when, wanted", [
+    ("after_receive", []),  # 값을 받은 뒤 바뀌면 채우지 않는다
+    ("after_id", ["fill id"]),  # 비밀번호는 적지 않는다
+    ("after_fill", FILLED),  # [로그인]을 누르지 않는다
+    ("before_click", FILLED),  # 채운 것을 확인한 뒤, 누르기 직전에 바뀌어도
+])
+def test_relogin_stops_when_page_changes_midway(tmp_path, when, wanted, change, why):
+    out, did = run_relogin_js(tmp_path, accept=True, **{when: change})
+    assert (out["relogin"], out["why"], did) == ("no_button", why, wanted)
 
 
 @needs_node
@@ -768,9 +812,6 @@ def login_job(**payload):
     return {"id": 9, "kind": "asap_login_check", "payload": payload, "aside_profile": "profile-1"}
 
 
-SEEN = {state: {"stage": "login_check", "state": state} for state in ("ok", "login", "security")}
-
-
 @pytest.fixture
 def saved(monkeypatch):
     """저장소에 있는 것(기본: 가짜 로그인 정보). saved["login"] = None이면 없음, "error"면 읽기 오류."""
@@ -786,6 +827,40 @@ def saved(monkeypatch):
     monkeypatch.setattr(credentials, "read", read)
     monkeypatch.setattr(asap_jobs, "_credentials", lambda: credentials)
     return box
+
+
+@needs_node
+@pytest.mark.parametrize("scenario, wanted", [
+    ({"logged": True}, SEEN["ok"]),
+    ({"logged": True, "no_list": True}, UNSURE),
+    ({}, {**SEEN["login"], "list_shown": False}),
+])
+def test_login_check_says_if_list_is_shown(tmp_path, scenario, wanted):
+    head, body = asap_jobs.login_check_script().split("async function guard()", 1)
+    harness = LOGIN_PAGE_JS.replace("__SCENARIO__", json.dumps({"form": [ID_FIELD, PW_FIELD], **scenario}))
+    path = tmp_path / "check.mjs"
+    path.write_text(f"{head}\n{harness}\nasync function guard(){body}", encoding="utf-8")
+    proc = subprocess.run([NODE, str(path)], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout.strip().splitlines()[-1]) == wanted
+
+
+@pytest.mark.parametrize("reply", [{"repl_error": "Aside가 아직 안 떴어요"}, UNSURE])
+def test_relogin_not_started_is_marked(fake, saved, reply):
+    """상태도 읽지 못했으면 다시 로그인을 시작하지 않은 것이라 서버가 횟수로 세지 않게 적는다."""
+    body = fake.run({"login_check": [reply]}, job=login_job(auto_login=True))
+    assert body["result"]["not_started"] is True and fake.steps() == ["login_check"] and saved["reads"] == 0
+    body = fake.run({"login_check": [reply]}, job=login_job())  # 맡기지 않은 확인에는 적지 않는다
+    assert "not_started" not in body["result"]
+
+
+def test_relogin_not_started_when_aside_cannot_run(saved):
+    class Down:
+        def aside_repl(self, code, timeout_s=120):
+            raise FileNotFoundError("aside")
+
+    outcome = asap_jobs.run_login_check(login_job(auto_login=True), Down())
+    assert outcome.status == "failed" and outcome.result == {"stage": "login_check_error", "not_started": True}
 
 
 def test_login_check_only_reads_unless_told(fake, saved):
@@ -812,7 +887,7 @@ def test_relogin_without_credential_touches_nothing(fake, saved, login):
 
 def test_relogin_runs_once_without_secret_in_code(fake, saved, capsys):
     body = fake.run({"login_check": [SEEN["login"]], "relogin": [{**SEEN["ok"], "relogin": "ok"}]}, job=login_job(auto_login=True))
-    assert body["result"] == {"stage": "login_check", "state": "ok", "relogin": "ok"}
+    assert body["result"] == {**SEEN["ok"], "relogin": "ok"}
     assert fake.steps() == ["login_check", "relogin"]
     assert secret_free(json.dumps(fake.calls()), json.dumps(body), capsys.readouterr().out)
     code = fake.calls()[1]["code"]
@@ -844,5 +919,6 @@ def test_relogin_unknown_result_is_failed_without_error_text(fake, saved, capsys
             raise subprocess.TimeoutExpired(["aside"], timeout_s, output=SECRET_PW)
 
     outcome = asap_jobs.run_login_check(login_job(auto_login=True), Slow())
-    assert outcome.status == "failed" and outcome.result == {"stage": "login_check_error"}  # needs_check면 매번 알림이 간다
+    # needs_check면 매번 알림이 간다. 시작한 뒤의 오류는 눌렀는지 모르므로 not_started가 아니다(서버가 센다)
+    assert outcome.status == "failed" and outcome.result == {"stage": "login_check_error"}
     assert secret_free(json.dumps(body), outcome.message, capsys.readouterr().out)

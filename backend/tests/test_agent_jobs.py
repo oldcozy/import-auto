@@ -248,6 +248,29 @@ def test_reconnect_check_waits_for_running_job(client, db, seen):
     assert _checks(db) == 1
 
 
+@pytest.mark.parametrize("ends", ["result", "stale"])
+def test_reconnect_check_waits_for_check_started_before(client, db, seen, ends):
+    """붙기 전에 시작한 로그인 확인이 남아 있으면, 그것이 끝나거나 멈춘 것으로 바뀐 뒤 한 번 확인한다."""
+    user = _user_with_profile(db)
+    old = jobs.enqueue(db, user, "asap_login_check", {})
+    old.status = "running"
+    old.claimed_at = jobs.now()
+    db.commit()
+    count = lambda: db.query(models.Job).filter_by(kind="asap_login_check").count()  # noqa: E731
+    for _ in range(2):
+        _poll(client)
+        assert count() == 1
+    if ends == "result":
+        client.post(f"/api/agent/jobs/{old.id}/result", json={"status": "done"}, headers=AUTH)
+    else:
+        old.claimed_at = jobs.now() - timedelta(minutes=jobs.STALE_MINUTES + 1)
+        db.commit()
+        _poll(client)  # 멈춘 것으로 바뀜
+    for _ in range(2):
+        _poll(client)
+        assert count() == 2
+
+
 def test_reconnect_does_nothing_when_setting_is_off(client, db, seen, monkeypatch):
     from app.config import get_settings
 

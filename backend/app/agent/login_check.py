@@ -14,9 +14,13 @@
 - asap_login_check의 payload에 auto_login=true를 넣으면, 연결기가 로그인이 풀린 것을 볼 때 노트북에 저장된 로그인 정보로
   칸을 채워 [로그인]을 한 번 누르고 result.relogin(ok / no_credential / fill_error / not_filled / no_button / failed /
   security)을 남긴다(scripts/asap_jobs.py). 서버는 로그인 정보를 모른다.
-- 계정 잠김 막기: 마지막 ok 뒤로 auto_login을 넣은 작업이 ok로 끝나지 않은 것을 모두 한 번으로 센다(누르지 못한 것, 결과를
-  모르는 것도). MAX_ATTEMPTS번이 되거나 보안 확인이 나오면 ok가 다시 보일 때까지 넣지 않는다. 작업 기록에서 세므로 서버를
-  다시 켜도 이어지고, 세는 데 쓰는 기록은 이틀이 지나도 지우지 않는다.
+- 계정 잠김 막기: 마지막 '확실한 ok' 뒤로 auto_login을 넣은 작업을 모두 한 번으로 센다(누르지 못한 것, 결과를 모르는 것도).
+  MAX_ATTEMPTS번이 되거나 보안 확인이 나오면 확실한 ok가 다시 보일 때까지 넣지 않는다. 작업 기록에서 세므로 서버를 다시
+  켜도 이어지고, 세는 데 쓰는 기록은 이틀이 지나도 지우지 않는다.
+  - 확실한 ok: 신청 내역 목록이 정말 보인 것(result.list_shown). 점검·오류·빈 화면도 로그인 화면이 아니라 ok로 오므로
+    그것만으로는 셈을 풀지 않고, 설정이 켜져 있으면 '모름'으로 본다.
+  - 세지 않는 것: 연결기가 로그인 상태도 읽지 못해 다시 로그인을 시작하지 않은 것(result.not_started. 노트북을 켠 직후
+    Aside가 아직 안 뜬 때 등). 알릴 것을 미루던 중에 이것만 UNREAD_LIMIT번 이어지면 더 미루지 않고 알린다.
 - 관리자가 직접 확인을 누르면(POST /api/login-check, 비밀번호를 새로 등록한 뒤 등) payload에 reset=true를 적어 그 작업부터
   새로 센다. 알림도 새로 한 번 할 수 있다.
 - 두 번을 잇달아 써 버리지 않게 앞 시도가 끝나고 RETRY_MINUTES 안의 확인에는 넣지 않는다(노트북을 다시 켠 직후 등).
@@ -43,6 +47,7 @@ KEEP_DAYS = 2
 SCHEDULE_NAME = "login_check"
 ASAP_KIND = SERVICES["asap"]
 MAX_ATTEMPTS = 2
+UNREAD_LIMIT = 4
 RETRY_MINUTES = 10
 RELOGIN_WHY = {
     "no_credential": "노트북에 등록된 에이셉 로그인 정보가 없어 저절로 로그인하지 못했어요. ",
@@ -66,7 +71,19 @@ def state_of(job: models.Job) -> str | None:
     """끝난 확인 작업의 상태(ok/login/security). 모르면 None."""
     result = jobs.loads(job.result)
     state = result.get("state") or result.get("stage")
+    if state == "ok" and job.kind == ASAP_KIND and auto_login_on() and not _sure_ok(job):
+        return None
     return state if state in KNOWN else None
+
+
+def _sure_ok(job: models.Job) -> bool:
+    """에이셉 신청 내역 목록이 정말 보였는가."""
+    result = jobs.loads(job.result)
+    return result.get("state") == "ok" and result.get("list_shown") is True
+
+
+def _not_started(job: models.Job) -> bool:
+    return jobs.loads(job.result).get("not_started") is True
 
 
 def _targets(session: Session) -> list[models.User]:
@@ -86,15 +103,15 @@ def auto_login_on() -> bool:
 
 
 def _attempts(session: Session, owner_id: int) -> list[models.Job]:
-    """마지막 ok(또는 관리자가 새로 시작한 작업) 뒤로 저절로 로그인하게 맡긴 에이셉 확인 작업(새것부터).
-    연결기가 가져가지 않은 것은 뺀다."""
+    """마지막 확실한 ok(또는 관리자가 새로 시작한 작업) 뒤로 저절로 로그인하게 맡긴 에이셉 확인 작업(새것부터).
+    연결기가 가져가지 않았거나 다시 로그인을 시작하지 못한 것은 뺀다."""
     out = []
     for job in session.scalars(select(models.Job).where(
             models.Job.owner_id == owner_id, models.Job.kind == ASAP_KIND).order_by(models.Job.id.desc())):
-        if state_of(job) == "ok":
+        if _sure_ok(job):
             break
         payload = jobs.loads(job.payload)
-        if job.claimed_at is not None and payload.get("auto_login"):
+        if job.claimed_at is not None and payload.get("auto_login") and not _not_started(job):
             out.append(job)
         if payload.get("reset"):
             break
@@ -162,10 +179,15 @@ def enqueue_all(session: Session, force: bool = False) -> list[int]:
 
 
 def check_after_reconnect(session: Session) -> bool:
-    """연결기가 다시 붙은 뒤 한 번 확인한다. 다른 작업이 진행 중이라 아직 못 넣었으면 False(끝난 뒤 다시 부른다)."""
+    """연결기가 다시 붙은 뒤 한 번 확인한다. 다른 작업이 진행 중이거나 붙기 전에 시작한 확인이 아직 안 끝나 못 넣었으면
+    False(그 작업이 끝나거나 멈춘 것으로 바뀐 뒤 다시 부른다)."""
     if not auto_login_on():
         return True
-    if any(_busy(session, user) for user in _targets(session)):
+    users = _targets(session)
+    checking = session.scalar(select(models.Job.id).where(
+        models.Job.owner_id.in_([user.id for user in users]), models.Job.kind.in_(KINDS),
+        models.Job.status == "running").limit(1))
+    if checking is not None or any(_busy(session, user) for user in users):
         return False
     enqueue_all(session)
     return True
@@ -190,12 +212,21 @@ def _set_waiting(job: models.Job, waiting: bool) -> None:
     job.result = json.dumps({**jobs.loads(job.result), "waiting": waiting}, ensure_ascii=False)
 
 
-def _still_trying(session: Session, job: models.Job) -> bool:
+def _unread_in_a_row(session: Session, job: models.Job, previous: models.Job) -> int:
+    """상태를 안 마지막 확인 뒤로 다시 로그인을 시작하지 못한 확인 수(이 작업까지)."""
+    rows = session.scalars(select(models.Job).where(
+        models.Job.owner_id == job.owner_id, models.Job.kind == job.kind,
+        models.Job.id > previous.id, models.Job.id <= job.id))
+    return sum(1 for row in rows if _not_started(row))
+
+
+def _still_trying(session: Session, job: models.Job, previous: models.Job | None) -> bool:
     """저절로 로그인을 더 해 볼 것이 남아 알림을 미루는가. 남았으면 그렇다고 기록에 적는다."""
     if job.kind != ASAP_KIND or not auto_login_on() or state_of(job) == "security":
         return False
     if state_of(job) is None and jobs.loads(job.payload).get("auto_login"):
-        return True  # 눌렀는지 모르는 시도는 다음 확인에서 상태를 보고 정한다
+        # 눌렀는지 모르는 시도는 다음 확인에서 상태를 보고 정한다. 시작도 못 하는 일만 이어지면 더 기다리지 않는다
+        return previous is None or _unread_in_a_row(session, job, previous) < UNREAD_LIMIT
     if _used_up(_attempts(session, job.owner_id)):
         return False
     if state_of(job) == "login":
@@ -223,9 +254,9 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
         return
     if previous is not None and state_of(previous) in BAD and not waiting:
         return
-    if _still_trying(session, job):
+    if _still_trying(session, job, previous):
         return
-    if state is None:  # 다 써 보고도 상태를 못 읽음: 알리고, 다음에 또 알리지 않게 표시를 지운다
+    if state is None:  # 풀린 것을 알고 미뤘는데 끝내 상태를 못 읽음: 알리고, 다음에 또 알리지 않게 표시를 지운다
         _set_waiting(previous, False)
         state = "login"
     from app import notify

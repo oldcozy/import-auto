@@ -151,11 +151,27 @@ def test_door_gives_once_then_closes(capfd):
     assert capfd.readouterr() == ("", "")  # 접속 기록을 남기지 않는다
 
 
+def test_door_gives_once_even_when_asked_at_the_same_time():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    ready = Barrier(20)
+
+    def ask(url):
+        ready.wait(timeout=5)
+        return get(url)
+
+    for _ in range(5):
+        with credentials.hand_over(LOGIN) as url, ThreadPoolExecutor(20) as pool:
+            answers = list(pool.map(ask, [url] * 20))
+        assert [text for _, text in answers if text] == [json.dumps({"id": SECRET_ID, "pw": SECRET_PW})]
+
+
 def test_door_closes_by_itself():
     with credentials.hand_over(LOGIN, seconds=0.2) as url:
         time.sleep(0.8)
         assert get(url) == (None, "")
-    assert credentials.HANDOVER_SECONDS == 30
+    assert 30 < credentials.HANDOVER_SECONDS < 180  # 켠 직후 느린 노트북도 되게, repl 제한 시간(asap_jobs.py)보다는 짧게
 
 
 def test_door_closes_when_work_ends_and_addresses_differ(capfd):
