@@ -450,14 +450,27 @@ def form_script(content: bytes, file_name: str, submit: bool) -> str:
     )
 
 
+def _sibling(name: str):
+    """scripts/ 안의 파일. 연결기는 작업 코드를 파일로 불러오므로(agent.load_handlers) 같은 폴더에서 직접 찾는다."""
+    spec = importlib.util.spec_from_file_location(f"ruda_{name}", Path(__file__).with_name(f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+scrub = _sibling("scrub").scrub
+
+
 def error_kind(text: object) -> str:
-    """화면·repl 오류 글에서 종류(와 기다린 시간)만 남긴다. 글에는 화면 내용이나 넘긴 값이 섞일 수 있다."""
+    """화면·repl 오류 글에서 종류, 기다린 시간, 거른 첫 줄(scrub.py)만 남긴다. 원문에는 화면 내용이나 넘긴 값이 섞일 수 있다."""
     text = str(text or "")
     if not text:
         return ""
     name = re.match(r"\s*([A-Za-z]{0,40}(?:Error|Exception))\b", text)
     waited = re.search(r"Timeout (\d{1,7})ms exceeded", text)
-    return (name.group(1) if name else "오류") + (f"({waited.group(1)}ms 초과)" if waited else "")
+    kind = (name.group(1) if name else "오류") + (f"({waited.group(1)}ms 초과)" if waited else "")
+    detail = scrub(text[name.end():].lstrip(" :") if name else text)
+    return f"{kind}: {detail}" if detail else kind
 
 
 def parse(run) -> dict:
@@ -1399,12 +1412,8 @@ def relogin_script(handover_url: str) -> str:
 
 
 def _credentials():
-    """scripts/credentials.py. 연결기는 작업 코드를 파일로 불러오므로(agent.load_handlers) 같은 폴더에서 직접 찾는다."""
-    path = Path(__file__).with_name("credentials.py")
-    spec = importlib.util.spec_from_file_location("ruda_credentials", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """scripts/credentials.py."""
+    return _sibling("credentials")
 
 
 def run_login_check(job: dict, ctx) -> Outcome:

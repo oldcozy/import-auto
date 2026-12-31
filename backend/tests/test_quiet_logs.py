@@ -102,7 +102,7 @@ def test_uncaught_error_of_the_script_is_filtered(tmp_path):
 def test_aside_receipt_error_text_is_dropped():
     receipt = {"outcome": "error", "answer": "", "error": f"failed: {SECRET}"}
     ok, _, error = pdd_jobs.exec_answer(agent.AsideRun(1, json.dumps(receipt), SECRET))
-    assert not ok and error == "자동 도우미가 끝내지 못했어요(exit=1, error)"
+    assert not ok and error == "자동 도우미가 끝내지 못했어요(exit=1, error) failed:"
 
 
 @pytest.mark.parametrize("handler", ["run_import", "run_cart", "run_wish", "run_fill"])
@@ -120,7 +120,11 @@ def test_unreadable_answer_is_not_kept(handler):
             return agent.AsideRun(0, json.dumps(receipt), "")
 
     run = getattr(pdd_jobs, handler)({"id": 1, "payload": {"candidate_ids": [1]}}, Ctx())
-    assert run.result == {"stage": "bad_answer", "answer_len": len(receipt["answer"])}
+    assert run.result == {
+        "stage": "bad_answer",
+        "answer_len": len(receipt["answer"]),
+        "answer_shape": {"json": False, "stage": "", "keys": []},
+    }
     assert "P000000000000" not in run.message
 
 
@@ -128,7 +132,48 @@ def test_asap_screen_error_keeps_only_the_kind():
     wrapped = {"run": {"content": [], "error": f"TimeoutError: locator.fill: Timeout 30000ms exceeded. {SECRET}"}}
     assert asap_jobs.parse(agent.AsideRun(1, json.dumps(wrapped), "")) == {
         "stage": "repl_error",
-        "error": "TimeoutError(30000ms 초과)",
+        "error": "TimeoutError(30000ms 초과): locator.fill: Timeout exceeded.",
     }
     assert asap_jobs.submit_diagnosis({"error": SECRET})["error"] == "오류"
     assert asap_jobs.submit_diagnosis({})["error"] == ""
+
+
+# 주문번호, 받는 사람 이름·전화·주소, 통관번호, 물건 이름, 지시문(모두 가짜)
+VALUES = [
+    "261231-000000000000001", "가짜받는이", "010-0000-0000", "+82 10 0000 0000", "가짜시 가짜구 가짜로 101동 1203호",
+    "Fake Receiver", "P000000000000", "女士针织开衫", "golf bag", "당신은 핀둬둬를 읽기만 하는 도우미입니다", "GR00000000",
+]
+LEAKY = (
+    "261231-000000000000001 가짜받는이 010-0000-0000 +82 10 0000 0000 가짜시 가짜구 가짜로 101동 1203호 "
+    "\'Fake Receiver\' P000000000000 女士针织开衫 \"golf bag\" 당신은 핀둬둬를 읽기만 하는 도우미입니다 "
+    "https://example.com/?order=GR00000000 GR00000000"
+)
+CAUSES = ["usage limit reached", "model not found", "connection reset"]
+
+
+def _nothing_left(text):
+    assert not [v for v in VALUES if v in text], text
+    assert "1203" not in text and "0000" not in text, text
+
+
+@pytest.mark.parametrize("cause", CAUSES)
+def test_outside_error_keeps_the_cause_without_values(cause):
+    error = f"{cause}: {LEAKY}\n둘째 줄 Fake Receiver"
+    _, _, message = pdd_jobs.exec_answer(agent.AsideRun(1, json.dumps({"outcome": "error", "error": error}), ""))
+    screen = asap_jobs.parse(agent.AsideRun(1, json.dumps({"run": {"content": [], "error": f"Error: {error}"}}), ""))
+    for text in (message, screen["error"], asap_jobs.submit_diagnosis({"error": error})["error"]):
+        assert cause in text
+        _nothing_left(text)
+
+
+@pytest.mark.parametrize("cut", ['fill("golf bag', "value 'Fake Receiver", "name=「golf bag"])
+def test_unclosed_quote_is_dropped_to_the_end(cut):
+    _nothing_left(asap_jobs.scrub(f"connection reset {cut}"))
+    assert asap_jobs.scrub("can't reach model: connection reset").endswith("connection reset")
+
+
+def test_unreadable_answer_keeps_only_its_shape():
+    answer = json.dumps({"stage": "cart_list", "orders": [LEAKY], "가짜받는이": 1, "P000000000000": 2}, ensure_ascii=False)
+    assert pdd_jobs.answer_shape(answer) == {"json": True, "stage": "cart_list", "keys": ["stage", "orders"]}
+    assert pdd_jobs.answer_shape(json.dumps({"stage": LEAKY}))["stage"] == ""
+    assert pdd_jobs.answer_shape(LEAKY) == {"json": False, "stage": "", "keys": []}

@@ -21,6 +21,7 @@ pdd_qr_login: 로그인 화면의 QR을 찍어 서버(관리자 화면 /pdd-logi
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -40,6 +41,16 @@ class Outcome:
     message: str = ""
     result: dict = field(default_factory=dict)
 
+
+def _sibling(name: str):
+    """scripts/ 안의 파일. 연결기는 작업 코드를 파일로 불러오므로 같은 폴더에서 직접 찾는다."""
+    spec = importlib.util.spec_from_file_location(f"ruda_{name}", Path(__file__).with_name(f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+scrub = _sibling("scrub").scrub
 
 # 핀둬둬 웹은 두 도메인(mobile.pinduoduo.com, mobile.yangkeduo.com)이 같은 곳이다. 로그인 쿠키는 도메인마다 따로라서
 # 사람이 Aside에서 로그인해 둔 쪽을 PDD_HOME으로 쓴다(환경 변수, 기본은 pinduoduo). 지시문에는 두 도메인을 다 적고,
@@ -167,6 +178,20 @@ def stop_outcome(stage: str, data: dict | None = None, extra: dict | None = None
 
 # ---------------------------------------------------------------- aside 출력 읽기
 
+_WORD = re.compile(r"[a-z_]{1,30}")
+
+
+def answer_shape(answer: str) -> dict:
+    """답을 못 알아들었을 때 남기는 모양: JSON으로 읽혔는지, stage, 맨 위 칸 이름. 값은 넣지 않는다."""
+    data = answer_json(answer)
+    keys = data or {}
+    stage = keys.get("stage")
+    return {
+        "json": data is not None,
+        "stage": stage if isinstance(stage, str) and _WORD.fullmatch(stage) else "",
+        "keys": [k for k in keys if _WORD.fullmatch(k)][:10],
+    }
+
 
 def exec_answer(run) -> tuple[bool, str, str]:
     """aside exec --json 출력에서 (완료됨, answer, 오류 요약)을 꺼낸다.
@@ -181,10 +206,11 @@ def exec_answer(run) -> tuple[bool, str, str]:
         return False, "", f"자동 도우미 응답을 읽지 못했어요(exit={run.code})"
     answer = receipt.get("answer") if isinstance(receipt.get("answer"), str) else ""
     if run.code != 0 or receipt.get("outcome") != "completed":
-        # receipt의 error 글에는 지시문이나 화면 글이 섞일 수 있어 남기지 않는다. 끝 코드와 정해진 낱말만
+        # receipt의 error 글에는 지시문이나 화면 글이 섞일 수 있어 거른 첫 줄만 남긴다(scrub.py)
         outcome = receipt.get("outcome")
         word = outcome if isinstance(outcome, str) and re.fullmatch(r"[a-z_]{1,30}", outcome) else "?"
-        return False, answer, f"자동 도우미가 끝내지 못했어요(exit={run.code}, {word})"
+        detail = scrub(receipt.get("error")) if isinstance(receipt.get("error"), str) else ""
+        return False, answer, f"자동 도우미가 끝내지 못했어요(exit={run.code}, {word}) {detail}".strip()
     return True, answer, ""
 
 
@@ -929,7 +955,7 @@ def run_import(job: dict, ctx) -> Outcome:
         return stop_outcome(stage, data)
     orders = data.get("orders")
     if stage != "orders" or not isinstance(orders, list):
-        return Outcome("failed", "자동 도우미 답에서 주문 목록을 찾지 못했어요.", {"stage": "bad_answer", "answer_len": len(answer)})
+        return Outcome("failed", "자동 도우미 답에서 주문 목록을 찾지 못했어요.", {"stage": "bad_answer", "answer_len": len(answer), "answer_shape": answer_shape(answer)})
     skipped = data.get("skipped") if isinstance(data.get("skipped"), dict) else {}
     # 이어 읽을 위치: 답에 없으면 읽은 주문의 마지막 주문번호
     last = _order_no(data.get("last_order_no"))
@@ -1023,7 +1049,7 @@ def run_fill(job: dict, ctx) -> Outcome:
         return stop_outcome(stage, answer_data)
     got = answer_data.get("items")
     if stage != "filled" or not isinstance(got, list):
-        return Outcome("failed", "자동 도우미 답에서 채운 목록을 찾지 못했어요.", {"stage": "bad_answer", "answer_len": len(answer)})
+        return Outcome("failed", "자동 도우미 답에서 채운 목록을 찾지 못했어요.", {"stage": "bad_answer", "answer_len": len(answer), "answer_shape": answer_shape(answer)})
     ids = {i["item_id"] for i in items}
     kept = [g for g in got if isinstance(g, dict) and g.get("item_id") in ids]  # 서버도 다시 거른다
     return Outcome("done", f"물건 {len(kept)}개의 이름·품목을 채웠어요.", {"stage": "filled", "items": kept})
@@ -1077,7 +1103,7 @@ def run_cart(job: dict, ctx) -> Outcome:
         return stop_outcome(stage, data)
     items = data.get("items")
     if stage != "cart" or not isinstance(items, list):
-        return Outcome("failed", "자동 도우미 답에서 장바구니 목록을 찾지 못했어요.", {"stage": "bad_answer", "answer_len": len(answer)})
+        return Outcome("failed", "자동 도우미 답에서 장바구니 목록을 찾지 못했어요.", {"stage": "bad_answer", "answer_len": len(answer), "answer_shape": answer_shape(answer)})
     # 형식 검사·중복 빼기는 서버가 한다.
     return Outcome("done", f"장바구니 {len(items[:MAX_CANDIDATES * 2])}줄을 읽었어요.", {
         "stage": "cart", "items": items[: MAX_CANDIDATES * 2]})
@@ -1274,7 +1300,7 @@ def run_wish(job: dict, ctx) -> Outcome:
         return stop_outcome(stage, data)
     items = data.get("items")
     if stage != "wishlist" or not isinstance(items, list):
-        return Outcome("failed", "자동 도우미 답에서 찜 목록을 찾지 못했어요.", {"stage": "bad_answer", "answer_len": len(answer)})
+        return Outcome("failed", "자동 도우미 답에서 찜 목록을 찾지 못했어요.", {"stage": "bad_answer", "answer_len": len(answer), "answer_shape": answer_shape(answer)})
     # 형식 검사와 체크한 후보 맞추기·합계는 서버가 한다. 여기서는 개수만 자른다.
     return Outcome("done", f"찜 목록 {len(items[:MAX_WISH_ITEMS])}개를 읽었어요.", {
         "stage": "wishlist", "items": items[:MAX_WISH_ITEMS]})
