@@ -183,8 +183,9 @@ textarea { min-height: 96px; }
 .badge.error { border-color: var(--error-line); color: var(--error-text); background: var(--error-bg); }
 
 /* 진행 단계: <ol className="steps"><li className="done">..</li><li className="current">..</li><li>..</li></ol> */
-.steps { display: flex; gap: 4px; list-style: none; padding: 0; margin: 8px 0 16px; font-size: 0.8rem; }
-.steps li { flex: 1; text-align: center; padding: 6px 2px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); color: var(--muted); }
+.steps { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; padding: 0; margin: 8px 0 16px; font-size: 0.8rem; }
+/* 글씨를 키워 좁아져도 낱말 안에서 끊지 않는다(keep-all). 한 줄에 다 못 들어가면 칸을 다음 줄로 넘긴다 */
+.steps li { flex: 1; word-break: keep-all; text-align: center; padding: 6px 2px; border-radius: 8px; background: var(--surface); border: 1px solid var(--line); color: var(--muted); }
 .steps li.done { color: var(--ok); border-color: var(--ok); }
 .steps li.current { color: var(--accent-text); background: var(--accent); border-color: var(--accent); font-weight: 700; }
 
