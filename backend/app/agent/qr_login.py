@@ -1,7 +1,7 @@
 """핀둬둬 로그인 QR을 관리자 휴대폰에서 보고 승인하기(공용, 2026-12-31).
 
 핀둬둬 로그인이 풀리거나 QR 확인이 나오면, 연결기가 노트북 화면의 QR만 찍어 여기로 보내고 관리자가 /pdd-login에서 본다.
-본인이 핀둬둬 앱으로 승인하는 정식 로그인이다. 문자 인증·퍼즐은 여기서 하지 않고 '노트북에서 직접'이라고만 알린다.
+본인이 핀둬둬 앱으로 승인하는 정식 로그인이다. 문자 인증·퍼즐은 여기서 하지 않고 '노트북 Aside에서 직접'이라고만 알린다.
 
 관리자
 - GET  /api/pdd-login         → 지금 상태(state: idle / loading / qr / expired / ok / manual / failed)와 남은 시간
@@ -43,8 +43,17 @@ PAGE = "/pdd-login"
 IMAGE_SECONDS = 180
 IMAGE_MAX = 300 * 1024
 SHOW_RESULT_MINUTES = 10  # 끝난 작업의 결과를 화면에 보이는 시간
-MANUAL = {"sms": "문자 인증", "puzzle": "퍼즐 맞추기", "password": "비밀번호", "unknown": ""}  # 사람이 노트북에서 할 것
+MANUAL = {"chooser": "로그인 방법 고르기", "sms": "문자 인증", "puzzle": "퍼즐 맞추기", "password": "비밀번호", "unknown": ""}  # 사람이 노트북에서 할 것
+TELL = {"sms": "을 열고 'Sign in with QR code'를 눌러 QR을 띄워 주세요", "puzzle": "을 열어 직접 풀어 주세요"}  # 알림을 보내는 것
+HOMES = ("https://mobile.pinduoduo.com", "https://mobile.yangkeduo.com")  # 연결기가 알려 주는 핀둬둬 주소. 이것과 똑같을 때만 쓴다
 SEEN = ("qr", *MANUAL)
+# 왜 그렇게 봤는지: 작업 결과에는 이 이름들만 남긴다(연결기 scripts/pdd_jobs.py가 보내는 값과 같게)
+WHY = {"home": HOMES,
+       "qr_by": ("named", "only", "many", "none"),                         # QR을 무엇으로 찾았나
+       "expiry": ("words", "failed", "unsure"),                            # QR이 만료됐다고 본 까닭(failed: 못 불러옴)
+       "puzzle_by": ("words", "iframe", "captcha_class", "slider_class"),  # 퍼즐로 정한 까닭
+       "tab": ("existing", "opened"),                                      # 사람이 연 탭 / 연결기가 연 탭
+       "switch": ("pressed", "not_found", "many", "error")}                # QR로 바꾸는 단추를 눌렀는가
 STATES = (*SEEN, "loading", "checking", "ok", "closed")
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -72,6 +81,7 @@ class Slot:
     until: float = 0        # 연결기가 기다리는 끝 시각
     resend: bool = False    # 그림을 다시 달라고 함(지운 뒤 QR이 다시 보임, 사람이 [QR 보기]를 다시 누름)
     told: bool = False
+    home: str = ""          # 사람이 노트북에서 열 핀둬둬 주소(HOMES 중 하나. 모르면 빈 글자)
 
     def __repr__(self) -> str:  # 기록에 그림이 섞이지 않게
         return f"Slot(job_id={self.job_id}, state={self.state!r}, image_no={self.image_no})"
@@ -124,7 +134,12 @@ class ReportIn(BaseModel):
     expired: bool = False
     by_hand: bool = False
     left: int = 0
+    home: object = ""  # 모르는 값이면 버린다. 이것 때문에 거절하지 않는다
     image: str = ""  # base64. 크기는 아래에서 본다(검사 오류 응답에 그림이 되돌아가지 않게)
+
+
+def _home(value: object) -> str:
+    return value if isinstance(value, str) and value in HOMES else ""
 
 
 def _decode(text: str) -> tuple[bytes, str]:
@@ -166,6 +181,7 @@ def report(job_id: int, body: ReportIn, session: Session = Depends(get_session))
             slot = _slot = Slot(job_id, resend=True)  # 처음이거나 서버를 다시 켰다: 그림을 다시 받는다
         slot.state, slot.expired, slot.by_hand = body.state, body.expired, body.by_hand
         slot.until = _now() + max(0, min(body.left, 600))
+        slot.home = _home(body.home)
         if image:
             slot.image, slot.media_type = image, media_type
             slot.image_no += 1
@@ -178,11 +194,12 @@ def report(job_id: int, body: ReportIn, session: Session = Depends(get_session))
             slot.image = b""
             slot.resend = True  # 같은 QR로 돌아오면 연결기는 '이미 보냄'으로 알고 있으므로 다시 달라고 한다
         resend = showing and slot.resend
-        tell = job.kind == KIND and body.state in ("sms", "puzzle") and not slot.told  # 고르기는 기다리기 시작할 때 이미 알렸다
+        tell = job.kind == KIND and body.state in TELL and not slot.told  # 고르기는 기다리기 시작할 때 이미 알렸다
         slot.told = slot.told or tell
     if tell:
         notify.notify_admins(session, "핀둬둬 로그인은 직접 해 주세요",
-                             f"{MANUAL[body.state]} 화면이 나왔어요. 노트북 화면에서 직접 해 주세요", PAGE)
+                             f"{MANUAL[body.state]} 화면이 나왔어요. 노트북 Aside에서 핀둬둬 로그인 화면"
+                             f"{f'({slot.home})' if slot.home else ''}{TELL[body.state]}", PAGE)
         session.commit()
     return {"ok": True, "resend": resend}
 
@@ -258,6 +275,9 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
     state = result.get("state") if result.get("state") in ("ok", "expired", "timeout", "not_confirmed", "error") else ""
     count = result.get("refreshes")
     kept = {"stage": "qr_login", "state": state, "seen": seen, "refreshes": count if isinstance(count, int) else 0}
+    kept.update({key: result[key] for key, names in WHY.items() if isinstance(result.get(key), str) and result[key] in names})
+    if isinstance(result.get("qr_too"), bool):  # 퍼즐로 봤을 때 QR도 보였는가
+        kept["qr_too"] = result["qr_too"]
     if status == "done" and state == "ok":
         owner = session.get(models.User, job.owner_id)
         again = resume_stopped(session, owner.aside_profile if owner else "")
@@ -279,11 +299,12 @@ def _active_job(session: Session) -> models.Job | None:
 
 def _view(session: Session) -> dict:
     out = {"state": "idle", "seen": "", "image_no": 0, "image_left": 0, "left": 0, "queued": False, "for_pick": False,
-           "by_hand": False, "resumed": "", "message": "", "agent_online": agent_state()["online"]}
+           "by_hand": False, "resumed": "", "message": "", "home": "", "agent_online": agent_state()["online"]}
     slot, active = _live(session), _active_job(session)
     if slot is not None and not (slot.state == "ok" and active is not None):
         out["for_pick"] = active is None or active.id != slot.job_id
         out["left"] = max(0, int(slot.until - _now()))
+        out["home"] = slot.home
         if slot.state in MANUAL:
             return {**out, "state": "manual", "seen": slot.state}
         if slot.state == "ok":
@@ -304,9 +325,11 @@ def _view(session: Session) -> dict:
         return out
     result = jobs.loads(job.result)
     state = result.get("state")
-    out.update(seen=result.get("seen") or "", message=job.message)
+    out.update(seen=result.get("seen") or "", message=job.message, home=_home(result.get("home")))
     if state == "ok":
         return {**out, "state": "ok", "resumed": RESUME_LABELS.get(result.get("resumed"), "")}
+    if state in ("expired", "timeout") and out["seen"] in ("", "qr") and result.get("expiry") == "failed":
+        return {**out, "state": "failed"}  # 만료가 아니라 못 불러온 것이다. 연결기가 적은 말을 그대로 보인다
     if state == "expired" or (state == "timeout" and out["seen"] == "qr"):
         return {**out, "state": "expired"}
     return {**out, "state": "manual" if out["seen"] in MANUAL else "failed"}
