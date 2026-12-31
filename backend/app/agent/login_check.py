@@ -342,6 +342,11 @@ def lost(session: Session, owner: models.User, service: str) -> models.Job | Non
     return known
 
 
+def lost_services(session: Session, owner: models.User) -> list[str]:
+    """이 계정이 지금 못 쓰는 사이트("pdd", "asap"). 읽기만 한다. 상태를 모르면 넣지 않는다."""
+    return [service for service in SERVICES if lost(session, owner, service) is not None]
+
+
 def check_for_waiting(session: Session, owner: models.User, service: str) -> models.Job | None:
     """로그인을 기다리는 작업이 있을 때 연결기가 일을 물을 때마다, 그리고 신청·올리기를 거절할 때 부른다.
     앞 확인이 끝난 지 WAITING_MINUTES가 지났으면 읽기만 하는 확인을 하나 더 줄 세운다.

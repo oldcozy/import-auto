@@ -118,6 +118,8 @@ export type HomeState = {
   /** 홈 '배송 중인 상자': 상자마다 이름과 단계 말('9개 중 8개 창고 도착') */
   shipping: { waiting: number; in_warehouse: number; to_korea: number; boxes?: { id: number; name: string; text: string }[] };
   agent: { online: boolean; last_seen_seconds_ago: number | null };
+  /** 로그인 풀림·보안 확인으로 이 계정이 지금 못 쓰는 사이트 */
+  blocked_sites: ("pdd" | "asap")[];
   has_profile: boolean;
   push_enabled: boolean;
 };
