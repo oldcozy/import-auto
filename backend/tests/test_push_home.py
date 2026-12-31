@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from app import models, notify, push_routes
+from app import models, notify, push_routes, told
 from app.agent import jobs
 from app.agent import routes as agent_routes
 from tests.conftest import login, make_user
@@ -13,10 +13,11 @@ SUB = {"endpoint": "https://push.example.com/abc", "keys": {"p256dh": "k" * 20, 
 
 
 @pytest.fixture(autouse=True)
-def clear_sent():
+def clear_sent(monkeypatch):
     notify._sent_for_tests.clear()
     agent_routes._last_seen.clear()
-    agent_routes._alerted["offline"] = False
+    told.reset_for_tests()
+    monkeypatch.setattr(agent_routes, "_started_at", time.time() - 3600)  # 켜진 지 오래된 서버
     yield
 
 

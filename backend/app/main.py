@@ -15,27 +15,38 @@ from app.push_routes import router as push_router
 from app.pdd.routes import router as pdd_router
 
 
-async def _watch_agent() -> None:
+WATCH_SECONDS = 60
+
+
+def _watch_once() -> None:
+    try:
+        with SessionLocal() as session:
+            check_offline(session)
+            if get_settings().schedule_enabled:
+                schedule.tick(session)
+    except Exception:
+        logging.getLogger("app").warning("연결기 확인 실패", exc_info=True)
+
+
+async def _watch_agent(stop: asyncio.Event) -> None:
     """1분마다: 연결기가 꺼져 있는지 보고(기다리는 작업이 있을 때만 관리자에게 알림), 정해진 시각의 일(app/schedule.py)을 돌린다."""
     while True:
-        await asyncio.sleep(60)
-        try:
-            with SessionLocal() as session:
-                check_offline(session)
-                if get_settings().schedule_enabled:
-                    schedule.tick(session)
-        except Exception:
-            logging.getLogger("app").warning("연결기 확인 실패", exc_info=True)
+        with suppress(TimeoutError):
+            await asyncio.wait_for(stop.wait(), WATCH_SECONDS)
+        if stop.is_set():
+            return
+        # DB와 웹 푸시(휴대폰마다 최대 10초)는 다른 스레드에서: 그동안에도 화면은 답한다
+        await asyncio.to_thread(_watch_once)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
-    task = asyncio.create_task(_watch_agent())
+    stop = asyncio.Event()
+    task = asyncio.create_task(_watch_agent(stop))
     yield
-    task.cancel()
-    with suppress(asyncio.CancelledError):
-        await task
+    stop.set()
+    await task  # 도는 중인 확인은 마치고 끈다
 
 
 app = FastAPI(title="import-auto", lifespan=lifespan)

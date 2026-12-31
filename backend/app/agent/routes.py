@@ -28,7 +28,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app import models
+from app import models, told
 from app.agent import jobs, login_check
 from app.auth import current_user, require_admin
 from app.config import get_settings
@@ -55,24 +55,27 @@ def require_agent(authorization: str = Header("")) -> None:
 
 
 OFFLINE_ALERT_MINUTES = 10
-_alerted = {"offline": False}
+_started_at = time.time()  # 서버가 켜진 시각
 
 
 def check_offline(session: Session) -> bool:
     """기다리는 작업이 있는데 연결기가 10분 넘게 소식이 없으면 관리자에게 한 번 알린다. 돌아오면 다시 알릴 수 있게 푼다."""
     seen = _last_seen.get("agent")
+    # 켜진 직후에는 소식을 아직 못 들었을 뿐일 수 있다. 알린 기록도 그대로 둔다
+    if not seen and time.time() - _started_at < OFFLINE_ALERT_MINUTES * 60:
+        return False
     offline = (not seen or time.time() - seen > OFFLINE_ALERT_MINUTES * 60) and not _working()
     if not offline:
-        _alerted["offline"] = False
+        told.forget("offline")
         return False
     waiting = session.scalar(select(models.Job.id).where(models.Job.status == "queued").limit(1))
-    if waiting is None or _alerted["offline"]:
+    if waiting is None or told.at("offline") is not None:
         return False
     from app import notify
 
     notify.notify_admins(session, "PC 연결기가 꺼져 있어요", "기다리는 작업이 있어요. 서버 노트북의 연결기와 Aside를 확인해 주세요", "/")
     session.commit()
-    _alerted["offline"] = True
+    told.mark("offline", time.time())
     return True
 
 
