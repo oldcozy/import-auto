@@ -327,6 +327,20 @@ def handle_pick_result(session: Session, job: models.Job, status: str, result: d
 jobs.on_result(PICK_KIND, handle_pick_result)
 
 
+def late_pick_block(session: Session, job: models.Job, status: str, result: dict) -> str:
+    """신호가 끊긴 뒤 늦게 온 고르기 결과를 넣지 않을 까닭. 화면은 마지막 고르기만 보이므로 새로 시작했으면 넣지 않는다."""
+    pick = session.scalar(select(models.PickRequest).where(models.PickRequest.job_id == job.id))
+    if pick is not None and session.scalar(
+        select(models.PickRequest.id).where(models.PickRequest.owner_id == pick.owner_id, models.PickRequest.id > pick.id).limit(1)
+    ) is None:
+        return ""
+    found = result.get("candidates")
+    return f"그 사이 고르기를 새로 시작했어요(후보 {len(found) if isinstance(found, list) else 0}개)."
+
+
+jobs.on_late_result(PICK_KIND, late_pick_block)
+
+
 # ---------------------------------------------------------------- 장바구니 불러오기(pdd_cart_import)
 
 
