@@ -1,4 +1,4 @@
-"""구매 목록(주문서) API: 만들기, 고치기, 지우기, 검사, 다른 계정 막기, 묶음에 든 주문 막기."""
+"""구매 목록(주문서) API: 보기, 고치기, 지우기, 검사, 다른 계정 막기, 묶음에 든 주문 막기."""
 
 from datetime import datetime
 
@@ -6,6 +6,7 @@ from app import models
 from app.db import SessionLocal
 
 from tests.conftest import login, make_user
+from tests.orders_helper import make_order
 
 
 def order_body(**overrides) -> dict:
@@ -47,13 +48,11 @@ def put_in_bundle(order_id: int, purpose: str = "personal", bundle_no: str = "B-
 
 def test_needs_login(client, user):
     assert client.get("/api/orders").status_code == 401
-    assert client.post("/api/orders", json=order_body()).status_code == 401
+    assert client.put("/api/orders/1", json=order_body()).status_code == 401
 
 
 def test_create_and_get(logged_in):
-    r = logged_in.post("/api/orders", json=order_body())
-    assert r.status_code == 201, r.text
-    order = r.json()
+    order = make_order(logged_in, order_body())
     assert order["purpose"] == "personal"
     assert order["status"] == "paid"
     assert order["bundle_id"] is None and order["bundle_no"] is None
@@ -69,15 +68,13 @@ def test_create_and_get(logged_in):
 
 def test_blank_excel_fields_are_saved_and_flagged(logged_in):
     body = order_body(items=[{"title": "이름만 적은 물건", "unit_price_cny": "5", "qty": 1}])
-    r = logged_in.post("/api/orders", json=body)
-    assert r.status_code == 201, r.text
-    assert r.json()["excel_missing"] == ["영문상품명", "품목번호"]
+    assert make_order(logged_in, body)["excel_missing"] == ["영문상품명", "품목번호"]
 
 
 def test_list_newest_first_and_filters(logged_in):
-    first = logged_in.post("/api/orders", json=order_body()).json()
-    second = logged_in.post("/api/orders", json=order_body(purpose="business")).json()
-    third = logged_in.post("/api/orders", json=order_body()).json()
+    first = make_order(logged_in, order_body())
+    second = make_order(logged_in, order_body(purpose="business"))
+    third = make_order(logged_in, order_body())
     put_in_bundle(third["id"], bundle_no="B-7")
 
     ids = [o["id"] for o in logged_in.get("/api/orders").json()]
@@ -99,7 +96,7 @@ def test_list_newest_first_and_filters(logged_in):
 
 
 def test_update_replaces_items(logged_in):
-    order = logged_in.post("/api/orders", json=order_body()).json()
+    order = make_order(logged_in, order_body())
     new_items = [
         {"title": "바지", "name_en": "Pants", "hs_no": 2, "unit_price_cny": "30", "qty": 1},
         {"title": "양말", "name_en": "Socks", "hs_no": 3, "unit_price_cny": "2.2", "qty": 5},
@@ -119,7 +116,7 @@ def test_update_replaces_items(logged_in):
 
 
 def test_put_does_not_touch_bundle_or_status(logged_in):
-    order = logged_in.post("/api/orders", json=order_body()).json()
+    order = make_order(logged_in, order_body())
     bundle_id = put_in_bundle(order["id"])
     body = order_body(note="고침")
     body["bundle_id"] = None
@@ -132,7 +129,7 @@ def test_put_does_not_touch_bundle_or_status(logged_in):
 
 
 def test_delete(logged_in):
-    order = logged_in.post("/api/orders", json=order_body()).json()
+    order = make_order(logged_in, order_body())
     assert logged_in.delete(f"/api/orders/{order['id']}").status_code == 204
     assert logged_in.get(f"/api/orders/{order['id']}").status_code == 404
     with SessionLocal() as session:
@@ -152,20 +149,16 @@ def test_validation(logged_in):
         order_body(local_shipping_cny="-1"),
         order_body(items=[item(unit_price_cny="1.234")]),
     ]
+    order = make_order(logged_in, order_body())
     for body in bad_bodies:
-        assert logged_in.post("/api/orders", json=body).status_code == 422, body
-    with SessionLocal() as session:
-        assert session.query(models.Order).count() == 0
-
-    order = logged_in.post("/api/orders", json=order_body()).json()
-    r = logged_in.put(f"/api/orders/{order['id']}", json=order_body(items=[item(qty=0)]))
-    assert r.status_code == 422
+        assert logged_in.put(f"/api/orders/{order['id']}", json=body).status_code == 422, body
+    assert logged_in.get(f"/api/orders/{order['id']}").json() == order  # 안 바뀜
 
 
 def test_other_account_is_404(client, user):
     make_user("me")
     login(client, "mom")
-    order = client.post("/api/orders", json=order_body()).json()
+    order = make_order(client, order_body())
     client.post("/api/logout")
     client.cookies.clear()
 
@@ -179,7 +172,7 @@ def test_other_account_is_404(client, user):
 
 
 def test_bundled_order_purpose_and_delete_locked(logged_in):
-    order = logged_in.post("/api/orders", json=order_body()).json()
+    order = make_order(logged_in, order_body())
     put_in_bundle(order["id"])
 
     r = logged_in.put(f"/api/orders/{order['id']}", json=order_body(purpose="business"))
@@ -203,28 +196,27 @@ def test_bundled_order_purpose_and_delete_locked(logged_in):
 
 
 def test_tracking_spaces_removed(logged_in):
-    r = logged_in.post("/api/orders", json=order_body(tracking_no="  SF 5140 9724 69632 \n"))
-    assert r.status_code == 201, r.text
+    order = make_order(logged_in, order_body())
+    r = logged_in.put(f"/api/orders/{order['id']}", json=order_body(tracking_no="  SF 5140 9724 69632 \n"))
+    assert r.status_code == 200, r.text
     assert r.json()["tracking_no"] == "SF5140972469632"
     assert r.json()["tracking_missing"] is False
 
 
 def test_tracking_valid_shapes(logged_in):
+    order = make_order(logged_in, order_body())
     for no in ["JT0026810619261", "YT0724132004262", "DPK212722390763", "ab-12345678"]:
-        r = logged_in.post("/api/orders", json=order_body(tracking_no=no))
-        assert r.status_code == 201, (no, r.text)
+        r = logged_in.put(f"/api/orders/{order['id']}", json=order_body(tracking_no=no))
+        assert r.status_code == 200, (no, r.text)
 
 
 def test_tracking_invalid_is_400(logged_in):
     bad = ["SF123", "SF5140972469632(已验11.8大件2)", "운송장12345678", "A" * 41, "SF_12345678"]
+    order = make_order(logged_in, order_body())
     for no in bad:
-        r = logged_in.post("/api/orders", json=order_body(tracking_no=no))
+        r = logged_in.put(f"/api/orders/{order['id']}", json=order_body(tracking_no=no))
         assert r.status_code == 400, (no, r.text)
         assert r.json()["detail"] == "트래킹 넘버는 영문과 숫자로 적어요(예: SF1234567890)"
-    with SessionLocal() as session:
-        assert session.query(models.Order).count() == 0
-
-    order = logged_in.post("/api/orders", json=order_body()).json()
     r = logged_in.put(f"/api/orders/{order['id']}", json=order_body(tracking_no="SF12", note="안 바뀜"))
     assert r.status_code == 400
     got = logged_in.get(f"/api/orders/{order['id']}").json()
@@ -233,8 +225,8 @@ def test_tracking_invalid_is_400(logged_in):
 
 
 def test_tracking_blank_saved_and_filter(logged_in):
-    has = logged_in.post("/api/orders", json=order_body()).json()
-    blank = logged_in.post("/api/orders", json=order_body(tracking_no="   ")).json()
+    has = make_order(logged_in, order_body())
+    blank = make_order(logged_in, order_body(tracking_no="   "))
     assert blank["tracking_no"] == ""
     assert blank["tracking_missing"] is True
     assert has["tracking_missing"] is False
@@ -252,9 +244,9 @@ def test_order_counts(logged_in):
     from app.db import SessionLocal as SL
 
     assert logged_in.get("/api/orders/counts").json() == {"all": 0, "tracking": 0, "missing": 0, "unbundled": 0, "applied": 0, "received": 0}
-    a = logged_in.post("/api/orders", json=order_body()).json()
-    b = logged_in.post("/api/orders", json=order_body(tracking_no="")).json()
-    logged_in.post("/api/orders", json=order_body(tracking_no=""))
+    a = make_order(logged_in, order_body())
+    b = make_order(logged_in, order_body(tracking_no=""))
+    make_order(logged_in, order_body(tracking_no=""))
     put_in_bundle(a["id"])
     with SL() as s:
         order = s.get(models.Order, b["id"])
@@ -271,7 +263,7 @@ def test_order_counts(logged_in):
 
 def test_sent_filters(logged_in):
     """'신청함'(에이셉 신청 뒤, 받기 전)과 '받음' 거르기·건수."""
-    ids = [logged_in.post("/api/orders", json=order_body()).json()["id"] for _ in range(4)]
+    ids = [make_order(logged_in, order_body())["id"] for _ in range(4)]
     for order_id, (no, status) in zip(ids, [("B1", "applied"), ("B2", "shipped"), ("B3", "received"), ("B4", "draft")]):
         bundle_id = put_in_bundle(order_id, bundle_no=no)
         with SessionLocal() as s:
@@ -288,7 +280,7 @@ def test_sent_filters(logged_in):
 def test_order_counts_only_mine(client, user):
     make_user("me")
     login(client, "mom")
-    client.post("/api/orders", json=order_body())
+    make_order(client, order_body())
     client.post("/api/logout")
     client.cookies.clear()
     login(client, "me")
@@ -301,7 +293,7 @@ def test_tracking_late_after_5_days(logged_in):
     from app.agent import jobs as jobs_mod
     from app.db import SessionLocal as SL
 
-    o = logged_in.post("/api/orders", json=order_body(tracking_no="")).json()
+    o = make_order(logged_in, order_body(tracking_no=""))
     assert o["tracking_missing"] is True and o["tracking_late"] is False  # 기다림(정상)
     with SL() as s:
         s.get(models.Order, o["id"]).created_at = jobs_mod.now() - timedelta(days=6)
