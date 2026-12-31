@@ -1,4 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { WAIT_PAGE } from "./lib/waitPage";
 
 export async function proxy(request: NextRequest) {
   try {
@@ -26,9 +27,10 @@ export async function proxy(request: NextRequest) {
     }
     return NextResponse.next();
   } catch {
-    return new NextResponse("서버에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.", {
+    // 로그인했는지 모르므로 화면을 열어 주지도, 로그인으로 보내지도 않는다. 살아나면 이 화면이 같은 주소를 다시 연다.
+    return new NextResponse(WAIT_PAGE, {
       status: 503,
-      headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
     });
   }
 }
