@@ -44,11 +44,40 @@ def aside_out(out: dict) -> "agent.AsideRun":
     return agent.AsideRun(0, json.dumps({"run": {"content": [{"type": "text", "text": text}], "error": None}}), "")
 
 
+CLOCK: list = []  # 지금 쓰는 가짜 시계(fake_clock)
+
+
+def said(**line) -> tuple[str, str]:
+    """이어지는 세션(aside mcp)의 repl이 돌려주는 것."""
+    return "ok", "✔︎ Opened\n" + json.dumps(line)
+
+
+class Session:
+    """agent.AsideMcp 대신 쓰는 이어지는 세션. 부르는 것은 answer(step, code)가 답한다. 몇 개를 열고 닫았는지 센다."""
+
+    opened = closed = 0
+
+    def __init__(self, answer):
+        self.answer = answer
+        Session.opened += 1
+
+    def repl(self, code: str, timeout_s: float, title: str = ""):
+        assert timeout_s < 120 and code.startswith("await (async () => {")  # 120초를 넘기지 않고, 이름이 남지 않게 감싼다
+        return self.answer(re.search(r"// step: (\w+)", code).group(1), code)
+
+    def close(self):
+        Session.closed += self.answer is not None
+        self.answer = None
+
+
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
     qr_login.clear()
+    CLOCK.clear()
+    Session.opened = Session.closed = 0
     monkeypatch.setattr(pdd_jobs, "time", SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic))
     yield
+    assert Session.opened == Session.closed  # 연 세션은 어느 때든 닫는다
     qr_login.clear()
     agent_routes._last_seen.clear()
 
@@ -56,6 +85,7 @@ def fresh(monkeypatch):
 def fake_clock(monkeypatch, step: float = 0) -> list[float]:
     """연결기 작업의 가짜 시계. 쉬면 그만큼(step을 주면 step초) 흐른다."""
     clock = [0.0]
+    CLOCK[:] = [clock]
     monkeypatch.setattr(pdd_jobs, "_clock", lambda: clock[0])
     monkeypatch.setattr(pdd_jobs, "time", SimpleNamespace(sleep=lambda s: clock.__setitem__(0, clock[0] + (step or s))))
     monkeypatch.setattr(pdd_jobs, "CHECK_POLL_S", 20)  # test_pdd_jobs.py가 0으로 바꿔 둔다
@@ -128,8 +158,8 @@ class Screen:
         self.views, self.existing, self.checked, self.pressed = list(views), existing, checked, pressed
         self.steps, self.codes = [], []
         self.signed_in = threading.Event()
-        self.hold_s = 5
         screen = self
+        monkeypatch.setattr(agent.Context, "aside_mcp", lambda ctx: Session(self.hold))
         monkeypatch.setattr(agent.Context, "aside_repl", lambda ctx, code, timeout_s=120: screen.repl(code))
         monkeypatch.setattr(agent.Context, "aside_exec", lambda *a, **k: pytest.fail("AI를 거치면 안 된다"))
 
@@ -144,14 +174,19 @@ class Screen:
             {"kind": "qr", "expired": True} if view == "expired" else {"kind": view})
         return {"state": "blocked", "target": "T1", "tab": "existing" if self.existing else "opened", "expired": False, **seen}
 
+    def hold(self, step: str, code: str):
+        self.steps.append(step)
+        self.codes.append(code)
+        if step == "qr_open":
+            return said(stage=step, own="T1")
+        done = self.signed_in.wait(0.05)
+        return said(stage=step, state="clear" if done else "timeout", refreshes=int(done), was=pdd_jobs.QR_WAS)
+
     def repl(self, code: str):
         step = re.search(r"// step: (\w+)", code).group(1)
         self.steps.append(step)
         self.codes.append(code)
-        if step == "qr_hold":
-            state = "clear" if self.signed_in.wait(self.hold_s) else "timeout"
-            out = {"stage": step, "state": state, "refreshes": 1}
-        elif step == "qr_look":
+        if step == "qr_look":
             first = self.steps.count("qr_look") == 1
             out = {"stage": step, "tabs": ["OLD"], **({"state": "no_tab"} if first and not self.existing else self.look())}
         elif step == "qr_refresh":
@@ -199,8 +234,7 @@ def test_from_qr_to_login_and_stopped_import_runs_again(admin, server, told, mon
 
     assert shown[:4] == [("loading", None), ("qr", QR1), ("qr", QR1), ("qr", QR2)]
     assert screen.steps[0] == "qr_look" and "qr_hold" in screen.steps and screen.steps[-1] == "login_check"
-    hold = screen.codes[screen.steps.index("qr_hold")]
-    assert f"{pdd_jobs.PDD_HOME}/personal.html" in hold
+    assert f"{pdd_jobs.PDD_HOME}/personal.html" in screen.codes[screen.steps.index("qr_open")]
     view = admin.get("/api/pdd-login").json()
     assert view["state"] == "ok" and view["resumed"] == "가져오기"
     assert admin.get("/api/pdd-login/image").status_code == 404 and qr_login._slot is None
@@ -209,7 +243,7 @@ def test_from_qr_to_login_and_stopped_import_runs_again(admin, server, told, mon
     assert json.loads(again.payload)["after"] == "261230-1"  # 이어 읽던 자리부터
     assert json.loads(all_jobs("pdd_qr_login")[0].result) == {
         "stage": "qr_login", "state": "ok", "seen": "qr", "refreshes": 1, "resumed": "pdd_import", "tab": "opened",
-        "home": pdd_jobs.PDD_HOME}
+        "hold": "ok", "home": pdd_jobs.PDD_HOME}
 
     with engine.connect() as conn:
         dump = "\n".join(conn.connection.driver_connection.iterdump())
@@ -247,23 +281,13 @@ def test_expired_tab_without_button_opens_new_page(admin, server, monkeypatch):
 
 @pytest.mark.parametrize("kind", ["chooser", "sms", "puzzle", "password", "unknown"])
 def test_no_qr_says_do_it_yourself(admin, server, told, monkeypatch, kind):
-    """QR이 없으면 종류만 남기고 5분 뒤 끝난다. 문자·퍼즐이면 한 번 알린다. 사람이 연 탭이 퍼즐이면 새로 열지 않고 기다린다."""
+    """QR이 없으면 종류만 남기고 QR_LOGIN_S 뒤 끝난다. 문자·퍼즐이면 한 번 알린다. 사람이 연 탭이 퍼즐이면 새로 열지 않고 기다린다."""
     clock = fake_clock(monkeypatch)
     add_job("pdd_import", "failed", {"stage": "login"})
     admin.post("/api/pdd-login")
     screen = Screen(monkeypatch, [kind], existing=True, checked="login")
-    screen.hold_s = 0.2
-    real = screen.repl
-
-    def repl(code):  # 연 탭은 5분 동안 그대로다
-        out = real(code)
-        while "// step: qr_hold" in code and clock[0] < pdd_jobs.QR_LOGIN_S:
-            time.sleep(0.01)
-        return out
-
-    screen.repl = repl
     serve(server)
-    assert set(screen.steps) == {"qr_look", "login_check"} | ({"qr_hold"} if kind != "puzzle" else set())
+    assert set(screen.steps) == {"qr_look", "login_check"} | ({"qr_open", "qr_hold"} if kind != "puzzle" else set())
     assert pdd_jobs.QR_LOGIN_S <= clock[0] <= pdd_jobs.QR_LOGIN_S + pdd_jobs.QR_POLL_S
     job = all_jobs("pdd_qr_login")[0]
     assert job.status == "failed" and json.loads(job.result)["seen"] == kind and f"({pdd_jobs.PDD_HOME})" in job.message
@@ -502,17 +526,18 @@ def finish_login(client) -> str:
 def test_only_known_reasons_are_kept(admin):
     """왜 그렇게 봤는지는 정해진 이름만 남긴다. 화면 글이나 주소가 섞여 와도 버린다."""
     why = {"puzzle_by": "captcha_class", "qr_too": True, "tab": "opened", "switch": "many", "qr_by": "none", "expiry": "unsure",
-           "home": "https://mobile.yangkeduo.com"}
+           "home": "https://mobile.yangkeduo.com", "hold": "tab_gone"}
     base = {"stage": "qr_login", "state": "timeout", "seen": "puzzle", "refreshes": 0}
     bad = {"puzzle_by": "手机号 00000000000", "qr_too": "예", "tab": "https://x/?token=1", "switch": ["pressed"], "text": "화면 글",
-           "qr_by": "x", "expiry": "Expired", "home": "https://mobile.yangkeduo.com/login.html?token=1"}
+           "qr_by": "x", "expiry": "Expired", "home": "https://mobile.yangkeduo.com/login.html?token=1", "hold": "Error: https://x/"}
     for extra, kept in ((why, {**base, **why}), (bad, base)):
         job_id = add_job("pdd_qr_login", "running")
         admin.post(f"/api/agent/jobs/{job_id}/result", headers=AGENT,
                    json={"status": "failed", "message": "멈췄어요", "result": {**base, **extra}})
         with SessionLocal() as s:
             assert json.loads(s.get(models.Job, job_id).result) == kept
-    assert qr_login.WHY == {"home": qr_login.HOMES, "qr_by": pdd_jobs.QR_BY, "expiry": pdd_jobs.EXPIRY, "puzzle_by": pdd_jobs.PUZZLE_BY, "tab": pdd_jobs.QR_TABS, "switch": pdd_jobs.QR_SWITCHES}
+    assert qr_login.WHY == {"home": qr_login.HOMES, "qr_by": pdd_jobs.QR_BY, "expiry": pdd_jobs.EXPIRY, "puzzle_by": pdd_jobs.PUZZLE_BY, "tab": pdd_jobs.QR_TABS, "switch": pdd_jobs.QR_SWITCHES,
+                            "hold": pdd_jobs.QR_HOLDS}
 
 
 @pytest.mark.parametrize("home,shown", [
@@ -652,13 +677,16 @@ def test_stopped_pdd_job_alert_opens_qr_page(admin, told):
 
 FAKE_BROWSER_JS = r"""
 // scripts/pdd_jobs.py의 브라우저 코드를 그대로 돌리는 가짜 Aside(시험용, Node만 있으면 된다). 아래 Browser가 부른다.
-// 입력(stdin): {code, tabs: [{targetId, url, text, els: [{tag, cls, type, text, size, hidden, inside, ...}]}], opened}
+// 입력(stdin): {code, tabs: [{targetId, url, text, els: [{tag, cls, type, text, size, hidden, inside, ...}]}], opened, current}
+//   current는 이어지는 세션에서 앞의 부르기가 남긴 화면이다.
 //   els는 화면 요소, inside는 감싼 요소의 class. opened는 openTab이 여는 화면. 누르면 tab.after 화면으로 바뀐다(없으면 그대로).
 //   자리는 x, y, w, h(없으면 10, 10, size), 감싼 요소는 id와 up(그 id), empty는 아무것도 안 그린 투명한 요소. 화면은 400x800이다.
-// 출력: stdout에는 코드가 console.log로 찍은 것, stderr에는 누른 글 목록(JSON).
+//   data는 canvas에서 바로 뽑은 그림(없으면 못 뽑는다), shot은 화면을 찍은 그림. 그림 글에 LOGO나 WHITE가 있으면 QR이 아니고,
+//   "|" 뒤만 다르면 같은 QR을 다르게 찍은 것이다. shotFails면 화면 찍기가 실패한다.
+// 출력: stdout에는 코드가 console.log로 찍은 것, stderr에는 {누른 글 목록, 화면 찍은 수, 끝난 화면, 흐른 시간}(JSON).
 const input = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const clicks = [];
-let tab = null;
+let tab = input.current || null, shots = 0;
 
 // 가짜 시계: 가장 이른 것부터 바로 깨운다
 let now = 0;
@@ -683,8 +711,12 @@ const element = (e) => ({
   scrollIntoView() {},
   contains(other) { for (let o = other; o; o = o.parentElement) if (o === this) return true; return false; },
   querySelectorAll() { return nodes.filter((n) => n !== this && this.contains(n)); },  // "*"만 쓴다
-  toDataURL: () => { throw new Error("tainted"); },
+  toDataURL: () => {
+    if (!e.data) throw new Error("tainted");
+    return "data:image/png;base64," + picture(e.data).toString("base64");
+  },
 });
+const picture = (text) => Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), Buffer.from(text || "")]);
 let nodes = [];
 const build = () => {
   nodes = tab.els.map(element);
@@ -726,7 +758,10 @@ const located = (all) => ({
 const page = {
   url: () => tab.url,
   evaluate: async (fn, arg) => {
-    if (String(fn).includes("createImageBitmap")) return !Buffer.from(arg, "base64").includes("LOGO");  // QR 모양인가
+    if (String(fn).includes("createImageBitmap")) {  // QR 모양인가, 무늬는
+      const text = Buffer.from(arg, "base64").toString("latin1");
+      return /LOGO|WHITE/.test(text) ? "" : "25:" + require("crypto").createHash("sha256").update(text.split("|")[0]).digest("hex");
+    }
     build();
     return eval(`(${fn})`)(arg);
   },
@@ -734,8 +769,10 @@ const page = {
   waitForLoadState: async () => {},
   goto: async (url) => { tab = { ...input.opened, url: input.opened.url || url }; },
   screenshot: async ({ clip }) => {
+    shots += 1;
+    if (tab.shotFails) throw new Error("못 찍음");
     const on = tab.els.find((e) => e.shot && (e.x ?? 10) === clip.x && (e.y ?? 10) === clip.y);
-    return Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), Buffer.from(on ? on.shot : tab.shot || "")]);
+    return picture(on ? on.shot : tab.shot);
   },
   getByText: (text) => located(tab.els.filter((e) => (e.text || "").trim() === text)),
 };
@@ -746,7 +783,7 @@ const openTab = async () => { tab = input.opened; };
 const names = ["page", "listBrowserTabs", "attachBrowserTab", "openTab", "setTimeout", "Date"];
 const AsyncFunction = (async () => {}).constructor;
 new AsyncFunction(...names, input.code)(page, listBrowserTabs, attachBrowserTab, openTab, setTimeout, Date)
-  .then(() => console.error(JSON.stringify(clicks)), (e) => { console.error(e.stack); process.exit(1); });
+  .then(() => console.error(JSON.stringify({ clicks, shots, tab, ms: now })), (e) => { console.error(e.stack); process.exit(1); });
 """
 
 NODE = shutil.which("node")
@@ -776,20 +813,38 @@ class Browser:
 
     def __init__(self, monkeypatch, scene, cut=lambda text: text):
         self.scene, self.cut = scene if callable(scene) else lambda step: scene, cut
-        self.steps, self.clicks = [], []
+        self.steps, self.clicks, self.shots = [], [], 0
         monkeypatch.setattr(agent.Context, "aside_repl", lambda ctx, code, timeout_s=120: self.run(code))
+        monkeypatch.setattr(agent.Context, "aside_mcp", lambda ctx: Session(self.hold))
 
     def run(self, code: str):
         step = re.search(r"// step: (\w+)", code).group(1)
         self.steps.append(step)
         view = self.scene(step)
         tabs = view if isinstance(view, list) else [view] if view else []
-        done = subprocess.run([NODE, "-e", FAKE_BROWSER_JS], capture_output=True, encoding="utf-8",
-                              input=json.dumps({"code": code, "tabs": tabs, "opened": tabs[0] if tabs else None}), timeout=30)
-        assert done.returncode == 0, done.stderr
-        self.clicks += json.loads(done.stderr)
-        text = self.cut("✔︎ Attached\n" + done.stdout)
+        text = self.cut("✔︎ Attached\n" + self.node(code, tabs, tabs[0] if tabs else None)[0])
         return agent.AsideRun(0, json.dumps({"run": {"content": [{"type": "text", "text": text}], "error": None}}), "")
+
+    def node(self, code: str, tabs: list, opened: dict | None, current: dict | None = None) -> tuple[str, dict]:
+        done = subprocess.run([NODE, "-e", FAKE_BROWSER_JS], capture_output=True, encoding="utf-8", timeout=30,
+                              input=json.dumps({"code": code, "tabs": tabs, "opened": opened, "current": current}))
+        assert done.returncode == 0, done.stderr
+        end = json.loads(done.stderr)
+        self.clicks += end["clicks"]
+        self.shots += end["shots"]
+        return done.stdout, end
+
+    def hold(self, step: str, code: str):
+        """이어지는 세션. 연 탭의 화면은 부르기 사이에 이어지고, 붙잡은 만큼 가짜 시계가 흐른다."""
+        self.steps.append(step)
+        if step == "qr_open":
+            view = self.scene(step)
+            self.held = view[0] if isinstance(view, list) else view
+            return said(stage=step, own="T1")
+        text, end = self.node(code, [self.held], None, self.held)
+        self.held = {**end["tab"], "targetId": "T1"}
+        CLOCK[0][0] += end["ms"] / 1000
+        return "ok", text
 
 
 class Api:
@@ -906,6 +961,7 @@ def chooser(*more, buttons=(SWITCH,), **kw) -> dict:
 
 
 def hold(monkeypatch, view: dict) -> tuple[dict, list]:
+    fake_clock(monkeypatch)
     browser = Browser(monkeypatch, view)
     return pdd_jobs.QrTab(context(), 100, 3).wait(), browser.clicks
 
@@ -936,7 +992,7 @@ def test_puzzle_beside_chooser_stops(monkeypatch, puzzle):
 def test_qr_button_is_pressed_once_only_when_sure(monkeypatch, buttons, did):
     """눌러도 화면이 그대로여도 한 번만 누른다. [Sign in with phone]은 누르지 않는다."""
     out, clicks = hold(monkeypatch, chooser(buttons=buttons))
-    assert out == {"state": "timeout", "refreshes": 0, "switch": did, "expiry": ""}
+    assert out == {"state": "timeout", "refreshes": 0, "switch": did, "expiry": "", "hold": "ok"}
     assert [c.strip().lower() for c in clicks] == ([QR_TEXT.lower()] if did == "pressed" else [])
 
 
@@ -1028,14 +1084,25 @@ def a_tab(name: str, view, url: str = LOGIN) -> dict:
 
 class Laptop(Browser):
     """탭이 여러 개인 노트북. mine(초)·opened(초)가 그때 그 탭의 화면을 준다(None이면 탭 없음).
-    qr_hold는 연 탭이 로그인되거나(qr_release 포함) hold_ends초가 되면 끝난다. 화면 읽기는 진짜 코드를 Node로 돌린다."""
+    붙잡기는 연 탭이 로그인되거나(qr_release 포함) hold_ends초가 되면 끝난다. 화면 읽기는 진짜 코드를 Node로 돌린다."""
 
     def __init__(self, monkeypatch, mine=lambda t: None, opened=lambda t: None, logged_in=lambda t: False, hold_ends=None, url=LOGIN):
         self.clock = fake_clock(monkeypatch)
         self.mine, self.opened, self.logged_in, self.url = mine, opened, logged_in, url
-        self.hold_ends = hold_ends or pdd_jobs.QR_LOGIN_S
+        self.hold_ends = hold_ends or 10**9
         self.released, self.is_open, self.checks = threading.Event(), threading.Event(), []
         super().__init__(monkeypatch, self.tabs)
+
+    def hold(self, step: str, code: str):
+        self.steps.append(step)
+        if step == "qr_open":
+            self.is_open.set()
+            return said(stage=step, own="OPENED")
+        slice_ends = self.clock[0] + int(re.search(r'"holdMs": (\d+)', code).group(1)) / 1000
+        while not self.released.is_set() and self.clock[0] < min(self.hold_ends, slice_ends):
+            time.sleep(0.005)
+        state = "clear" if self.released.is_set() else "expired" if self.clock[0] >= self.hold_ends else "timeout"
+        return said(stage=step, state=state, refreshes=0, switch="not_found", was=pdd_jobs.QR_WAS)
 
     def tabs(self, _step):
         t = self.clock[0]
@@ -1047,12 +1114,6 @@ class Laptop(Browser):
         if step == "qr_look":
             return super().run(code)
         self.steps.append(step)
-        if step == "qr_hold":
-            self.is_open.set()
-            while not self.released.is_set() and self.clock[0] < self.hold_ends:
-                time.sleep(0.005)
-            state = "clear" if self.released.is_set() else "expired" if self.hold_ends < pdd_jobs.QR_LOGIN_S else "timeout"
-            return aside_out({"stage": step, "state": state, "refreshes": 0, "switch": "not_found"})
         if step == "qr_release":
             assert '"own": "OPENED"' in code and "MINE" not in code
             self.released.set()
@@ -1086,7 +1147,7 @@ def test_qr_shown_later_by_person_is_used(monkeypatch, url):
     out, sent, images = go(laptop)
     assert out.status == "done" and images == [SHOT_OF["MINE"]] and laptop.released.is_set() and laptop.clock[0] < 120
     assert (out.result["tab"], out.result["seen"], out.result["switch"]) == ("existing", "qr", "not_found")
-    assert laptop.steps.count("qr_hold") == 1 and laptop.clicks == []
+    assert laptop.steps.count("qr_open") == 1 and laptop.clicks == []
     states = [b["state"] for b in sent]
     assert "sms" in states and states.index("sms") < states.index("qr")
 
@@ -1180,6 +1241,7 @@ def test_nothing_is_pressed(monkeypatch, text, els):
     browser = Browser(monkeypatch, view)
     assert pdd_jobs.press_refresh(context(), "T1") in ("fresh", "no_button")
     pdd_jobs.QrTab(context(), 20, 3).wait()
+    fake_clock(monkeypatch)
     monkeypatch.setattr(pdd_jobs, "CHECK_WAIT_S", 60)
     pdd_jobs.wait_for_check(context(), "", {"id": 1})
     pdd_jobs.wait_for_check(context(), text[:6], {"id": 1})
@@ -1188,11 +1250,12 @@ def test_nothing_is_pressed(monkeypatch, text, els):
 
 @needs_node
 def test_expired_qr_is_pressed_once_then_new_qr_is_left_alone(monkeypatch):
+    fake_clock(monkeypatch)
     fresh = {"text": "扫码登录"}
     browser = Browser(monkeypatch, tab("二维码已失效", QR, el("a", text="点击刷新"), after=fresh))
     assert pdd_jobs.press_refresh(context(), "T1") == "pressed" and browser.clicks == ["点击刷新"]
     browser.clicks.clear()
-    assert pdd_jobs.QrTab(context(), 100, 3).wait() == {"state": "timeout", "refreshes": 1, "switch": "", "expiry": ""}
+    assert pdd_jobs.QrTab(context(), 100, 3).wait() == {"state": "timeout", "refreshes": 1, "switch": "", "expiry": "", "hold": "ok"}
     assert browser.clicks == ["点击刷新"]
 
 
@@ -1204,13 +1267,13 @@ def test_at_most_three_presses_in_one_job(monkeypatch, before):
     expired = tab("二维码已失效", QR, el("a", text="点击刷新"))
 
     def scene(step):
-        if step == "qr_hold":
+        if step == "qr_open":
             return expired
         return expired if browser.steps.count("qr_refresh") < before or step == "qr_refresh" else None  # 탭이 닫힌다
 
     browser = Browser(monkeypatch, scene)
     out = pdd_jobs.run_qr_login({"id": 1}, context())
-    assert browser.steps.count("qr_refresh") == before and browser.steps.count("qr_hold") == 1
+    assert browser.steps.count("qr_refresh") == before and browser.steps.count("qr_open") == 1
     assert len(browser.clicks) == 3 and out.result["refreshes"] == 3 and out.result["state"] == "expired"
 
 
@@ -1294,7 +1357,7 @@ def test_failed_to_the_end_is_told_apart_from_expired(admin, server, monkeypatch
     opened = []
 
     def scene(step):
-        opened.append(step == "qr_hold")
+        opened.append(step == "qr_open")
         return failed_view(*buttons) if any(opened) else None
 
     browser = Browser(monkeypatch, scene)

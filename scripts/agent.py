@@ -24,7 +24,9 @@ import http.client
 import importlib.util
 import json
 import os
+import queue
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -136,6 +138,128 @@ class Api:
         return json.loads(raw.decode() or "{}")
 
 
+MCP_START_S = 20  # `aside mcp`가 켜지고 첫 대답을 하기까지
+MCP_CLOSE_S = 5   # stdin을 닫은 뒤 스스로 끝나기를 기다리는 시간. 넘으면 강제로 끝낸다
+
+
+class AsideMcp:
+    """`aside mcp` 프로세스 하나(stdio, 줄마다 JSON-RPC 하나). repl을 여러 번 불러도 연 탭이 이어진다(2026-12-31).
+
+    `aside repl`은 한 번에 120초가 끝이고, 끝나면 연 탭도 닫힌다. 이 세션은 프로세스가 끝날 때 탭이 닫힌다.
+    - 부르는 도구는 repl 하나뿐이다.
+    - 주고받은 글에는 QR·쿠키·주소가 섞일 수 있어 기록이나 오류 글에 넣지 않는다. 어떻게 됐는지는 정해진 이름으로만 준다.
+    - 읽기와 쓰기는 따로 도는 스레드가 한다. 대답이 없거나 파이프가 막혀도 부른 쪽은 정해진 시간에 돌아온다.
+    - 쓴 쪽은 끝날 때 꼭 close()를 부른다.
+    연결기가 강제로 꺼지면(배포) close()를 부르지 못한다. 그때는 stdin이 닫히면 `aside mcp`가 스스로 끝나며 탭을 닫는 것에 기댄다
+    (2026-12-31 회사 PC의 Aside 1.26: 부르는 도중 부모를 강제로 껐더니 3초 안에 프로세스와 탭이 모두 닫혔다)."""
+
+    def __init__(self, cmd: list[str], cwd: Path):
+        self._cmd, self._cwd = cmd, cwd
+        self._proc: subprocess.Popen | None = None
+        self._inbox: queue.Queue = queue.Queue()   # 받은 대답(None이면 프로세스가 끝남)
+        self._outbox: queue.Queue = queue.Queue()  # 보낼 줄(None이면 stdin을 닫는다)
+        self._last_id = 0
+        self._closing = threading.Lock()
+
+    def start(self) -> bool:
+        """켜고 인사한다. 안 켜지거나 repl 도구가 없으면(Aside 판이 다름) False."""
+        try:
+            self._proc = subprocess.Popen(self._cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                          cwd=self._cwd, start_new_session=os.name != "nt")
+        except OSError:
+            return False
+        for work in (self._read, self._write):
+            threading.Thread(target=work, name=f"aside-mcp-{work.__name__}", daemon=True).start()
+        hello = {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "ruda-agent", "version": "1"}}
+        if self._ask("initialize", hello, MCP_START_S)[0] != "ok":
+            return False
+        self._send({"method": "notifications/initialized"})
+        did, listed = self._ask("tools/list", {}, MCP_START_S)
+        if did in ("timeout", "died"):
+            return False
+        tools = listed.get("tools")
+        if did != "ok" or not isinstance(tools, list) or listed.get("nextCursor"):
+            return True  # 목록을 다 못 봤다. 없으면 부를 때 안다
+        return any(isinstance(t, dict) and t.get("name") == "repl" for t in tools)
+
+    def repl(self, code: str, timeout_s: float, title: str = "ruda") -> tuple[str, str]:
+        """코드를 이어지는 세션에서 돌린다. (어떻게 됐나, console.log 글).
+        ok / call_error(오류로 끝남) / timeout(대답이 없음. 이 세션은 더 쓰지 않는다) / died(프로세스가 끝남). ok가 아니면 글은 빈 글자."""
+        did, result = self._ask("tools/call", {"name": "repl", "arguments": {"title": title, "code": code}}, timeout_s)
+        if did != "ok":
+            return did, ""
+        if result.get("isError"):
+            return "call_error", ""
+        parts = result.get("content") if isinstance(result.get("content"), list) else []
+        return "ok", "\n".join(p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str))
+
+    def close(self) -> None:
+        """stdin을 닫아 스스로 끝나게 하고(탭도 닫힌다), 안 끝나면 강제로 끝낸다. 몇 번을 불러도, 다른 스레드에서 불러도 된다."""
+        proc = self._proc
+        if proc is None:
+            return
+        with self._closing:
+            self._outbox.put(None)
+            try:
+                proc.wait(MCP_CLOSE_S)
+            except subprocess.TimeoutExpired:
+                self._kill(proc)
+
+    @staticmethod
+    def _kill(proc: subprocess.Popen) -> None:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):  # 딸린 프로세스까지 끝낸다
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], stdin=subprocess.DEVNULL,
+                               capture_output=True, timeout=STOP_TIMEOUT_S)
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            proc.kill()
+            proc.wait(MCP_CLOSE_S)
+
+    def _send(self, message: dict) -> None:
+        self._outbox.put(json.dumps({"jsonrpc": "2.0", **message}).encode() + b"\n")
+
+    def _ask(self, method: str, params: dict, timeout_s: float) -> tuple[str, dict]:
+        self._last_id += 1
+        self._send({"id": self._last_id, "method": method, "params": params})
+        deadline = time.monotonic() + timeout_s
+        while True:
+            try:
+                answer = self._inbox.get(timeout=max(0.0, deadline - time.monotonic()))
+            except queue.Empty:
+                return "timeout", {}
+            if answer is None:
+                self._inbox.put(None)  # 다음에 물어도 바로 안다
+                return "died", {}
+            if answer.get("id") == self._last_id:  # 앞의 물음에 늦게 온 대답은 버린다
+                result = answer.get("result")
+                return ("ok", result) if isinstance(result, dict) else ("call_error", {})
+
+    def _read(self) -> None:
+        with contextlib.suppress(OSError, ValueError), self._proc.stdout as lines:
+            for line in lines:
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(message, dict) or "id" not in message:
+                    continue
+                if "method" not in message:
+                    self._inbox.put(message)
+                elif message["method"] == "ping":
+                    self._send({"id": message["id"], "result": {}})
+                else:  # Aside가 우리에게 시키는 것은 하지 않는다
+                    self._send({"id": message["id"], "error": {"code": -32601, "message": "not supported"}})
+        self._inbox.put(None)
+
+    def _write(self) -> None:
+        with contextlib.suppress(OSError, ValueError), self._proc.stdin as pipe:
+            while (line := self._outbox.get()) is not None:
+                pipe.write(line)
+                pipe.flush()
+
+
 class Context:
     """작업 코드에 넘기는 도구. 작업마다 빈 작업 폴더(workdir)를 준다."""
 
@@ -170,6 +294,16 @@ class Context:
     def aside_repl(self, code: str, timeout_s: int = 120) -> AsideRun:
         """Playwright 방식 코드를 Aside 브라우저에서 돌린다(정해진 순서의 일). 코드는 stdin으로 넘긴다."""
         return self._aside(["repl", "--json", "--file", "-"], code, timeout_s)
+
+    def aside_mcp(self) -> AsideMcp | None:
+        """여러 번 이어서 부를 수 있는 Aside 세션을 연다(탭을 120초 넘게 붙잡을 때). 못 열면 None. 쓴 쪽이 close()를 부른다."""
+        if not self.profile:
+            raise RuntimeError("Aside 프로필이 없어 실행하지 않아요")
+        session = AsideMcp([*self.aside_bin.split(), "mcp", "--profile", self.profile], self.workdir)
+        if session.start():
+            return session
+        session.close()
+        return None
 
     def aside_exec(self, prompt: str, timeout: str | None = "15m", permission: str | None = None) -> AsideRun:
         """AI 브라우저 작업(읽기·고르기 등). permission은 파일을 써야 할 때만 준다.

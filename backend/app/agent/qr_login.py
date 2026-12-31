@@ -8,12 +8,13 @@
 - GET  /api/pdd-login/image   → QR 그림(보일 것이 없으면 404)
 - POST /api/pdd-login         → [QR 보기]: pdd_qr_login 작업을 줄 세운다. 고르기가 QR을 기다리는 중이면 그 QR을 다시 받는다
 연결기(scripts/pdd_jobs.py QrRelay)
-- POST /api/agent/pdd-login/{job_id} {state, expired, by_hand, left, image} → {ok, resend}
+- POST /api/agent/pdd-login/{job_id} {state, expired, by_hand, left, image, qr_id} → {ok, resend}
   진행 중(running)인 pdd_qr_login·pdd_pick 작업만 받는다. resend=true면 그림을 다시 보내 달라는 뜻
+  qr_id는 연결기가 QR마다 아무렇게나 지은 이름이다(QR 내용과 상관없다). 이름이 같으면 그림을 다시 받아도 그림 번호를 올리지 않는다
 
 QR 다루기(로그인 권한과 같다)
 - 이 프로세스의 메모리(_slot)에만 둔다. 서버 프로세스는 하나다. DB·파일·작업 결과·기록에 넣지 않는다.
-- 로그인됨·만료 표시·작업 끝남이면 바로, 아무 소식이 없어도 IMAGE_SECONDS 뒤에는 지운다.
+- 로그인됨·만료 표시·작업 끝남이면 바로 지운다. QR이 살아 있다는 소식이 올 때마다 늘어나고, 소식이 끊기면 IMAGE_SECONDS 뒤에 지운다.
 - 모든 응답은 Cache-Control: no-store.
 """
 
@@ -40,7 +41,7 @@ from app.pdd import imports, pick, wish
 KIND = "pdd_qr_login"
 WATCHED = (KIND, pick.PICK_KIND)  # QR을 보낼 수 있는 작업(고르기는 QR 확인을 기다리는 동안)
 PAGE = "/pdd-login"
-IMAGE_SECONDS = 180
+IMAGE_SECONDS = 180  # QR이 살아 있다는 마지막 소식 뒤로 그림을 두는 시간
 IMAGE_MAX = 300 * 1024
 SHOW_RESULT_MINUTES = 10  # 끝난 작업의 결과를 화면에 보이는 시간
 MANUAL = {"chooser": "로그인 방법 고르기", "sms": "문자 인증", "puzzle": "퍼즐 맞추기", "password": "비밀번호", "unknown": ""}  # 사람이 노트북에서 할 것
@@ -53,7 +54,8 @@ WHY = {"home": HOMES,
        "expiry": ("words", "failed", "unsure"),                            # QR이 만료됐다고 본 까닭(failed: 못 불러옴)
        "puzzle_by": ("words", "iframe", "captcha_class", "slider_class"),  # 퍼즐로 정한 까닭
        "tab": ("existing", "opened"),                                      # 사람이 연 탭 / 연결기가 연 탭
-       "switch": ("pressed", "not_found", "many", "error")}                # QR로 바꾸는 단추를 눌렀는가
+       "switch": ("pressed", "not_found", "many", "error"),                # QR로 바꾸는 단추를 눌렀는가
+       "hold": ("ok", "start_failed", "died", "timeout", "call_error", "tab_gone")}  # 연 탭을 끝까지 붙잡았는가
 STATES = (*SEEN, "loading", "checking", "ok", "closed")
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -76,9 +78,12 @@ class Slot:
     by_hand: bool = False   # 만료됐는데 연결기가 새로 고칠 수 없다(3번을 다 썼거나 단추를 못 찾음)
     image: bytes = b""
     media_type: str = ""
-    image_no: int = 0       # 새 그림이 올 때마다 1씩(화면이 새 그림인지 아는 값)
-    image_until: float = 0
+    image_no: int = 0       # 다른 QR이 올 때마다 1씩(화면이 새 그림인지 아는 값)
+    qr_id: str = ""         # image_no의 QR에 연결기가 붙인 이름
+    image_until: float = 0  # 화면에 보일 남은 시간의 끝. 연결기가 끝낼 시각이다
+    wipe_at: float = 0      # 이때까지 QR이 살아 있다는 소식이 없으면 지운다
     until: float = 0        # 연결기가 기다리는 끝 시각
+    watched: bool = False   # 지우는 타이머가 돌고 있는가
     resend: bool = False    # 그림을 다시 달라고 함(지운 뒤 QR이 다시 보임, 사람이 [QR 보기]를 다시 누름)
     told: bool = False
     home: str = ""          # 사람이 노트북에서 열 핀둬둬 주소(HOMES 중 하나. 모르면 빈 글자)
@@ -105,11 +110,25 @@ def clear() -> None:
         _slot = None
 
 
-def _wipe(slot: Slot, image_no: int) -> None:
-    """IMAGE_SECONDS가 지난 그림을 지운다(타이머). 그새 새 그림이 왔으면 그대로 둔다."""
+def _wipe(slot: Slot) -> None:
+    """IMAGE_SECONDS 동안 소식이 없는 그림을 지운다. 그새 소식이 왔으면 그대로 둔다."""
     with _lock:
-        if slot.image_no == image_no:
+        if _now() >= slot.wipe_at:
             slot.image = b""
+
+
+def _watch(slot: Slot) -> None:
+    """아무도 보지 않아도 지워지게 타이머를 건다. 울렸을 때 아직 때가 아니면 남은 만큼 다시 건다. 그림이 있는 동안 하나만 돈다."""
+    def ring() -> None:
+        _wipe(slot)
+        with _lock:
+            again = slot.watched = bool(slot.image)
+        if again:
+            _watch(slot)
+
+    timer = threading.Timer(max(0.01, slot.wipe_at - _now()), ring)
+    timer.daemon = True
+    timer.start()
 
 
 def _live(session: Session) -> Slot | None:
@@ -121,8 +140,8 @@ def _live(session: Session) -> Slot | None:
     if job is None or job.status != "running":
         clear()
         return None
-    if slot.image and _now() >= slot.image_until:
-        _wipe(slot, slot.image_no)
+    if slot.image:
+        _wipe(slot)
     return slot
 
 
@@ -135,6 +154,7 @@ class ReportIn(BaseModel):
     by_hand: bool = False
     left: int = 0
     home: object = ""  # 모르는 값이면 버린다. 이것 때문에 거절하지 않는다
+    qr_id: str = Field("", max_length=40)
     image: str = ""  # base64. 크기는 아래에서 본다(검사 오류 응답에 그림이 되돌아가지 않게)
 
 
@@ -184,15 +204,20 @@ def report(job_id: int, body: ReportIn, session: Session = Depends(get_session))
         slot.home = _home(body.home)
         if image:
             slot.image, slot.media_type = image, media_type
-            slot.image_no += 1
-            slot.image_until = _now() + IMAGE_SECONDS
+            if not body.qr_id or body.qr_id != slot.qr_id:  # 이름이 없으면(옛 연결기) 받을 때마다 새 그림으로 본다
+                slot.image_no += 1
+            slot.qr_id = body.qr_id
             slot.resend = False
-            timer = threading.Timer(IMAGE_SECONDS, _wipe, (slot, slot.image_no))
-            timer.daemon = True
-            timer.start()
         elif not showing:
             slot.image = b""
             slot.resend = True  # 같은 QR로 돌아오면 연결기는 '이미 보냄'으로 알고 있으므로 다시 달라고 한다
+        elif slot.image and _now() >= slot.wipe_at:
+            slot.image = b""  # 소식이 너무 오래 끊겼다. 늦은 소식으로 되살리지 않는다
+        if slot.image:
+            slot.image_until, slot.wipe_at = slot.until, _now() + IMAGE_SECONDS
+            if not slot.watched:
+                slot.watched = True
+                _watch(slot)
         resend = showing and slot.resend
         tell = job.kind == KIND and body.state in TELL and not slot.told  # 고르기는 기다리기 시작할 때 이미 알렸다
         slot.told = slot.told or tell
