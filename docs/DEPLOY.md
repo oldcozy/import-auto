@@ -115,6 +115,14 @@ wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app
 - 작업 스케줄러 "import-auto 연결기"는 `start`로 창만 띄우고 끝나므로 상태가 늘 '준비'다(작업 끄기·켜기로는 연결기를 못 끈다).
 - 재부팅하면 자동 로그인 → WSL·컨테이너·러너 → 연결기가 사람 손 없이 뜬다(2026-12-02 확인). **에이셉 로그인은 재부팅하면 풀린다**(Aside에서 다시 로그인). 핀둬둬 로그인은 유지된다.
 
+## 서버 부품 올리기
+- `backend/requirements.txt`·`requirements-dev.txt`는 딸린 부품까지 판을 `==`로 고정한 파일이다. 손으로 고치지 않는다. 직접 쓰는 부품은 `.in` 파일에 적고, 아래 명령(`uv`가 없으면 `pip install uv`)을 `backend`에서 차례로 돌려 다시 만든다.
+```
+uv pip compile --universal --python-version 3.12 requirements.in -o requirements.txt
+uv pip compile --universal --python-version 3.12 requirements-dev.in -c requirements.txt -o requirements-dev.txt
+```
+- 그대로 돌리면 지금 판이 남는다. 하나만 올릴 때는 첫 명령 끝에 `-P fastapi`처럼, 모두 올릴 때는 두 명령 끝에 `-U`를 붙인다(`pytest`·`httpx`는 둘째 명령에). 그다음 두 `.txt`를 함께 PR로 올리고 CI가 통과하면 합친다.
+
 ## 백업 되살리기
 - 백업은 매일 04:00에 `D:\prod\ruda\backups\app-날짜-시각.db`로 남는다(최근 14개). 복사한 DB가 깨졌거나 계정이 하나도 없으면(빈 DB) 실패로 끝내고, 옛 백업은 지우지 않는다. 48시간 넘게 성공이 없으면 관리자에게 '백업이 멈췄어요' 알림이 간다. 지금 바로 백업: `schtasks /run /tn "import-auto DB 백업"`
 - **아래 순서는 노트북에서 아직 해 보지 않았다.** 되살리면 그 백업 뒤에 적은 내용은 사라진다. 하는 동안에는 `main`에 push하지 않는다(배포가 백엔드를 다시 켠다).
