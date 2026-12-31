@@ -4,6 +4,7 @@
 jobs.claim이 기다리는 작업마다 look()을 불러 시작할지 정한다. 상태를 모르면 예전처럼 바로 시작한다.
 - KINDS(읽기만 하는 작업): 줄에 두었다가 로그인이 확인되면 저절로 시작한다. 여기 없는 종류는 붙잡지 않는다.
 - ASK_AGAIN(신청·올리기): 저절로 시작하지 않는다. 풀린 것을 알면 만들지 않고(asap/routes.py), 이미 줄에 있던 것은 끝낸다.
+  누른 것을 거절할 때는 로그인 확인을 바로 한 번 줄 세운다(refuse).
   사람이 로그인된 뒤 다시 누른다.
 - 로그인을 기다린 지 MAX_WAIT이 넘으면 로그인돼도 시작하지 않고 끝낸다.
 - 로그인 확인과 핀둬둬 QR 로그인은 두 목록 어디에도 없으므로 붙잡지 않는다(붙잡으면 로그인된 것을 알 길이 없다).
@@ -46,11 +47,23 @@ def wait_message(service: str) -> str:
 
 
 def ask_again_message(session: Session, user: models.User, kind: str) -> str:
-    """신청·올리기를 줄 세우기 전 확인. 로그인이 풀린 것을 알면 사람에게 보일 말, 아니면 빈 글자."""
+    """신청·올리기를 해도 되는가. 로그인이 풀린 것을 알면 사람에게 보일 말, 아니면 빈 글자."""
     service = ASK_AGAIN[kind]
     if login_check.lost(session, user, service) is None:
         return ""
     return f"{login_check.LABELS[service]} 로그인이 풀려 있어요. 로그인된 뒤 다시 눌러 주세요"
+
+
+def refuse(session: Session, user: models.User, kind: str) -> str:
+    """사람이 신청·올리기를 눌렀을 때 거절할 말, 막을 것이 없으면 빈 글자. 사람이 방금 Aside에서 직접 로그인했을 수 있으므로
+    로그인 확인을 바로 한 번 줄 세운다(5분 간격 제한은 check_for_waiting). 부른 쪽이 commit한 뒤 알린다."""
+    from app.agent.routes import agent_state  # routes가 login_check를 부르므로 늦게 부른다
+
+    message = ask_again_message(session, user, kind)
+    if message and agent_state()["online"] and login_check.check_for_waiting(session, user, ASK_AGAIN[kind]):
+        label = login_check.LABELS[ASK_AGAIN[kind]]
+        return f"{label} 로그인이 풀려 있어요. 지금 로그인을 다시 확인하고 있어요. 잠시 뒤 다시 눌러 주세요"
+    return message
 
 
 def is_waiting(session: Session, job: models.Job) -> bool:

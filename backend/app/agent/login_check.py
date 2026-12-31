@@ -25,7 +25,7 @@
   새로 센다. 알림도 새로 한 번 할 수 있다.
 - 두 번을 잇달아 써 버리지 않게 앞 시도가 끝나고 RETRY_MINUTES 안의 확인에는 넣지 않는다(노트북을 다시 켠 직후 등).
 - 다시 시도할 것이 남았으면 result.waiting=true로 적어 두고 알림을 미룬다. 끝내 안 되면 까닭을 적어 한 번만 알린다.
-- 로그인을 기다리는 작업(app/agent/hold.py)이 있으면 그 사이트만 WAITING_MINUTES마다 더 확인한다(check_for_waiting).
+- 로그인을 기다리는 작업(app/agent/hold.py)이 있거나 사람이 누른 신청·올리기를 거절하면 그 사이트만 WAITING_MINUTES에 한 번까지 더 확인한다(check_for_waiting).
   늘린 확인은 읽기만 한다: payload에 auto_login을 넣지 않고 waiting_job=true로 표시한다. 저절로 로그인은 정기 확인만 하므로
   누르는 횟수도 간격도 그대로다. 기다리는 작업은 '진행 중'으로 세지 않아 정기 확인을 막지 않는다(_busy).
 - 연결기가 한동안 안 보이다가 다시 붙으면(app/agent/routes.py) check_after_reconnect로 한 번 확인한다.
@@ -343,15 +343,17 @@ def lost(session: Session, owner: models.User, service: str) -> models.Job | Non
 
 
 def check_for_waiting(session: Session, owner: models.User, service: str) -> models.Job | None:
-    """로그인을 기다리는 작업이 있을 때 연결기가 일을 물을 때마다 부른다. 앞 확인이 끝난 지 WAITING_MINUTES가 지났으면
-    읽기만 하는 확인을 하나 더 줄 세운다."""
+    """로그인을 기다리는 작업이 있을 때 연결기가 일을 물을 때마다, 그리고 신청·올리기를 거절할 때 부른다.
+    앞 확인이 끝난 지 WAITING_MINUTES가 지났으면 읽기만 하는 확인을 하나 더 줄 세운다.
+    새로 줄 세웠거나 이미 줄에 있는(도는) 확인을 돌려준다. 방금 확인해서 더 하지 않으면 None."""
     target = _target_of(session, owner)
     if target is None:
         return None
     last = session.scalar(select(models.Job).where(
         models.Job.owner_id == target.id, models.Job.kind == SERVICES[service]).order_by(models.Job.id.desc()).limit(1))
-    if last is not None and (last.status in jobs.ACTIVE or (
-            last.finished_at and last.finished_at > jobs.now() - timedelta(minutes=WAITING_MINUTES))):
+    if last is not None and last.status in jobs.ACTIVE:
+        return last
+    if last is not None and last.finished_at and last.finished_at > jobs.now() - timedelta(minutes=WAITING_MINUTES):
         return None
     return jobs.enqueue(session, target, SERVICES[service], {"waiting_job": True})
 
