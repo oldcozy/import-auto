@@ -12,7 +12,7 @@ from app.agent import jobs, login_check
 from app.agent import routes as agent_routes
 from app.db import SessionLocal
 from tests.conftest import make_user
-from tests.test_asap_upload import AGENT, _make_admin, claim, jobs_of, ready  # noqa: F401 (ready: fixture)
+from tests.test_asap_upload import AGENT, claim, jobs_of, ready  # noqa: F401 (ready: fixture)
 from tests.test_pdd_pick import goods, start
 
 SUBMITTED = {"stage": "submitted", "request_no": "GR0000000001"}
@@ -26,6 +26,19 @@ def admin_and_told():
     agent_routes._last_seen.clear()
     yield
     agent_routes._last_seen.clear()
+
+
+def make_mom_admin() -> None:
+    with SessionLocal() as s:
+        s.query(models.User).filter_by(username="mom").one().is_admin = True
+        s.commit()
+
+
+def set_auto_submit(on: bool) -> None:
+    """[한 번에 신청까지] 설정. 화면 API를 거치지 않고 바로 넣는다."""
+    with SessionLocal() as s:
+        s.query(models.AsapSettings).one().auto_submit = on
+        s.commit()
 
 
 def told(username: str) -> list[str]:
@@ -72,7 +85,7 @@ def late(client, job_id: int, status: str, result: dict, message: str = "") -> b
 
 
 def upload_and_lose(client, bundle_id: int, submit: bool = True) -> int:
-    client.put("/api/asap/settings", json={"auto_submit": submit})
+    set_auto_submit(submit)
     assert client.post(f"/api/bundles/{bundle_id}/upload").status_code == 200
     job_id = claim(client)["id"]
     lose_signal(job_id)
@@ -85,7 +98,7 @@ def upload_and_lose(client, bundle_id: int, submit: bool = True) -> int:
 
 def test_pressing_eight_times_at_once_makes_one_job(ready):  # noqa: F811
     client, b = ready
-    client.put("/api/asap/settings", json={"auto_submit": True})
+    set_auto_submit(True)
     counts = []
     for _ in range(12):
         gate = threading.Barrier(8)
@@ -107,7 +120,7 @@ def test_pressing_eight_times_at_once_makes_one_job(ready):  # noqa: F811
 def test_press_and_claim_at_once_gives_one_submit(ready):  # noqa: F811
     """누르기 8번과 가져가기가 겹치고 앞 신청이 바로 '모름'으로 끝나도, 연결기에 나가는 신청은 하나다."""
     client, b = ready
-    client.put("/api/asap/settings", json={"auto_submit": True})
+    set_auto_submit(True)
     for turn in range(12):
         gate, given = threading.Barrier(12), []
 
@@ -187,14 +200,14 @@ def test_applied_box_is_not_given(ready):  # noqa: F811
 
 def test_admin_confirm_opens_the_door_again(ready):  # noqa: F811
     client, b = ready
-    client.put("/api/asap/settings", json={"auto_submit": True})
+    set_auto_submit(True)
     client.post(f"/api/bundles/{b['id']}/upload")
     first = claim(client)["id"]
     late(client, first, "needs_check", {"stage": "clicked"})
     add_job(b["id"])  # 겹쳐 만들어진 것
     assert claim(client) is None
     assert client.post(f"/api/bundles/{b['id']}/upload").status_code == 400
-    _make_admin()
+    make_mom_admin()
     assert client.post(f"/api/bundles/{b['id']}/upload/not-in-asap").status_code == 200
     assert client.post(f"/api/bundles/{b['id']}/upload").status_code == 200
     assert claim(client)["id"] > first
@@ -274,7 +287,7 @@ def test_late_result_does_not_overwrite_changed_box(ready):  # noqa: F811
 def test_late_submitted_after_admin_confirm_closes_the_door(ready):  # noqa: F811
     """관리자가 '없음'을 확인하고 다시 누른 뒤에 '신청됨'이 늦게 오면, 줄에 있던 새 신청은 나가지 않는다."""
     client, b = ready
-    _make_admin()
+    make_mom_admin()
     job = upload_and_lose(client, b["id"])
     assert client.post(f"/api/bundles/{b['id']}/upload/not-in-asap").status_code == 200
     assert client.post(f"/api/bundles/{b['id']}/upload").status_code == 200
@@ -387,7 +400,7 @@ def test_minute_check_closes_job_of_dead_agent(ready):  # noqa: F811
 def test_result_just_before_minute_check_is_not_overwritten(ready, monkeypatch):  # noqa: F811
     """닫을 작업을 찾은 뒤 잠그기 전에 결과가 오면, 결과를 '확인 필요'로 덮지 않는다."""
     client, b = ready
-    client.put("/api/asap/settings", json={"auto_submit": True})
+    set_auto_submit(True)
     client.post(f"/api/bundles/{b['id']}/upload")
     job = claim(client)["id"]
     lock, done = jobs._lock, []
@@ -428,7 +441,7 @@ def test_lost_preview_says_press_again(ready):  # noqa: F811
 
 def test_lost_submit_still_says_unknown(ready):  # noqa: F811
     client, b = ready
-    client.put("/api/asap/settings", json={"auto_submit": True})
+    set_auto_submit(True)
     client.post(f"/api/bundles/{b['id']}/upload")
     lose_signal(claim(client)["id"])
     assert "신청됐는지 몰라요" in told("mom")[0]
