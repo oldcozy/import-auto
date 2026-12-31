@@ -1,6 +1,6 @@
 """핀둬둬 쪽 API. 주소는 /api/orders/..., /api/pdd/... 를 쓴다.
 
-구매 목록(주문서) = 핀둬둬 주문 1건. 1단계는 이미 결제한 주문을 사람이 적는다(status paid).
+구매 목록(주문서) = 핀둬둬 주문 1건. 가져오기(imports.py)가 만들고, 사람은 고치기·지우기만 한다.
 - 자기 주문만 본다. 다른 계정 주문은 404.
 - bundle_id(묶음)는 asap 담당이 바꾼다. 이 API는 읽기만 한다.
 - 묶음에 든 주문은 용도를 바꾸거나 지울 수 없다(한 묶음에 개인용·판매용이 섞이지 않게).
@@ -271,17 +271,6 @@ def list_orders(
     return rows
 
 
-@router.post("/orders", status_code=201)
-def create_order(
-    body: OrderIn, user: models.User = Depends(current_user), session: Session = Depends(get_session)
-) -> dict:
-    order = models.Order(owner_id=user.id, status="paid")
-    _apply(order, body)
-    session.add(order)
-    session.commit()
-    return _order_out(_get_own(session, user, order.id))
-
-
 def _sent_of(row: dict) -> str | None:
     """_order_out 결과로 sent_state와 같은 값."""
     if row.get("bundle_status") == "received":
@@ -343,20 +332,6 @@ def _mark_edited(order: models.Order, before: dict, old_items: list) -> None:
             item.ai_filled = "[]"
 
 
-@router.post("/orders/{order_id}/confirm-ai")
-def confirm_ai(order_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
-    """[확인했어요]: AI가 채운 칸을 사람이 확인했다. 그 칸은 사람이 고친 칸처럼 다룬다(가져오기가 덮어쓰지 않음)."""
-    order = _get_own(session, user, order_id)
-    for item in order.items:
-        ai = _load_list(item.ai_filled)
-        if ai:
-            item.edited_fields = _dump_list(_load_list(item.edited_fields) + ai)
-            item.ai_filled = "[]"
-    session.commit()
-    session.expire_all()
-    return _order_out(_get_own(session, user, order_id))
-
-
 @router.put("/orders/{order_id}")
 def update_order(
     order_id: int,
@@ -403,9 +378,7 @@ router.include_router(_pick_orders.router)
 from app.pdd import imports as _imports  # noqa: E402
 
 router.include_router(_imports.router)
-from app.pdd import todo as _todo  # noqa: E402  (불러올 때 처음 화면 할 일을 등록한다)
-
-router.include_router(_todo.router)
+from app.pdd import todo as _todo  # noqa: E402,F401  (불러올 때 처음 화면 할 일을 등록한다)
 from app.pdd import images as _images  # noqa: E402
 
 router.include_router(_images.router)
