@@ -115,6 +115,8 @@ export default function ImportPanel({ onFinished, onState }: Props) {
   const block = state && !active ? state.block : "";
   const summary = state ? summaryText(state) : null;
   const detail = state?.is_admin ? adminDetail(state) : "";
+  // 값이 이상해 빠진 주문(서버가 관리자에게만 준다)
+  const dropped = (state as (ImportState & { dropped?: string[] }) | null)?.dropped ?? [];
 
   const lastLine = state
     ? state.last_synced_at
@@ -169,6 +171,15 @@ export default function ImportPanel({ onFinished, onState }: Props) {
         <div className={`notice ${summary.cls}`} role="status">
           {active ? <Working className="">{summary.text}</Working> : <p>{summary.text}</p>}
           {detail && <p className="muted">{detail}</p>}
+        </div>
+      )}
+      {dropped.length > 0 && (
+        <div className="notice warn" role="note">
+          {dropped.map((line) => (
+            <p key={line} style={{ overflowWrap: "anywhere" }}>
+              관리자용: 가져오기에서 빠진 주문, {line}
+            </p>
+          ))}
         </div>
       )}
       {error && (

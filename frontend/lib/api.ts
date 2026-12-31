@@ -154,10 +154,12 @@ export type OrderInput = {
   service_fee_cny: string;
   paid_total_cny: string | null;
   note: string;
-  items: OrderItemInput[];
+  items: (OrderItemInput & { id?: number; changed?: string[] })[];
+  /** 고칠 때: 사람이 바꾼 주문 칸(물건 칸은 items[].changed). 서버는 바꾼 칸만 적용한다 */
+  changed?: string[];
 };
 
-export type Order = Omit<OrderInput, "items"> & {
+export type Order = Omit<OrderInput, "items" | "changed"> & {
   id: number;
   status: string;
   bundle_id: number | null;

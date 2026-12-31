@@ -30,10 +30,10 @@ from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
-from app import models, schedule
+from app import models, notify, schedule
 from app.agent import hold, jobs, login_check
 from app.agent.routes import agent_state, require_agent
 from app.auth import current_user
@@ -204,7 +204,9 @@ def full_state(session: Session, user: models.User) -> dict:
     끝난(done) full 작업 중 가장 최근 것이 목록 끝까지 읽었으면 done. 아니면 그 작업이 마지막으로 읽은 주문부터 이어 읽는다."""
     rows = session.scalars(
         select(models.Job)
-        .where(models.Job.owner_id == user.id, models.Job.kind == KIND, models.Job.status == "done")
+        .where(models.Job.owner_id == user.id, models.Job.kind == KIND, models.Job.status == "done",
+               # 끝난 update 작업까지 읽지 않는다(작업 기록이 계속 쌓임). jobs.enqueue가 만드는 JSON 모양
+               models.Job.payload.contains('"mode": "full"'))
         .order_by(models.Job.id.desc())
     )
     for job in rows:
@@ -262,6 +264,7 @@ def import_state(session: Session, user: models.User) -> dict:
         "has_aside_profile": bool(user.aside_profile),
         "is_admin": bool(user.is_admin),
         "block": import_block(user),
+        **({"dropped": dropped_lines(session)} if user.is_admin else {}),
         **common.agent_notice(user),
     }
 
@@ -408,6 +411,92 @@ def clean_order(raw: object) -> tuple[dict | None, str]:
     }, ""
 
 
+# ---------------------------------------------------------------- 버린 주문(관리자에게만)
+
+# 값이 이상해 뺀 주문은 작업의 payload.dropped에 {주문번호: 까닭}으로 남긴다(result는 연결기 결과가 덮는다).
+DROPPED_DAYS = 30
+DROPPED_KEYS = ("dropped", "dropped_at", "dropped_told")
+
+
+def drop_reason(raw: object) -> str:
+    """clean_order가 invalid라고 한 까닭(관리자에게 보일 말). 버리는 기준은 clean_order·clean_item에 있다."""
+    if not isinstance(raw, dict):
+        return "주문 모양이 이상해요"
+    if raw.get("state") != "paid":
+        return "주문 상태를 모르겠어요"
+    if not ORDER_NO_RE.fullmatch(_text(raw.get("order_no"), 50)):
+        return "주문번호가 이상해요"
+    items = raw.get("items")
+    if not isinstance(items, list) or not 1 <= len(items) <= 50:
+        return "물건이 없거나 50개가 넘어요"
+    for item in items:
+        if clean_item(item) is None:
+            if not isinstance(item, dict):
+                return "물건 모양이 이상해요"
+            if _money(item.get("unit_price_cny")) is None:
+                return "단가가 0이거나 이상해요"
+            return "수량이 1~999가 아니에요"
+    return "값이 이상해요"
+
+
+def _recent_imports(session: Session, days: int, text: str) -> list[models.Job]:
+    since = session.scalar(select(func.now())).replace(tzinfo=None) - timedelta(days=days)
+    return list(session.scalars(
+        select(models.Job)
+        .where(models.Job.kind == KIND, models.Job.created_at >= since, models.Job.payload.contains(text))
+        .order_by(models.Job.id)
+    ))
+
+
+def dropped_lines(session: Session) -> list[str]:
+    """모든 계정의 최근 버린 주문. 한 계정에 한 줄(몇 건, 까닭과 주문번호). 뒤에 제대로 들어온 주문은 뺀다."""
+    found: dict[int, dict[str, tuple[str, str]]] = {}
+    for job in _recent_imports(session, DROPPED_DAYS, '"dropped":'):
+        payload = jobs.loads(job.payload)
+        for key, reason in (payload.get("dropped") or {}).items():
+            found.setdefault(job.owner_id, {})[key] = (reason, payload.get("dropped_at") or "")
+    lines = []
+    for owner_id, entries in found.items():
+        synced = dict(session.execute(
+            select(models.Order.pdd_order_no, models.Order.synced_at)
+            .where(models.Order.owner_id == owner_id, models.Order.pdd_order_no.in_(list(entries)))
+        ).all())
+        by_reason: dict[str, list[str]] = {}
+        for key, (reason, at) in entries.items():
+            if synced.get(key) and synced[key].isoformat() >= at:
+                continue
+            by_reason.setdefault(reason, []).append("번호 없음" if key.startswith("?") else key)
+        if not by_reason:
+            continue
+        owner = session.get(models.User, owner_id)
+        name = (owner.display_name or owner.username) if owner else str(owner_id)
+        detail = " / ".join(f"{reason} {len(nos)}건({', '.join(nos)})" for reason, nos in by_reason.items())
+        lines.append(f"{name} 계정 {sum(map(len, by_reason.values()))}건: {detail}")
+    return lines
+
+
+def record_dropped(session: Session, job: models.Job, dropped: dict[str, str]) -> None:
+    """버린 주문을 작업에 남기고, 관리자에게 하루 한 번 알린다(어머니에게는 알리지 않는다)."""
+    if not dropped:
+        return
+    now = jobs.now()
+    today = now.date().isoformat()
+    told = _recent_imports(session, 2, f'"dropped_told": "{today}"')
+    payload = jobs.loads(job.payload)
+    payload["dropped"] = {**(payload.get("dropped") or {}), **dropped}
+    payload["dropped_at"] = now.isoformat()
+    if not told:
+        payload["dropped_told"] = today
+        reasons: dict[str, int] = {}
+        for reason in dropped.values():
+            reasons[reason] = reasons.get(reason, 0) + 1
+        owner = session.get(models.User, job.owner_id)
+        who = f"{owner.display_name or owner.username} 계정: " if owner else ""
+        body = who + ", ".join(f"{reason} {count}건" for reason, count in reasons.items())
+        notify.notify_admins(session, f"가져오기에서 주문 {len(dropped)}건이 빠졌어요", body[:150], "/orders")
+    job.payload = json.dumps(payload, ensure_ascii=False)
+
+
 # ---------------------------------------------------------------- 합치기
 
 
@@ -474,7 +563,8 @@ def _add_note(order: models.Order, text: str) -> None:
         order.note = f"{order.note}\n{text}".strip()
 
 
-def merge_orders(session: Session, owner_id: int, raw_orders: object, skipped_in: object) -> dict:
+def merge_orders(session: Session, owner_id: int, raw_orders: object, skipped_in: object,
+                 dropped: dict[str, str] | None = None, page: int = 1) -> dict:
     summary = {"created": 0, "filled": 0, "tracking_new": 0, "tracking_diff": [], "skipped": {}, "invalid": 0}
     skipped = {"pending": 0, "cancelled": 0}
     if isinstance(skipped_in, dict):
@@ -485,11 +575,15 @@ def merge_orders(session: Session, owner_id: int, raw_orders: object, skipped_in
     now = jobs.now()
     seen: set[str] = set()
     touched: list[tuple[models.Order, list[str]]] = []  # 찜한 후보와 잇기(wish.link_wished)
-    for raw in (raw_orders if isinstance(raw_orders, list) else [])[:MAX_ORDERS]:
+    for index, raw in enumerate((raw_orders if isinstance(raw_orders, list) else [])[:MAX_ORDERS]):
         data, why = clean_order(raw)
         if data is None:
             if why == "invalid":
                 summary["invalid"] += 1
+                if dropped is not None:
+                    order_no = _text(raw.get("order_no"), 50) if isinstance(raw, dict) else ""
+                    key = order_no if ORDER_NO_RE.fullmatch(order_no) else f"?{page}-{index}"
+                    dropped[key] = drop_reason(raw)
             else:
                 skipped[why] += 1
             continue
@@ -582,7 +676,8 @@ def next_page(session: Session, job: models.Job, result: dict, totals: dict) -> 
     owner = session.get(models.User, job.owner_id)
     if owner is None or not owner.active or not owner.aside_profile:
         return None
-    nxt = {**payload, "after": last, "page": page + 1, "known": known_orders(session, owner), "totals": totals}
+    kept = {k: v for k, v in payload.items() if k not in DROPPED_KEYS}
+    nxt = {**kept, "after": last, "page": page + 1, "known": known_orders(session, owner), "totals": totals}
     return jobs.enqueue(session, owner, KIND, nxt)
 
 
@@ -666,6 +761,9 @@ def receive_import(job_id: int, body: ImportIn, session: Session = Depends(get_s
         raise HTTPException(404, "가져오기 작업이 없어요")
     if job.status != "running":
         raise HTTPException(409, "진행 중인 작업이 아니에요")
-    summary = merge_orders(session, job.owner_id, body.orders, body.skipped)
+    dropped: dict[str, str] = {}
+    page = jobs.loads(job.payload).get("page") or 1
+    summary = merge_orders(session, job.owner_id, body.orders, body.skipped, dropped, page)
+    record_dropped(session, job, dropped)
     session.commit()
     return summary
