@@ -23,6 +23,7 @@ import http.client
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -60,6 +61,26 @@ class AsideRun:
         except ValueError:
             return {}
         return value if isinstance(value, dict) else {"value": value}
+
+
+STOP_TIMEOUT_S = 20
+_SESSION_ID = r"[A-Za-z0-9][A-Za-z0-9_-]*"
+# 시간이 넘어 끊었을 때 stderr에서 id를 찾는 줄. 실제 Aside 출력 모양은 아직 확인 못 해서, 줄 전체가 "session id: <id>" 꼴일 때만 믿는다
+_SESSION_LINE = re.compile(rf"^[ \t]*session(?:[ _-]?id)?[ \t]*[:=][ \t]*({_SESSION_ID})[ \t\r]*$", re.IGNORECASE | re.MULTILINE)
+
+
+def _receipt_session_id(receipt: dict) -> str:
+    """aside exec --json 결과의 session.id. 명령 인자로 써도 되는 모양이 아니면 빈 글."""
+    session = receipt.get("session")
+    value = session.get("id") if isinstance(session, dict) else None
+    return value if isinstance(value, str) and re.fullmatch(_SESSION_ID, value) else ""
+
+
+def _partial_session_id(stdout: str | bytes | None, stderr: str | bytes | None) -> str:
+    """끊기 전까지 나온 출력에서 세션 id를 찾는다. 없거나 서로 다른 것이 둘 이상이면 빈 글(짐작해서 멈추지 않는다)."""
+    out, err = (v.decode("utf-8", "replace") if isinstance(v, bytes) else v or "" for v in (stdout, stderr))
+    found = {_receipt_session_id(AsideRun(0, out, "").json()), *_SESSION_LINE.findall(err)} - {""}
+    return found.pop() if len(found) == 1 else ""
 
 
 def _is_timeout(error: Exception | None) -> bool:
@@ -157,7 +178,37 @@ class Context:
         if timeout is None:
             return self._aside([*args, prompt], None, None)
         minutes = int(timeout.rstrip("m")) if timeout.endswith("m") else 15
-        return self._aside([*args, prompt], None, minutes * 60)
+        try:
+            run = self._aside([*args, prompt], None, minutes * 60)
+        except subprocess.TimeoutExpired as e:
+            self._stop_session(_partial_session_id(e.stdout, e.stderr))
+            raise
+        if run.code == 1:
+            receipt = run.json()
+            if receipt.get("outcome") == "timed_out":
+                self._stop_session(_receipt_session_id(receipt))
+        return run
+
+    def _stop_session(self, session_id: str) -> None:
+        """시간이 넘은 Aside 세션을 멈춘다(--timeout은 기다리기만 끝내고 세션은 계속 돈다). 실패해도 원래 결과는 그대로.
+        기록에는 멈췄는지와 세션 id만 남긴다. `session stop`에는 --profile이 없어 _aside를 거치지 않는다."""
+        if not session_id:
+            log("시간이 넘은 Aside 세션을 멈추지 못했어요(세션 id를 못 찾음)")
+            return
+        try:
+            stopped = (
+                subprocess.run(
+                    [*self.aside_bin.split(), "session", "stop", session_id],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=STOP_TIMEOUT_S,
+                    cwd=self.workdir,
+                ).returncode
+                == 0
+            )
+        except (OSError, subprocess.SubprocessError):
+            stopped = False
+        log(f"시간이 넘은 Aside 세션을 {'멈췄어요' if stopped else '멈추지 못했어요'}: {session_id}")
 
 
 def read_token() -> str:
