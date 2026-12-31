@@ -395,22 +395,6 @@ export type Candidate = {
   wish_checked_at: string | null;
 };
 
-/** 고른 물건과 이어진 주문서(앱에서 사서 가져온 것, 예전 방식이 남긴 것). */
-export type PickOrder = {
-  order_id: number;
-  candidate_id: number | null;
-  title: string;
-  name_ko: string;
-  option: string;
-  qty: number;
-  approved_total_cny: string | null;
-  status: string;
-  pdd_order_no: string;
-  paid_total_cny: string | null;
-  /** 예전 방식에서 결제하지 않고 멈춤: [고르기로 되돌리기] */
-  can_back_to_pick?: boolean;
-};
-
 export type Pick = {
   id: number;
   prompt: string;
@@ -419,7 +403,8 @@ export type Pick = {
   created_at: string | null;
   job: AgentJob | null;
   candidates: Candidate[];
-  orders?: PickOrder[];
+  /** 고른 물건과 이어진 주문서(산 물건). 화면은 있는지만 본다 */
+  orders?: { order_id: number }[];
 };
 
 export type SpendInfo = {

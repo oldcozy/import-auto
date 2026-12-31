@@ -8,7 +8,8 @@ import pytest
 from app import models
 from app.agent import routes as agent_routes
 from app.db import SessionLocal
-from tests.conftest import login, make_user
+from tests.conftest import make_user
+from tests.orders_helper import make_order
 from tests.test_pdd_pick import AGENT, set_profile
 
 
@@ -83,10 +84,10 @@ def test_start_blocked_and_returns_running_job(logged_in):
 
 
 def test_payload_known_orders(ready):
-    ready.post("/api/orders", json={"pdd_order_no": "A00000001", "tracking_no": "",
-                                    "items": [{"title": "a", "unit_price_cny": "1", "qty": 1}]})
-    ready.post("/api/orders", json={"pdd_order_no": "A00000002", "tracking_no": "SF00000002",
-                                    "items": [{"title": "b", "unit_price_cny": "1", "qty": 1}]})
+    make_order(ready, {"pdd_order_no": "A00000001", "tracking_no": "",
+                       "items": [{"title": "a", "unit_price_cny": "1", "qty": 1}]})
+    make_order(ready, {"pdd_order_no": "A00000002", "tracking_no": "SF00000002",
+                       "items": [{"title": "b", "unit_price_cny": "1", "qty": 1}]})
     with SessionLocal() as s:
         s.query(models.Order).filter_by(pdd_order_no="A00000002").one().delivery_status = "已签收"
         s.commit()
@@ -167,9 +168,8 @@ def test_format_checks(ready):
 
 
 def test_same_order_fills_blanks_only(ready):
-    r = ready.post("/api/orders", json={"pdd_order_no": "261127-000000000000001", "carrier": "",
-                                        "items": [{"title": "내가 적은 이름", "unit_price_cny": "80", "qty": 1}]})
-    order_id = r.json()["id"]
+    order_id = make_order(ready, {"pdd_order_no": "261127-000000000000001", "carrier": "",
+                                  "items": [{"title": "내가 적은 이름", "unit_price_cny": "80", "qty": 1}]})["id"]
     job = start_and_claim(ready)
     summary = send_orders(ready, job, [pdd_order()])
     assert summary["created"] == 0 and summary["filled"] == 1 and summary["tracking_new"] == 1
@@ -183,10 +183,10 @@ def test_same_order_fills_blanks_only(ready):
 
 
 def test_edited_fields_never_overwritten(ready):
-    order_id = ready.post("/api/orders", json={
+    order_id = make_order(ready, {
         "pdd_order_no": "261127-000000000000001",
         "items": [{"title": "a", "name_en": "cap", "unit_price_cny": "80", "qty": 1}],
-    }).json()["id"]
+    })["id"]
     # 사람이 영문상품명을 지우고 트래킹도 비운 채 저장 → 고친 칸
     body = {"pdd_order_no": "261127-000000000000001", "carrier": "내 택배",
             "items": [{"title": "a", "name_en": "", "unit_price_cny": "80", "qty": 1}]}
@@ -204,8 +204,8 @@ def test_edited_fields_never_overwritten(ready):
 
 
 def test_tracking_diff_alert(ready):
-    order_id = ready.post("/api/orders", json={"pdd_order_no": "261127-000000000000001", "tracking_no": "YT0000000001",
-                                               "items": [{"title": "a", "unit_price_cny": "1", "qty": 1}]}).json()["id"]
+    order_id = make_order(ready, {"pdd_order_no": "261127-000000000000001", "tracking_no": "YT0000000001",
+                                  "items": [{"title": "a", "unit_price_cny": "1", "qty": 1}]})["id"]
     job = start_and_claim(ready)
     summary = send_orders(ready, job, [pdd_order()])
     assert summary["tracking_diff"] == ["261127-000000000000001"] and summary["tracking_new"] == 0
@@ -252,7 +252,7 @@ def test_other_account_orders_untouched(ready, client):
         assert theirs.tracking_no == ""
 
 
-# ---------------------------------------------------------------- 사람이 고치기·확인
+# ---------------------------------------------------------------- 사람이 고치기
 
 
 def test_editing_ai_field_confirms_it(ready):
@@ -273,29 +273,8 @@ def test_editing_ai_field_confirms_it(ready):
         assert "hs_no" not in json.loads(it.edited_fields)
 
 
-def test_confirm_ai_api_still_works(ready):
-    # 화면의 [확인했어요]는 없앴다(2026-11-29 사용자: 자동으로 채운 칸은 따로 확인하지 않음). API는 남아 있다.
-    job = start_and_claim(ready)
-    send_orders(ready, job, [pdd_order()])
-    order_id = orders(ready)["261127-000000000000001"]["id"]
-    got = ready.post(f"/api/orders/{order_id}/confirm-ai").json()
-    assert got["needs_review"] is False and got["items"][0]["ai_filled"] == []
-    with SessionLocal() as s:
-        assert json.loads(s.get(models.Order, order_id).items[0].edited_fields) == ["hs_no", "name_en"]
-
-
-def test_confirm_ai_other_account_404(ready, client):
-    job = start_and_claim(ready)
-    send_orders(ready, job, [pdd_order()])
-    order_id = orders(ready)["261127-000000000000001"]["id"]
-    make_user("me")
-    client.cookies.clear()
-    login(client, "me")
-    assert client.post(f"/api/orders/{order_id}/confirm-ai").status_code == 404
-
-
 def test_manual_order_source(ready):
-    o = ready.post("/api/orders", json={"items": [{"title": "a", "unit_price_cny": "1", "qty": 1}]}).json()
+    o = make_order(ready, {"items": [{"title": "a", "unit_price_cny": "1", "qty": 1}]})
     assert o["source"] == "manual" and o["needs_review"] is False
 
 

@@ -15,6 +15,7 @@ from app.db import SessionLocal
 from app.main import app
 from app.pdd import common
 from tests.conftest import login, make_user
+from tests.orders_helper import make_order
 from tests.test_pdd_pick import AGENT, goods, set_profile
 
 
@@ -139,7 +140,7 @@ def test_paid_failed_and_manual_orders_are_not_locked(ready):
     _, order_id = old_order(ready, "failed", pay_job_status="queued")  # 옛 작업이 줄에 남아 있어도 막지 않는다
     assert ready.get(f"/api/orders/{order_id}").json()["locked_reason"] == ""
     assert ready.put(f"/api/orders/{order_id}", json=EDIT_BODY).status_code == 200
-    manual = ready.post("/api/orders", json=EDIT_BODY).json()
+    manual = make_order(ready, EDIT_BODY)
     assert manual["locked_reason"] == "" and manual["can_back_to_pick"] is False
     assert ready.delete(f"/api/orders/{manual['id']}").status_code == 204
 
@@ -164,7 +165,7 @@ def test_back_to_pick_returns_candidate_and_cancels_order(ready):
 
 def test_back_to_pick_only_own_failed_pick_orders(ready, client):
     _, order_id = old_order(ready, "failed")
-    manual = ready.post("/api/orders", json=EDIT_BODY).json()
+    manual = make_order(ready, EDIT_BODY)
     assert ready.post(f"/api/orders/{manual['id']}/back-to-pick").status_code == 409
     with SessionLocal() as s:
         s.get(models.Order, order_id).status = "paid"
@@ -184,9 +185,8 @@ def test_back_to_pick_only_own_failed_pick_orders(ready, client):
 
 
 def test_spend_counts_unsent_personal_orders(ready):
-    r = ready.post("/api/orders", json={"purpose": "personal", "local_shipping_cny": "5",
-                                        "items": [{"title": "a", "unit_price_cny": "140", "qty": 1}]})
-    assert r.status_code == 201
+    make_order(ready, {"purpose": "personal", "local_shipping_cny": "5",
+                       "items": [{"title": "a", "unit_price_cny": "140", "qty": 1}]})
     spend = ready.get("/api/picks/current").json()["spend"]
     assert spend == {"unsent_personal_cny": "145.00", "usd_per_cny": "1", "duty_free_usd": "150",
                      "krw_per_cny": str(common.krw_per_cny())}
@@ -195,8 +195,8 @@ def test_spend_counts_unsent_personal_orders(ready):
 def test_unsent_excludes_failed_business_and_applied_bundles(ready):
     made = []
     for purpose in ("personal", "personal", "personal", "business"):
-        r = ready.post("/api/orders", json={"purpose": purpose, "items": [{"title": "a", "unit_price_cny": "10", "qty": 1}]})
-        made.append(r.json()["id"])
+        body = {"purpose": purpose, "items": [{"title": "a", "unit_price_cny": "10", "qty": 1}]}
+        made.append(make_order(ready, body)["id"])
     with SessionLocal() as s:
         owner = s.query(models.User).filter_by(username="mom").one()
         applied = models.Bundle(owner_id=owner.id, bundle_no="B-1", status="applied")
