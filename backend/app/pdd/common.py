@@ -28,6 +28,13 @@ STOPPED = "잠시 멈췄어요."
 APPLIED_STATUSES = ("applied", "arrived", "payment_wait", "shipping_paid", "shipped", "received")
 # 이미 에이셉에 신청한 주문 찾기(asap 담당 작업). pdd는 가져오기 뒤 줄 세우기만 한다.
 ASAP_MATCH_KIND = "asap_match"
+# 사람이 지운 주문은 행을 남겨 다음 가져오기에 되살아나지 않게 한다(이슈 #49). status는 'deleted:<지우기 전 status>'.
+DELETED_PREFIX = "deleted:"
+NOT_DELETED = ~models.Order.status.startswith(DELETED_PREFIX)
+
+
+def is_deleted(order: models.Order) -> bool:
+    return order.status.startswith(DELETED_PREFIX)
 
 
 def usd_per_cny() -> Decimal:

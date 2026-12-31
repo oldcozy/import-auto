@@ -1,6 +1,7 @@
 """핀둬둬 쪽 API. 주소는 /api/orders/..., /api/pdd/... 를 쓴다.
 
 구매 목록(주문서) = 핀둬둬 주문 1건. 가져오기(imports.py)가 만들고, 사람은 고치기·지우기만 한다.
+- 지운 주문은 핀둬둬 주문번호가 있으면 행을 남기고(common.DELETED_PREFIX) 화면 API에서는 없는 주문으로 본다.
 - 자기 주문만 본다. 다른 계정 주문은 404.
 - bundle_id(묶음)는 asap 담당이 바꾼다. 이 API는 읽기만 한다.
 - 묶음에 든 주문은 용도를 바꾸거나 지울 수 없다(한 묶음에 개인용·판매용이 섞이지 않게).
@@ -221,7 +222,7 @@ def _load_options():
 def _get_own(session: Session, user: models.User, order_id: int) -> models.Order:
     order = session.scalar(
         select(models.Order)
-        .where(models.Order.id == order_id, models.Order.owner_id == user.id)
+        .where(models.Order.id == order_id, models.Order.owner_id == user.id, common.NOT_DELETED)
         .options(*_load_options())
     )
     if order is None:
@@ -302,7 +303,7 @@ def list_orders(
     session: Session = Depends(get_session),
 ) -> list[dict]:
     """구매 목록. limit을 주면 거른 뒤 offset부터 limit건(화면 '더 보기'). 건수는 /orders/counts가 같은 기준으로 센다."""
-    query = select(models.Order).where(models.Order.owner_id == user.id).options(*_load_options())
+    query = select(models.Order).where(models.Order.owner_id == user.id, common.NOT_DELETED).options(*_load_options())
     if purpose:
         query = query.where(models.Order.purpose == purpose)
     if status:
@@ -350,6 +351,7 @@ def order_counts(user: models.User = Depends(current_user), session: Session = D
         select(models.Order)
         .where(
             models.Order.owner_id == user.id,
+            common.NOT_DELETED,
             models.Order.status.not_in(("cancelled",) if user.is_admin else ("cancelled", NO_TRACKING)),
         )
         .options(*_load_options())
@@ -428,7 +430,10 @@ def delete_order(order_id: int, user: models.User = Depends(current_user), sessi
         raise HTTPException(409, PAY_LOCKED)
     if order.bundle_id is not None:
         raise HTTPException(409, DELETE_LOCKED)
-    session.delete(order)
+    if order.pdd_order_no:  # 가져오기가 다시 읽어도 만들지 않게 기억한다
+        order.status = common.DELETED_PREFIX + order.status
+    else:  # 주문번호가 없으면 다시 들어올 일이 없다
+        session.delete(order)
     session.commit()
     return Response(status_code=204)
 
