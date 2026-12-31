@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import ImportPanel from "../../components/pdd/ImportPanel";
 import { displayName, wonText } from "../../components/pdd/names";
 import { PURPOSE_LABEL, pddApi, type ImportState, type Order, type OrderCounts, type OrderFilter } from "../../lib/api";
@@ -21,6 +21,45 @@ const FILTERS: { key: FilterKey; label: string; filter: OrderFilter }[] = [
 
 /** 한 번에 보이는 주문 수. 더 있으면 [더 보기]로 이어 붙인다 */
 const PAGE_SIZE = 30;
+
+// 주문 하나를 보고 뒤로 올 때 쓰는 기억. 이 탭의 그 history 칸에만 두므로 아래 탭·주소로 새로 들어오면 없다.
+// 주문 내용은 두지 않고 거르기·개수·위치만 둔다. FROM_LIST_KEY는 [id]/page.tsx와 같은 값
+const VIEW_KEY = "ordersView";
+const FROM_LIST_KEY = "ordersFromList";
+/** 서버가 한 번에 주는 최대 개수 */
+const MAX_LIMIT = 200;
+
+type SavedView = { filterKey: FilterKey; count: number; scrollY: number };
+
+// 같은 주소로 문서를 새로 연 것(알림 누르기 등)에는 브라우저가 옛 칸의 기억을 남길 수 있다. 새로 들어온 것이니 버린다
+if (typeof window !== "undefined") {
+  const nav = performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined;
+  if (nav?.type !== "back_forward" && nav?.name === window.location.href && window.history.state?.[VIEW_KEY]) {
+    window.history.replaceState({ ...window.history.state, [VIEW_KEY]: undefined }, "");
+  }
+}
+
+function savedView(): SavedView | null {
+  if (typeof window === "undefined") return null;
+  const view = window.history.state?.[VIEW_KEY] as SavedView | undefined;
+  return view && FILTERS.some((f) => f.key === view.filterKey) ? view : null;
+}
+
+/** 거른 목록을 처음부터 count건까지 읽는다 */
+async function fetchOrders(filter: OrderFilter, count: number): Promise<{ list: Order[]; hasMore: boolean }> {
+  const list: Order[] = [];
+  let offset = 0;
+  let hasMore = true;
+  while (hasMore && offset < count) {
+    const limit = Math.min(MAX_LIMIT, count - offset);
+    const part = await pddApi.orders({ ...filter, limit, offset });
+    const seen = new Set(list.map((o) => o.id));
+    list.push(...part.filter((o) => !seen.has(o.id)));
+    offset += limit;
+    hasMore = part.length === limit;
+  }
+  return { list, hasMore };
+}
 
 // 빈 목록 문구는 다음에 할 일을 알려 준다(docs/tasks/flow-check.md)
 const EMPTY_TEXT: Record<FilterKey, string> = {
@@ -63,8 +102,12 @@ export default function OrdersPage() {
 }
 
 function Orders() {
+  // 뒤로 왔으면 보던 거르기·개수·위치를 되살린다. 거르기를 바꾸면 버린다
+  const [saved] = useState(savedView);
+  const restore = useRef(saved);
+  const [importReady, setImportReady] = useState(false);
   // 기본은 '신청함'(2026-12-01 사용자, 0건이면 아래에서 '전체'로 돌아간다)
-  const [filterKey, setFilterKey] = useState<FilterKey>("applied");
+  const [filterKey, setFilterKey] = useState<FilterKey>(saved?.filterKey ?? "applied");
   const [counts, setCounts] = useState<OrderCounts | null>(null);
   const [orders, setOrders] = useState<Order[] | null>(null);
   const [error, setError] = useState("");
@@ -77,25 +120,33 @@ function Orders() {
   // 처음 화면 할 일·알림에서 /orders?filter=missing 처럼 들어오면 그 거르기로 연다.
   // 이미 구매 목록을 보는 중에 알림으로 들어와도 바뀌게 주소가 바뀔 때마다 본다(2026-12-02)
   const wanted = useSearchParams().get("filter");
+  // 뒤로 온 것이면 처음 주소는 건너뛴다(그 뒤에 고른 거르기가 기억에 있다)
+  const seenWanted = useRef(saved ? wanted : null);
   useEffect(() => {
+    if (wanted === seenWanted.current) return;
+    seenWanted.current = wanted;
     if (wanted && FILTERS.some((f) => f.key === wanted)) {
+      restore.current = null;
       setOrders(null);
       setFilterKey(wanted as FilterKey);
     }
   }, [wanted]);
   const refresh = useCallback(() => setReload((n) => n + 1), []);
   // ImportPanel이 상태를 읽을 때마다 부른다. 바뀌지 않는 함수여야 ImportPanel이 다시 읽기를 반복하지 않는다
-  const handleImportState = useCallback((s: ImportState) => setIsAdmin(s.is_admin), []);
+  const handleImportState = useCallback((s: ImportState) => {
+    setIsAdmin(s.is_admin);
+    setImportReady(true);
+  }, []);
 
   useEffect(() => {
     let alive = true;
     setError("");
     const filter = FILTERS.find((f) => f.key === filterKey)?.filter ?? {};
-    pddApi.orders({ ...filter, limit: PAGE_SIZE }).then(
-      (list) => {
+    fetchOrders(filter, restore.current?.count ?? PAGE_SIZE).then(
+      ({ list, hasMore }) => {
         if (!alive) return;
         setOrders(list);
-        setHasMore(list.length === PAGE_SIZE);
+        setHasMore(hasMore);
       },
       (e) => alive && setError(e instanceof Error ? e.message : "목록을 불러오지 못했어요."),
     );
@@ -126,9 +177,30 @@ function Orders() {
     pddApi.orderCounts().then(setCounts, () => setCounts(null));
   }, [reload]);
 
+  // 목록 위의 것(건수 단추·가져오기 칸)까지 그려진 뒤에 보던 위치로 옮긴다. 줄었으면 브라우저가 끝에서 멈춘다
+  useEffect(() => {
+    const view = restore.current;
+    if (!view || !orders || !counts || !importReady) return;
+    restore.current = null;
+    window.scrollTo(0, view.scrollY);
+  }, [orders, counts, importReady]);
+
+  function selectFilter(key: FilterKey) {
+    restore.current = null;
+    setOrders(null);
+    setFilterKey(key);
+  }
+
+  function rememberView() {
+    if (!orders) return;
+    const view: SavedView = { filterKey, count: Math.max(orders.length, PAGE_SIZE), scrollY: window.scrollY };
+    window.history.replaceState({ ...window.history.state, [VIEW_KEY]: view }, "");
+  }
+
   // 지금 고른 단추가 0건이 되면 '전체'로 돌아간다
   useEffect(() => {
     if (counts && filterKey !== "all" && counts[filterKey] === 0) {
+      restore.current = null;
       setOrders(null);
       setFilterKey("all");
     }
@@ -154,10 +226,7 @@ function Orders() {
         <button
           type="button"
           className="btn ghost small"
-          onClick={() => {
-            setOrders(null);
-            setFilterKey("tracking");
-          }}
+          onClick={() => selectFilter("tracking")}
         >
           트래킹 넘버를 기다리는 물건 {counts.tracking}개 보기
         </button>
@@ -170,10 +239,7 @@ function Orders() {
             type="button"
             className={f.key === filterKey ? "chip active" : "chip"}
             aria-pressed={f.key === filterKey}
-            onClick={() => {
-              setOrders(null);
-              setFilterKey(f.key);
-            }}
+            onClick={() => selectFilter(f.key)}
           >
             {f.label}
             {counts ? ` ${counts[f.key]}` : ""}
@@ -194,7 +260,15 @@ function Orders() {
           const image = order.items.find((i) => i.image_url)?.image_url;
           const bundle = bundleBadge(order, isAdmin);
           return (
-            <Link key={order.id} href={`/orders/${order.id}`} className="card link-card">
+            <Link
+              key={order.id}
+              href={`/orders/${order.id}`}
+              className="card link-card"
+              onNavigate={() => {
+                rememberView();
+                sessionStorage.setItem(FROM_LIST_KEY, String(order.id));
+              }}
+            >
               <div className="media">
                 {image && (
                   // 핀둬둬 사진 주소를 그대로 보인다(Next 이미지 최적화 대상이 아님).

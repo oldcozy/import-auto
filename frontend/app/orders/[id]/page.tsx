@@ -2,13 +2,16 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import ImageViewer from "../../../components/ImageViewer";
 import OrderForm from "../../../components/pdd/OrderForm";
 import BackToPick from "../../../components/pdd/BackToPick";
 import { displayName, wonText } from "../../../components/pdd/names";
 import { PURPOSE_LABEL, pddApi, type Order } from "../../../lib/api";
 import { Working } from "../../../components/Spinner";
+
+// 구매 목록에서 눌러 들어왔는지(page.tsx와 같은 값). 그때만 뒤로 단추가 브라우저 뒤로 가기가 되어 보던 자리로 간다
+const FROM_LIST_KEY = "ordersFromList";
 
 /** 맨 위 보기: 사진·이름·가격, 상자 상태, 트래킹 넘버. 고치는 칸은 아래 '고치기'에 접어 둔다. */
 function OrderView({ order }: { order: Order }) {
@@ -80,6 +83,20 @@ export default function EditOrderPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    const from = sessionStorage.getItem(FROM_LIST_KEY);
+    if (from === null) return;
+    sessionStorage.removeItem(FROM_LIST_KEY);
+    if (from === String(id)) window.history.replaceState({ ...window.history.state, [FROM_LIST_KEY]: true }, "");
+  }, [id]);
+
+  function backToList(e: MouseEvent) {
+    // 새 탭으로 열기 같은 누르기는 그대로 둔다
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || !window.history.state?.[FROM_LIST_KEY]) return;
+    e.preventDefault();
+    router.back();
+  }
+
+  useEffect(() => {
     if (!Number.isInteger(id) || id <= 0) {
       setError("주문을 찾지 못했어요");
       return;
@@ -89,7 +106,7 @@ export default function EditOrderPage() {
 
   return (
     <main>
-      <Link href="/orders" className="back">
+      <Link href="/orders" className="back" onClick={backToList}>
         구매 목록
       </Link>
       <h1>산 물건</h1>
@@ -98,7 +115,9 @@ export default function EditOrderPage() {
         <div className="notice error" role="alert">
           <p>{error}</p>
           <p>
-            <Link href="/orders">구매 목록으로</Link>
+            <Link href="/orders" onClick={backToList}>
+              구매 목록으로
+            </Link>
           </p>
         </div>
       )}
