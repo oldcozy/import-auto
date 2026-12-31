@@ -347,6 +347,15 @@ def lost_services(session: Session, owner: models.User) -> list[str]:
     return [service for service in SERVICES if lost(session, owner, service) is not None]
 
 
+def asap_gave_up(session: Session, owner: models.User) -> bool:
+    """에이셉에 저절로 로그인하기를 다 써서 멈췄고 관리자에게 이미 알렸는가. 아직 다시 해 보는 중이거나 모르면 False. 읽기만 한다."""
+    known = lost(session, owner, "asap") if auto_login_on() else None
+    if known is None or jobs.loads(known.result).get("waiting"):  # waiting: 다시 해 볼 것이 남아 알림을 미뤘다
+        return False
+    attempts = _attempts(session, known.owner_id)
+    return _used_up(attempts) and attempts[0].status not in jobs.ACTIVE
+
+
 def check_for_waiting(session: Session, owner: models.User, service: str) -> models.Job | None:
     """로그인을 기다리는 작업이 있을 때 연결기가 일을 물을 때마다, 그리고 신청·올리기를 거절할 때 부른다.
     앞 확인이 끝난 지 WAITING_MINUTES가 지났으면 읽기만 하는 확인을 하나 더 줄 세운다.

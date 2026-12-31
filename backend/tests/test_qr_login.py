@@ -391,9 +391,10 @@ def test_pick_waiting_shows_qr_on_same_page(admin, server, told, monkeypatch):
 # ---------------------------------------------------------------- 볼 수 있는 사람, 올릴 수 있는 작업
 
 
-def test_only_admin_can_see(client, user):
+def test_only_admin_or_same_profile_can_see(client, user):
+    """보통 계정의 자세한 규칙은 test_qr_login_mom.py."""
     make_user("son", is_admin=True)
-    set_profile("mom")
+    set_profile("mom", "p-mom")
     job_id = add_job("pdd_qr_login", "running")
     with TestClient(app) as connector:
         assert send(connector, job_id, image=QR1).json() == {"ok": True, "resend": False}
@@ -401,9 +402,11 @@ def test_only_admin_can_see(client, user):
     for method, path in calls:
         assert client.request(method, path).status_code == 401
         assert client.request(method, path, headers=AGENT).status_code == 401  # 연결기 토큰으로도 못 본다
-    login(client, "mom")
-    for method, path in calls:
-        assert client.request(method, path).status_code == 403
+    make_user("aunt")
+    set_profile("aunt", "p-aunt")
+    login(client, "aunt")
+    assert [client.request(*c).status_code for c in calls] == [200, 400, 404]
+    assert client.get("/api/pdd-login").json()["state"] == "idle"
     login(client, "son")
     for method, path in calls:
         r = client.request(method, path)
