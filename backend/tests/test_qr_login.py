@@ -73,6 +73,7 @@ class Session:
 @pytest.fixture(autouse=True)
 def fresh(monkeypatch):
     qr_login.clear()
+    qr_login._seen.clear()  # 작업 번호가 시험마다 1부터 다시 시작한다
     CLOCK.clear()
     Session.opened = Session.closed = 0
     monkeypatch.setattr(pdd_jobs, "time", SimpleNamespace(sleep=lambda s: None, monotonic=time.monotonic))
@@ -262,12 +263,12 @@ def test_existing_tab_is_used_and_expired_qr_is_refreshed(admin, server, monkeyp
     assert result["state"] == "ok" and result["refreshes"] == 1
 
 
-def test_refresh_is_pressed_at_most_three_times(admin, server, monkeypatch):
+def test_refresh_is_pressed_at_most_seven_times(admin, server, monkeypatch):
     fake_clock(monkeypatch)
     admin.post("/api/pdd-login")
     screen = Screen(monkeypatch, ["expired"], existing=True)
     serve(server)
-    assert screen.steps.count("qr_refresh") == pdd_jobs.QR_REFRESH_MAX == 3
+    assert screen.steps.count("qr_refresh") == pdd_jobs.QR_LOGIN_REFRESH_MAX == 7 and pdd_jobs.QR_REFRESH_MAX == 3
     assert admin.get("/api/pdd-login").json()["state"] == "expired"
 
 
@@ -378,7 +379,7 @@ def test_pick_waiting_shows_qr_on_same_page(admin, server, told, monkeypatch):
 
     monkeypatch.setattr(agent.Context, "aside_repl", repl)
     agent.serve_once(ServerApi(server), {"pdd_pick": pdd_jobs.HANDLERS["pdd_pick"]}, "aside")
-    assert shown == [("loading", True, None), ("qr", True, QR1), ("expired", True, None), ("qr", True, QR2)]
+    assert shown == [("loading", True, None), ("qr", True, QR1), ("qr", True, None), ("qr", True, QR2)]
     assert steps == ["check", "check", "qr_refresh", "check", "check"]
     assert all_jobs("pdd_qr_login") == []
     with SessionLocal() as s:
@@ -397,7 +398,7 @@ def test_only_admin_or_same_profile_can_see(client, user):
     set_profile("mom", "p-mom")
     job_id = add_job("pdd_qr_login", "running")
     with TestClient(app) as connector:
-        assert send(connector, job_id, image=QR1).json() == {"ok": True, "resend": False}
+        assert send(connector, job_id, image=QR1).json() == {"ok": True, "resend": False, "watching": False}
     calls = [("GET", "/api/pdd-login"), ("POST", "/api/pdd-login"), ("GET", "/api/pdd-login/image")]
     for method, path in calls:
         assert client.request(method, path).status_code == 401
@@ -467,13 +468,12 @@ def test_image_is_wiped_when_job_ends_or_time_passes(admin, monkeypatch):
     assert "FAKE" not in repr(slot)
     now = qr_login._now()
     monkeypatch.setattr(qr_login, "_now", lambda: now + qr_login.IMAGE_SECONDS + 1)
-    assert qr_login.IMAGE_SECONDS <= 180
-    assert admin.get("/api/pdd-login").json()["state"] == "expired" and slot.image == b""
-    assert send(admin, job_id).json()["resend"] is False  # 같은 QR이면 저절로 되살리지 않는다
-    assert admin.post("/api/pdd-login").json()["state"] == "loading"  # 사람이 누르면 다시 받는다
-    assert send(admin, job_id).json()["resend"] is True
-    send(admin, job_id, image=QR1)
-    assert admin.get("/api/pdd-login/image").content == QR1
+    assert qr_login.IMAGE_SECONDS == 55
+    view = admin.get("/api/pdd-login").json()
+    assert (view["state"], view["image_id"], view["image_left"]) == ("qr", "", 0) and slot.image == b""  # 새 그림을 기다린다
+    assert send(admin, job_id).json()["resend"] is False
+    send(admin, job_id, image=QR2, qr_id="next")
+    assert admin.get("/api/pdd-login/image").content == QR2
     # 결과가 오지 않고 다른 길로 끝나도(예: 20분 신호 끊김) 볼 수 없다
     with SessionLocal() as s:
         s.get(models.Job, job_id).status = "needs_check"
@@ -529,18 +529,22 @@ def finish_login(client) -> str:
 def test_only_known_reasons_are_kept(admin):
     """왜 그렇게 봤는지는 정해진 이름만 남긴다. 화면 글이나 주소가 섞여 와도 버린다."""
     why = {"puzzle_by": "captcha_class", "qr_too": True, "tab": "opened", "switch": "many", "qr_by": "none", "expiry": "unsure",
-           "home": "https://mobile.yangkeduo.com", "hold": "tab_gone"}
+           "home": "https://mobile.yangkeduo.com", "hold": "tab_gone", "hold_first": "died", "qr_holds": "url", "qr_host": "mobile.example.com"}
     base = {"stage": "qr_login", "state": "timeout", "seen": "puzzle", "refreshes": 0}
     bad = {"puzzle_by": "手机号 00000000000", "qr_too": "예", "tab": "https://x/?token=1", "switch": ["pressed"], "text": "화면 글",
-           "qr_by": "x", "expiry": "Expired", "home": "https://mobile.yangkeduo.com/login.html?token=1", "hold": "Error: https://x/"}
-    for extra, kept in ((why, {**base, **why}), (bad, base)):
+           "qr_by": "x", "expiry": "Expired", "home": "https://mobile.yangkeduo.com/login.html?token=1", "hold": "Error: https://x/", "hold_first": "ok",
+           "qr_holds": "https://x/?token=1", "qr_host": "mobile.example.com"}
+    link, odd = {"qr_holds": "app_link"}, {"qr_holds": "url", "qr_host": "x.example.com/?token=1"}
+    for extra, kept in ((why, {**base, **why}), (bad, base), ({**link, "qr_host": "a.example.com"}, {**base, **link}),
+                        (odd, {**base, "qr_holds": "url"})):
         job_id = add_job("pdd_qr_login", "running")
         admin.post(f"/api/agent/jobs/{job_id}/result", headers=AGENT,
                    json={"status": "failed", "message": "멈췄어요", "result": {**base, **extra}})
         with SessionLocal() as s:
             assert json.loads(s.get(models.Job, job_id).result) == kept
     assert qr_login.WHY == {"home": qr_login.HOMES, "qr_by": pdd_jobs.QR_BY, "expiry": pdd_jobs.EXPIRY, "puzzle_by": pdd_jobs.PUZZLE_BY, "tab": pdd_jobs.QR_TABS, "switch": pdd_jobs.QR_SWITCHES,
-                            "hold": pdd_jobs.QR_HOLDS}
+                            "hold": pdd_jobs.QR_HOLDS, "hold_first": tuple(h for h in pdd_jobs.QR_HOLDS if h not in ("ok", "tab_gone")), "qr_holds": pdd_jobs.QR_CONTENTS}
+    assert qr_login.HOST.pattern == pdd_jobs.QR_HOST
 
 
 @pytest.mark.parametrize("home,shown", [
@@ -686,9 +690,11 @@ FAKE_BROWSER_JS = r"""
 //   자리는 x, y, w, h(없으면 10, 10, size), 감싼 요소는 id와 up(그 id), empty는 아무것도 안 그린 투명한 요소. 화면은 400x800이다.
 //   data는 canvas에서 바로 뽑은 그림(없으면 못 뽑는다), shot은 화면을 찍은 그림. 그림 글에 LOGO나 WHITE가 있으면 QR이 아니고,
 //   "|" 뒤만 다르면 같은 QR을 다르게 찍은 것이다. shotFails면 화면 찍기가 실패한다.
-// 출력: stdout에는 코드가 console.log로 찍은 것, stderr에는 {누른 글 목록, 화면 찍은 수, 끝난 화면, 흐른 시간}(JSON).
+//   life(ms)가 지나면 dead 화면으로 바뀐다. 누른 뒤의 화면(after)에 life가 있으면 누른 때부터 잰다.
+//   barcode는 BarcodeDetector가 읽는 글이다. 없으면 그 도구가 없고, THROWS면 오류를 내고, HANGS면 끝나지 않는다.
+// 출력: stdout에는 코드가 console.log로 찍은 것, stderr에는 {누른 글 목록, 누른 때, 화면 찍은 수, 끝난 화면, 흐른 시간}(JSON).
 const input = JSON.parse(require("fs").readFileSync(0, "utf8"));
-const clicks = [];
+const clicks = [], at = [];
 let tab = input.current || null, shots = 0;
 
 // 가짜 시계: 가장 이른 것부터 바로 깨운다
@@ -702,6 +708,19 @@ const pump = () => {
 };
 const setTimeout = (wake, ms) => { if (!timers.length) setImmediate(pump); timers.push({ at: now + ms, wake }); };
 const Date = { now: () => now };
+
+const age = () => { if (tab.life !== undefined && now >= tab.life) tab = { ...tab, life: undefined, ...tab.dead }; };
+const holdsWhat = async (fn, arg) => {  // QR에 든 것의 종류를 읽는 함수도 그대로 돌린다
+  globalThis.createImageBitmap = async () => ({});
+  if (tab.barcode !== undefined) globalThis.BarcodeDetector = class {
+    static async getSupportedFormats() { return ["qr_code"]; }
+    async detect() {
+      if (tab.barcode === "THROWS") throw new Error("SECRET-IN-ERROR");
+      return tab.barcode === "HANGS" ? await new Promise(() => {}) : tab.barcode ? [{ rawValue: tab.barcode }] : [];
+    }
+  };
+  return await eval(`(${fn})`)(arg);
+};
 
 const window = { innerWidth: 400, innerHeight: 800 };
 const element = (e) => ({
@@ -753,7 +772,9 @@ const located = (all) => ({
     click: async () => {
       if (all[i].stuck) throw new Error("가려져서 못 누름");
       clicks.push(all[i].text || all[i].cls);
+      at.push(now);
       tab = { ...tab, ...(tab.after || {}) };
+      if (tab.after && tab.after.life !== undefined) tab.life = now + tab.after.life;
     },
   }),
 });
@@ -761,6 +782,8 @@ const located = (all) => ({
 const page = {
   url: () => tab.url,
   evaluate: async (fn, arg) => {
+    age();
+    if (String(fn).includes("BarcodeDetector")) return await holdsWhat(fn, arg);
     if (String(fn).includes("createImageBitmap")) {  // QR 모양인가, 무늬는
       const text = Buffer.from(arg, "base64").toString("latin1");
       return /LOGO|WHITE/.test(text) ? "" : "25:" + require("crypto").createHash("sha256").update(text.split("|")[0]).digest("hex");
@@ -786,7 +809,7 @@ const openTab = async () => { tab = input.opened; };
 const names = ["page", "listBrowserTabs", "attachBrowserTab", "openTab", "setTimeout", "Date"];
 const AsyncFunction = (async () => {}).constructor;
 new AsyncFunction(...names, input.code)(page, listBrowserTabs, attachBrowserTab, openTab, setTimeout, Date)
-  .then(() => console.error(JSON.stringify({ clicks, shots, tab, ms: now })), (e) => { console.error(e.stack); process.exit(1); });
+  .then(() => console.error(JSON.stringify({ clicks, at, shots, tab, ms: now })), (e) => { console.error(e.stack); process.exit(1); });
 """
 
 NODE = shutil.which("node")
@@ -1137,7 +1160,7 @@ def test_qr_shown_by_person_is_used(monkeypatch):
     out, _, images = go(laptop)
     assert out.status == "done" and images == [SHOT_OF["MINE"]] and "qr_hold" not in laptop.steps
     assert out.result == {"stage": "qr_login", "state": "ok", "seen": "qr", "refreshes": 0, "tab": "existing", "qr_by": "named",
-                          "home": pdd_jobs.PDD_HOME}
+                          "home": pdd_jobs.PDD_HOME, "qr_holds": "unread"}
 
 
 @needs_node
@@ -1264,8 +1287,8 @@ def test_expired_qr_is_pressed_once_then_new_qr_is_left_alone(monkeypatch):
 
 @needs_node
 @pytest.mark.parametrize("before", [0, 1, 2])
-def test_at_most_three_presses_in_one_job(monkeypatch, before):
-    """이미 열린 탭에서 누른 횟수를 빼고 새 탭에 넘긴다. 합쳐서 3번이다."""
+def test_at_most_seven_presses_in_one_job(monkeypatch, before):
+    """이미 열린 탭에서 누른 횟수를 빼고 새 탭에 넘긴다. 합쳐서 7번이다."""
     fake_clock(monkeypatch, step=11)
     expired = tab("二维码已失效", QR, el("a", text="点击刷新"))
 
@@ -1277,7 +1300,7 @@ def test_at_most_three_presses_in_one_job(monkeypatch, before):
     browser = Browser(monkeypatch, scene)
     out = pdd_jobs.run_qr_login({"id": 1}, context())
     assert browser.steps.count("qr_refresh") == before and browser.steps.count("qr_open") == 1
-    assert len(browser.clicks) == 3 and out.result["refreshes"] == 3 and out.result["state"] == "expired"
+    assert len(browser.clicks) == 7 and out.result["refreshes"] == 7 and out.result["state"] == "expired"
 
 
 # ---------------------------------------------------------------- 만료된 QR과 captcha 이름의 요소(2026-12-31 세 번째 결과)
@@ -1352,9 +1375,9 @@ def test_failed_qr_is_not_sent_and_refreshed_once(monkeypatch, faint):
 
 @needs_node
 @pytest.mark.parametrize("buttons,refreshes", [
-    ([REFRESH], 3), ([REFRESH, {**REFRESH, "y": 500}], 0), ([], 0), ([{**REFRESH, "text": "Refresh the page"}], 0)])
+    ([REFRESH], 7), ([REFRESH, {**REFRESH, "y": 500}], 0), ([], 0), ([{**REFRESH, "text": "Refresh the page"}], 0)])
 def test_failed_to_the_end_is_told_apart_from_expired(admin, server, monkeypatch, buttons, refreshes):
-    """계속 실패하면 3번까지만 누르고, [Refresh]가 둘이거나 없으면 누르지 않는다. 만료가 아니라 못 불러왔다고 말한다."""
+    """계속 실패하면 7번까지만 누르고, [Refresh]가 둘이거나 없으면 누르지 않는다. 만료가 아니라 못 불러왔다고 말한다."""
     fake_clock(monkeypatch)
     admin.post("/api/pdd-login")
     opened = []
@@ -1474,7 +1497,7 @@ def test_used_up_refresh_reaches_admin_screen(admin, monkeypatch):
     browser = Browser(monkeypatch, scene)
     pdd_jobs.wait_for_check(ctx, "", {"id": job_id})
     assert len(browser.clicks) == 3
-    assert shown[:5] == [("loading", False), ("expired", False), ("expired", False), ("expired", False), ("expired", True)]
+    assert shown[:5] == [("loading", False)] * 4 + [("expired", True)]
     assert shown[7] == ("qr", False)
 
 

@@ -351,12 +351,18 @@ textarea { min-height: 96px; }
 .req-cart .text-btn { color: var(--muted); }
 
 /* 핀둬둬 로그인(app/pdd-login/page.tsx): 휴대폰 한 대로 따라 하기. 작은 휴대폰에서도 그림과 [이미지 저장]이 한눈에 보이게 그림을 화면 높이에 맞춘다 */
-.qr-card { padding: 12px 16px 16px; }
-.qr-left { margin: 0 0 8px; text-align: center; font-size: 1.05rem; }
+.qr-card { padding: 6px 16px 12px; }
+.qr-left { margin: 0 0 6px; height: 2.7rem; line-height: 2.5rem; text-align: center; font-size: 1.05rem; } /* 숫자가 빠져도 높이가 그대로다 */
 .qr-left strong { font-size: 1.6rem; font-variant-numeric: tabular-nums; }
 .qr-img { display: block; width: min(100%, 320px, 30vh); margin: 0 auto; background: #fff; border-radius: 8px; }
-.qr-card .actions { margin: 12px 0 0; }
-.qr-next { margin: 10px 0 0; text-align: center; font-weight: 700; word-break: keep-all; }
+.qr-img.empty { aspect-ratio: 1; display: flex; align-items: center; justify-content: center; padding: 12px; background: var(--bg); word-break: keep-all; }
+/* 단추와 기다리는 글이 같은 자리를 쓴다. 글이 두세 줄이 되어도 높이가 그대로다 */
+.qr-save { display: flex; align-items: center; justify-content: center; margin-top: 8px; min-height: max(var(--tap), 4.8em); line-height: 1.5; }
+.qr-save p { margin: 0; text-align: center; font-weight: 700; word-break: keep-all; }
+.qr-note { min-height: 4.4em; margin-top: 6px; text-align: center; font-size: 1.2rem; line-height: 1.45; word-break: keep-all; }
+.qr-note p { margin: 0; }
+.qr-note .over { color: var(--error-text); font-weight: 700; }
+.qr-note .small { color: var(--muted); font-size: 0.92rem; }
 .qr-steps { margin: 0; padding-left: 1.6em; font-size: 1.15rem; word-break: keep-all; }
 .qr-steps li { padding: 6px 0; }
 .qr-steps li::marker { font-weight: 700; color: var(--accent); }
