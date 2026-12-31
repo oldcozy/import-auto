@@ -828,8 +828,8 @@ def test_no_pay_handler():
 
 def test_script_has_no_click_or_pay_start_call():
     source = (SCRIPTS / "pdd_jobs.py").read_text(encoding="utf-8")
-    # 누르는 코드는 만료된 QR의 새로 고침(_REFRESH_JS) 하나뿐이다
-    assert source.count(".click(") == 1 and pdd_jobs._REFRESH_JS.count(".click(") == 1
+    # 누르는 코드는 둘뿐이다: 만료된 QR의 새로 고침(_REFRESH_JS)과, 연결기가 연 탭의 [Sign in with QR code](_QR_HOLD_JS)
+    assert source.count(".click(") == 2 and pdd_jobs._REFRESH_JS.count(".click(") == 1 and pdd_jobs._QR_HOLD_JS.count(".click(") == 1
     assert "/api/agent/pdd/pay" not in source
     assert "markPayButtons" not in source and "data-pay" not in source
 

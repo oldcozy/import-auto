@@ -121,12 +121,14 @@ class ServerApi:
 
 class Screen:
     """가짜 핀둬둬 로그인 화면. views를 볼 때마다 하나씩 넘기고, 마지막 것은 그대로 둔다. 'in'이면 로그인된 것이다.
-    on_look(화면): 연결기가 본 뒤 서버가 받은 것을 확인할 자리."""
+    on_look(화면): 연결기가 본 뒤 서버가 받은 것을 확인할 자리.
+    existing이면 사람이 연 탭(T1)이고, 아니면 연결기가 연 탭(T1)이다."""
 
     def __init__(self, monkeypatch, views, existing=False, checked="ok", pressed=True):
         self.views, self.existing, self.checked, self.pressed = list(views), existing, checked, pressed
         self.steps, self.codes = [], []
         self.signed_in = threading.Event()
+        self.hold_s = 5
         screen = self
         monkeypatch.setattr(agent.Context, "aside_repl", lambda ctx, code, timeout_s=120: screen.repl(code))
         monkeypatch.setattr(agent.Context, "aside_exec", lambda *a, **k: pytest.fail("AI를 거치면 안 된다"))
@@ -135,25 +137,28 @@ class Screen:
         view = self.views.pop(0) if len(self.views) > 1 else self.views[0]
         if view == "in":
             self.signed_in.set()
-            return {"state": "clear"}
+            return {"state": "clear", "target_clear": self.existing}
         if view == "no_tab":
             return {"state": "no_tab"}
         seen = {"kind": "qr", "image": b64(view)} if isinstance(view, bytes) else (
             {"kind": "qr", "expired": True} if view == "expired" else {"kind": view})
-        return {"state": "blocked", "target": "T1", "expired": False, **seen}
+        return {"state": "blocked", "target": "T1", "tab": "existing" if self.existing else "opened", "expired": False, **seen}
 
     def repl(self, code: str):
         step = re.search(r"// step: (\w+)", code).group(1)
         self.steps.append(step)
         self.codes.append(code)
         if step == "qr_hold":
-            state = "clear" if self.signed_in.wait(5) else "timeout"
+            state = "clear" if self.signed_in.wait(self.hold_s) else "timeout"
             out = {"stage": step, "state": state, "refreshes": 1}
         elif step == "qr_look":
             first = self.steps.count("qr_look") == 1
             out = {"stage": step, "tabs": ["OLD"], **({"state": "no_tab"} if first and not self.existing else self.look())}
         elif step == "qr_refresh":
             out = {"stage": step, "did": "pressed" if self.pressed else "no_button"}
+        elif step == "qr_release":
+            self.signed_in.set()
+            out = {"stage": step}
         elif step == "login_check":
             checked = self.checked.pop(0) if isinstance(self.checked, list) else self.checked
             if checked == "timeout":
@@ -203,7 +208,8 @@ def test_from_qr_to_login_and_stopped_import_runs_again(admin, server, told, mon
     assert again.id != stopped and again.status == "queued"
     assert json.loads(again.payload)["after"] == "261230-1"  # 이어 읽던 자리부터
     assert json.loads(all_jobs("pdd_qr_login")[0].result) == {
-        "stage": "qr_login", "state": "ok", "seen": "qr", "refreshes": 1, "resumed": "pdd_import"}
+        "stage": "qr_login", "state": "ok", "seen": "qr", "refreshes": 1, "resumed": "pdd_import", "tab": "opened",
+        "home": pdd_jobs.PDD_HOME}
 
     with engine.connect() as conn:
         dump = "\n".join(conn.connection.driver_connection.iterdump())
@@ -239,23 +245,34 @@ def test_expired_tab_without_button_opens_new_page(admin, server, monkeypatch):
     assert all_jobs("pdd_qr_login")[0].status == "done"
 
 
-@pytest.mark.parametrize("kind", ["sms", "puzzle", "password", "unknown"])
-def test_no_qr_presses_nothing_and_says_do_it_yourself(admin, server, told, monkeypatch, kind):
-    """QR이 없으면 종류만 남기고 5분 뒤 끝난다. 문자·퍼즐이면 한 번 알린다."""
+@pytest.mark.parametrize("kind", ["chooser", "sms", "puzzle", "password", "unknown"])
+def test_no_qr_says_do_it_yourself(admin, server, told, monkeypatch, kind):
+    """QR이 없으면 종류만 남기고 5분 뒤 끝난다. 문자·퍼즐이면 한 번 알린다. 사람이 연 탭이 퍼즐이면 새로 열지 않고 기다린다."""
     clock = fake_clock(monkeypatch)
     add_job("pdd_import", "failed", {"stage": "login"})
     admin.post("/api/pdd-login")
-    screen = Screen(monkeypatch, [kind], existing=True)
+    screen = Screen(monkeypatch, [kind], existing=True, checked="login")
+    screen.hold_s = 0.2
+    real = screen.repl
+
+    def repl(code):  # 연 탭은 5분 동안 그대로다
+        out = real(code)
+        while "// step: qr_hold" in code and clock[0] < pdd_jobs.QR_LOGIN_S:
+            time.sleep(0.01)
+        return out
+
+    screen.repl = repl
     serve(server)
-    assert set(screen.steps) == {"qr_look"}  # 새로 열지도 누르지도 않았다
+    assert set(screen.steps) == {"qr_look", "login_check"} | ({"qr_hold"} if kind != "puzzle" else set())
     assert pdd_jobs.QR_LOGIN_S <= clock[0] <= pdd_jobs.QR_LOGIN_S + pdd_jobs.QR_POLL_S
     job = all_jobs("pdd_qr_login")[0]
-    assert job.status == "failed" and json.loads(job.result)["seen"] == kind and "노트북 화면에서" in job.message
+    assert job.status == "failed" and json.loads(job.result)["seen"] == kind and f"({pdd_jobs.PDD_HOME})" in job.message
     view = admin.get("/api/pdd-login").json()
-    assert view["state"] == "manual" and view["seen"] == kind
+    assert view["state"] == "manual" and view["seen"] == kind and view["home"] == pdd_jobs.PDD_HOME  # 끝난 뒤에도 주소가 보인다
     alerts = [t for t in told if t[2] == "/pdd-login"]
     assert len(alerts) == (1 if kind in ("sms", "puzzle") else 0)
-    assert all("노트북 화면에서 직접 해 주세요" in body for _, body, _ in alerts)
+    assert all("노트북 Aside" in body and f"({pdd_jobs.PDD_HOME})" in body and len(body) <= 150
+               for _, body, _ in alerts)
     assert len(all_jobs("pdd_import")) == 1  # 로그인되지 않았으면 다시 하지 않는다
 
 
@@ -482,6 +499,50 @@ def finish_login(client) -> str:
     return json.loads(text).get("resumed", "")
 
 
+def test_only_known_reasons_are_kept(admin):
+    """왜 그렇게 봤는지는 정해진 이름만 남긴다. 화면 글이나 주소가 섞여 와도 버린다."""
+    why = {"puzzle_by": "captcha_class", "qr_too": True, "tab": "opened", "switch": "many", "qr_by": "none",
+           "home": "https://mobile.yangkeduo.com"}
+    base = {"stage": "qr_login", "state": "timeout", "seen": "puzzle", "refreshes": 0}
+    bad = {"puzzle_by": "手机号 00000000000", "qr_too": "예", "tab": "https://x/?token=1", "switch": ["pressed"], "text": "화면 글",
+           "qr_by": "x", "home": "https://mobile.yangkeduo.com/login.html?token=1"}
+    for extra, kept in ((why, {**base, **why}), (bad, base)):
+        job_id = add_job("pdd_qr_login", "running")
+        admin.post(f"/api/agent/jobs/{job_id}/result", headers=AGENT,
+                   json={"status": "failed", "message": "멈췄어요", "result": {**base, **extra}})
+        with SessionLocal() as s:
+            assert json.loads(s.get(models.Job, job_id).result) == kept
+    assert qr_login.WHY == {"home": qr_login.HOMES, "qr_by": pdd_jobs.QR_BY, "puzzle_by": pdd_jobs.PUZZLE_BY, "tab": pdd_jobs.QR_TABS, "switch": pdd_jobs.QR_SWITCHES}
+
+
+@pytest.mark.parametrize("home,shown", [
+    ("https://mobile.pinduoduo.com", True), ("https://mobile.yangkeduo.com", True), (None, False), ("", False),
+    ("https://mobile.yangkeduo.com/", False), ("https://evil.example", False), (["https://mobile.yangkeduo.com"], False), (7, False)])
+def test_only_two_addresses_reach_the_screen(admin, told, home, shown):
+    """다른 값이나 옛 연결기(안 보냄)여도 거절하지 않고, 주소 없이 말한다."""
+    job_id = add_job("pdd_qr_login", "running")
+    r = send(admin, job_id, state="sms", **({} if home is None else {"home": home}))
+    assert r.status_code == 200 and admin.get("/api/pdd-login").json()["home"] == (home if shown else "")
+    body = told[0][1]
+    assert (f"({home})" in body) if shown else ("http" not in body and "핀둬둬 로그인 화면을 열고" in body)
+
+
+def test_no_fixed_address_in_guides():
+    for name in ("backend/app/agent/qr_login.py", "frontend/app/pdd-login/page.tsx"):
+        text = (Path(__file__).parents[2] / name).read_text(encoding="utf-8")
+        assert text.count("https://mobile.") == (2 if name.endswith(".py") else 0), name  # 서버의 두 주소는 HOMES뿐이다
+
+
+def test_button_works_again_while_doing_it_by_hand(admin, told):
+    """직접 해야 하는 상태에서 [QR 보기]를 다시 눌러도 새 작업은 만들지 않고, 그 뒤 뜬 QR이 보인다."""
+    job_id = add_job("pdd_qr_login", "running")
+    send(admin, job_id, state="sms")
+    view = admin.post("/api/pdd-login").json()
+    assert view["state"] == "manual" and view["left"] > 0 and len(all_jobs("pdd_qr_login")) == 1
+    send(admin, job_id, image=QR1)
+    assert admin.get("/api/pdd-login").json()["state"] == "qr" and admin.get("/api/pdd-login/image").content == QR1
+
+
 def test_only_last_stopped_job_is_resumed(admin):
     add_job("pdd_wish_check", "failed", {"stage": "login"}, minutes_ago=30)
     add_job("pdd_import", "failed", {"stage": "security"}, minutes_ago=10)
@@ -568,7 +629,7 @@ def test_no_profile_is_refused_and_status_txt_unchanged(client):
 def test_browser_code_uses_only_safe_selectors():
     """실제 Aside에서 오류가 나는 선택자를 쓰지 않는다(.claude/agent-rules.md). 화면 판단 값은 QR_PAGE 한곳에 있다."""
     page = pdd_jobs.QR_PAGE
-    for sel in [*page["qr_selectors"], *page["puzzle_selectors"]]:
+    for sel in [*page["qr_selectors"], *page["puzzle_selectors"].values()]:
         assert not re.search(r":visible|text=|:has-text|,", sel), sel
     for code in (pdd_jobs._LOOK_JS, pdd_jobs._CHECK_JS, pdd_jobs._QR_LOOK_JS):
         assert ".click(" not in code and "page.context(" not in code
@@ -591,8 +652,9 @@ def test_stopped_pdd_job_alert_opens_qr_page(admin, told):
 
 FAKE_BROWSER_JS = r"""
 // scripts/pdd_jobs.py의 브라우저 코드를 그대로 돌리는 가짜 Aside(시험용, Node만 있으면 된다). 아래 Browser가 부른다.
-// 입력(stdin): {code, tabs: [{targetId, url, text, els: [{tag, cls, type, text, size, hidden, inside}]}], opened}
+// 입력(stdin): {code, tabs: [{targetId, url, text, els: [{tag, cls, type, text, size, hidden, inside, ...}]}], opened}
 //   els는 화면 요소, inside는 감싼 요소의 class. opened는 openTab이 여는 화면. 누르면 tab.after 화면으로 바뀐다(없으면 그대로).
+//   자리는 x, y, w, h(없으면 10, 10, size), 감싼 요소는 id와 up(그 id), empty는 아무것도 안 그린 투명한 요소. 화면은 400x800이다.
 // 출력: stdout에는 코드가 console.log로 찍은 것, stderr에는 누른 글 목록(JSON).
 const input = JSON.parse(require("fs").readFileSync(0, "utf8"));
 const clicks = [];
@@ -610,14 +672,24 @@ const pump = () => {
 const setTimeout = (wake, ms) => { if (!timers.length) setImmediate(pump); timers.push({ at: now + ms, wake }); };
 const Date = { now: () => now };
 
+const window = { innerWidth: 400, innerHeight: 800 };
 const element = (e) => ({
   ...e,
   tagName: e.tag.toUpperCase(),
   src: e.src || "",
-  getBoundingClientRect: () => ({ x: 10, y: 10, width: e.size ?? 200, height: e.size ?? 200 }),
+  innerText: e.text || "",
+  textContent: e.text || "",
+  getBoundingClientRect: () => ({ x: e.x ?? 10, y: e.y ?? 10, width: e.w ?? e.size ?? 200, height: e.h ?? e.size ?? 200 }),
   scrollIntoView() {},
+  contains(other) { for (let o = other; o; o = o.parentElement) if (o === this) return true; return false; },
+  querySelectorAll() { return nodes.filter((n) => n !== this && this.contains(n)); },  // "*"만 쓴다
   toDataURL: () => { throw new Error("tainted"); },
 });
+let nodes = [];
+const build = () => {
+  nodes = tab.els.map(element);
+  for (const n of nodes) n.parentElement = nodes.find((o) => o.id && o.id === n.up) || null;
+};
 // 이 저장소가 쓰는 선택자만 안다: 태그, [속성*="값" i], [속성="값"], 띄어쓴 안쪽
 const fits = (e, part) => {
   const [, tag, attr, op, value] = part.match(/^(\w*)(?:\[(\w+)(\*?=)"([^"]*)"(?: i)?\])?$/);
@@ -628,30 +700,44 @@ const fits = (e, part) => {
 };
 const document = {
   get body() { return { innerText: tab.text }; },
-  querySelectorAll: (selector) => tab.els.map(element).filter((e) => selector.split(", ").some((one) => {
-    const parts = one.replace(/" i\]/g, '"_i]').split(" ").map((p) => p.replace('"_i]', '" i]'));
-    const last = parts.pop();
-    return fits(e, last) && (!parts.length || (e.inside && fits({ tag: "div", cls: e.inside }, parts[0])));
-  })),
+  querySelectorAll: (selector) => (selector === "body *" ? nodes : nodes.filter((e) => matches(e, selector))),
 };
-const getComputedStyle = (e) => ({ visibility: e.hidden ? "hidden" : "visible", opacity: "1" });
+const matches = (e, selector) => selector.split(", ").some((one) => {
+  const parts = one.replace(/" i\]/g, '"_i]').split(" ").map((p) => p.replace('"_i]', '" i]'));
+  const last = parts.pop();
+  return fits(e, last) && (!parts.length || (e.inside && fits({ tag: "div", cls: e.inside }, parts[0])));
+});
+const getComputedStyle = (e) => ({
+  visibility: e.hidden ? "hidden" : "visible", opacity: e.opacity ?? "1", position: e.position || "static",
+  overflow: e.overflow || "visible", backgroundImage: "none", backgroundColor: e.empty ? "rgba(0, 0, 0, 0)" : "rgb(255, 255, 255)",
+});
+const located = (all) => ({
+  count: async () => all.length,
+  nth: (i) => ({
+    isVisible: async () => !all[i].hidden,
+    click: async () => {
+      if (all[i].stuck) throw new Error("가려져서 못 누름");
+      clicks.push(all[i].text || all[i].cls);
+      tab = { ...tab, ...(tab.after || {}) };
+    },
+  }),
+});
 
 const page = {
   url: () => tab.url,
-  evaluate: async (fn, arg) => eval(`(${fn})`)(arg),
-  locator: () => ({ innerText: async () => tab.text }),
-  waitForLoadState: async () => {},
-  screenshot: async () => Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), Buffer.from(tab.shot || "")]),
-  getByText: (text) => {
-    const all = tab.els.filter((e) => e.text === text);
-    return {
-      count: async () => all.length,
-      nth: (i) => ({
-        isVisible: async () => !all[i].hidden,
-        click: async () => { clicks.push(text); tab = { ...tab, ...(tab.after || {}) }; },
-      }),
-    };
+  evaluate: async (fn, arg) => {
+    if (String(fn).includes("createImageBitmap")) return !Buffer.from(arg, "base64").includes("LOGO");  // QR 모양인가
+    build();
+    return eval(`(${fn})`)(arg);
   },
+  locator: (sel) => ({ innerText: async () => tab.text, ...located(tab.els.filter((e) => matches(e, sel))) }),
+  waitForLoadState: async () => {},
+  goto: async (url) => { tab = { ...input.opened, url: input.opened.url || url }; },
+  screenshot: async ({ clip }) => {
+    const on = tab.els.find((e) => e.shot && (e.x ?? 10) === clip.x && (e.y ?? 10) === clip.y);
+    return Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), Buffer.from(on ? on.shot : tab.shot || "")]);
+  },
+  getByText: (text) => located(tab.els.filter((e) => (e.text || "").trim() === text)),
 };
 const listBrowserTabs = async () => input.tabs.map(({ targetId, url }) => ({ targetId, url }));
 const attachBrowserTab = async (id) => { tab = input.tabs.find((t) => t.targetId === id); if (!tab) throw new Error("no tab"); };
@@ -686,7 +772,7 @@ def tab(text: str, *els: dict, url: str = LOGIN, **more) -> dict:
 
 
 class Browser:
-    """aside repl 대신 Node로 코드를 돌린다. scene(step)이 그때의 화면(tab 또는 None)을 준다."""
+    """aside repl 대신 Node로 코드를 돌린다. scene(step)이 그때의 화면(tab, 탭 여러 개면 list, 없으면 None)을 준다."""
 
     def __init__(self, monkeypatch, scene, cut=lambda text: text):
         self.scene, self.cut = scene if callable(scene) else lambda step: scene, cut
@@ -697,8 +783,9 @@ class Browser:
         step = re.search(r"// step: (\w+)", code).group(1)
         self.steps.append(step)
         view = self.scene(step)
+        tabs = view if isinstance(view, list) else [view] if view else []
         done = subprocess.run([NODE, "-e", FAKE_BROWSER_JS], capture_output=True, encoding="utf-8",
-                              input=json.dumps({"code": code, "tabs": [view] if view else [], "opened": view}), timeout=30)
+                              input=json.dumps({"code": code, "tabs": tabs, "opened": tabs[0] if tabs else None}), timeout=30)
         assert done.returncode == 0, done.stderr
         self.clicks += json.loads(done.stderr)
         text = self.cut("✔︎ Attached\n" + done.stdout)
@@ -731,7 +818,8 @@ def look(monkeypatch, view: dict) -> dict:
     ("扫码登录", [QR], "qr", False),
     ("扫码登录", [el("img", inside="login-qrcode")], "qr", False),
     ("请扫描二维码", [el("img")], "qr", False),                                # 이름이 없어도 네모 그림이 하나뿐이면
-    ("请扫描二维码", [el("img"), el("img")], "unknown", False),                # 둘이면 모른다
+    ("请扫描二维码", [el("img"), el("img", y=300, shot="OTHER")], "unknown", False),  # QR 모양이 둘이면 모른다
+    ("请扫描二维码", [el("img", shot="LOGO")], "unknown", False),               # 하나뿐이어도 QR 모양이 아니면
     ("请扫描二维码", [el("canvas", cls="qrcode", hidden=True)], "unknown", False),
     ("请扫描二维码", [el("img", size=24)], "unknown", False),
     ("二维码已失效 点击刷新", [QR], "qr", True),
@@ -747,7 +835,7 @@ def look(monkeypatch, view: dict) -> dict:
     ("二维码已失效 输入验证码", [], "sms", False),
     ("请输入短信验证码", [], "sms", False),
     ("扫码登录 拖动滑块完成拼图", [QR], "puzzle", False),
-    ("扫码登录", [QR, el("div", cls="captcha-box")], "puzzle", False),
+    ("扫码登录", [QR, el("div", cls="captcha-box")], "puzzle", False),         # 퍼즐이 QR을 덮고 있다
     ("手机号登录", [el("input", type="password", size=40)], "password", False),
     ("加载中", [], "unknown", False)])
 def test_what_the_screen_is(monkeypatch, text, els, kind, expired):
@@ -757,7 +845,318 @@ def test_what_the_screen_is(monkeypatch, text, els, kind, expired):
     assert out.get("image") == image
 
 
+CAPTCHA = {"cls": "captcha-box", "w": 300, "h": 200}
+QR_CANVAS = {"cls": "qrcode-img"}
+
+
+@needs_node
+@pytest.mark.parametrize("text,els,kind", [
+    ("请输入验证码", [el("input", cls="captcha-input", w=300, h=120)], "sms"),                 # 이름이 captcha인 문자 번호 칸
+    ("请输入验证码", [el(id="row", **CAPTCHA), el("input", up="row", w=200, h=40)], "sms"),    # 그것을 감싼 요소
+    ("请输入验证码", [el("div", cls="captcha-btn", w=90, h=40)], "sms"),                       # 번호 받기 단추
+    ("登录", [el(**CAPTCHA, hidden=True)], "unknown"),
+    ("登录", [el(cls="captcha-box", size=0)], "unknown"),
+    ("登录", [el(id="p", opacity="0"), el(**CAPTCHA, up="p")], "unknown"),                     # 감싼 요소가 숨음
+    ("登录", [el(id="p", w=300, h=0, overflow="hidden"), el(**CAPTCHA, up="p")], "unknown"),   # 감싼 요소가 잘라 냄
+    ("登录", [el(**CAPTCHA, empty=True)], "unknown"),                                          # 아무것도 안 그린 빈 틀
+    ("登录", [el(**CAPTCHA, x=500)], "unknown"),                                               # 화면 밖
+    ("登录", [el(**CAPTCHA, y=-190)], "unknown"),
+    ("登录", [el("iframe", src="https://x/captcha", w=10, h=10)], "unknown"),
+    ("个人中心", [el(**CAPTCHA, hidden=True)], "clear"),
+    ("扫码登录", [QR, el(**CAPTCHA, y=400)], "qr"),                                            # QR이 보이고 이름뿐인 요소는 옆에
+    ("扫码登录", [el(id="box", **CAPTCHA), el("canvas", **QR_CANVAS, up="box")], "qr"),        # QR을 감싼 요소의 이름
+    ("扫码登录", [QR, el(**CAPTCHA, empty=True)], "qr")])
+def test_name_alone_is_not_a_puzzle(monkeypatch, text, els, kind):
+    """퍼즐이라는 이름만으로 퍼즐로 보지 않는다(2026-12-31 첫 실제 결과가 두 번 다 puzzle)."""
+    Browser(monkeypatch, tab(text, *els, url=HOME if kind == "clear" else LOGIN))
+    out = pdd_jobs.qr_look(context(), "T1")
+    assert out.get("kind", out["state"]) == kind and "puzzle_by" not in out
+    assert ("image" in out) == (kind == "qr")
+
+
+@needs_node
+@pytest.mark.parametrize("text,els,by,qr_too", [
+    ("拖动滑块完成拼图", [], "words", False),
+    ("扫码登录 拖动滑块完成拼图", [QR], "words", True),
+    ("登录", [el("iframe", src="https://x/captcha", w=300, h=200)], "iframe", False),
+    ("登录", [el(**CAPTCHA)], "captcha_class", False),
+    ("登录", [el(cls="slider-verify", w=300, h=200)], "slider_class", False),
+    ("登录", [el(id="p", w=300, h=0, overflow="hidden"), el(**CAPTCHA, up="p", position="fixed")], "captcha_class", False),
+    ("请输入验证码", [el("input", w=200, h=40), el(**CAPTCHA)], "captcha_class", False),        # 문자 화면 위에 뜬 퍼즐
+    ("扫码登录", [QR, el(**CAPTCHA)], "captcha_class", True),                                  # QR을 덮었다
+    ("请扫描二维码", [el(id="box", **CAPTCHA), el("canvas", up="box")], "captcha_class", True)])  # 퍼즐 안 그림은 QR이 아니다
+def test_visible_puzzle_is_a_puzzle_and_says_why(monkeypatch, text, els, by, qr_too):
+    out = look(monkeypatch, tab(text, *els))
+    assert (out["kind"], out["puzzle_by"], out["qr_too"]) == ("puzzle", by, qr_too) and "image" not in out
+
+
 # ---------------------------------------------------------------- 무엇을 누르는가
+
+
+# 2026-12-31 노트북에서 사람이 본 첫 화면(글과 차례만. 태그·class는 못 봐서 꾸몄다)
+QR_TEXT = "Sign in with QR code"
+SWITCH = el("div", text=QR_TEXT, y=360, w=300, h=44)
+PHONE = el("div", text="Sign in with phone", y=300, w=300, h=44)
+LOGO = el("img", cls="logo", y=40, shot="LOGO")
+CHOOSER_TEXT = f"Sign in with phone\n{QR_TEXT}\nUser information security insured by China Life P&C Insurance"
+
+
+def chooser(*more, buttons=(SWITCH,), **kw) -> dict:
+    return tab(CHOOSER_TEXT, LOGO, PHONE, *buttons, *more, **kw)
+
+
+def hold(monkeypatch, view: dict) -> tuple[dict, list]:
+    browser = Browser(monkeypatch, view)
+    return pdd_jobs.QrTab(context(), 100, 3).wait(), browser.clicks
+
+
+@needs_node
+@pytest.mark.parametrize("more", [[], [el(**CAPTCHA, hidden=True)], [el(**CAPTCHA, empty=True)], [el(**CAPTCHA, x=500)]])
+def test_chooser_is_not_a_puzzle_and_logo_is_not_sent(monkeypatch, more):
+    out = look(monkeypatch, chooser(*more))
+    assert (out["state"], out["kind"]) == ("blocked", "chooser") and not {"image", "puzzle_by", "found"} & set(out)
+
+
+@needs_node
+@pytest.mark.parametrize("puzzle", [el(**CAPTCHA, y=420), el("iframe", src="https://x/captcha", y=420, w=300, h=200)])
+def test_puzzle_beside_chooser_stops(monkeypatch, puzzle):
+    """로고를 덮지 않아도, 퍼즐이 보이면 누르지 않는다."""
+    assert look(monkeypatch, chooser(puzzle))["kind"] == "puzzle"
+    out, clicks = hold(monkeypatch, chooser(puzzle))
+    assert out["switch"] == "" and clicks == []
+
+
+@needs_node
+@pytest.mark.parametrize("buttons,did", [
+    ([], "not_found"), ([SWITCH], "pressed"), ([SWITCH, {**SWITCH, "y": 500}], "many"), ([SWITCH, {**SWITCH, "hidden": True}], "pressed"),
+    ([{**SWITCH, "hidden": True}], "not_found"), ([{**SWITCH, "stuck": True}], "error"),
+    ([{**SWITCH, "text": "sign in with qr code "}], "pressed"),
+    ([{**SWITCH, "id": "b", "tag": "button"}, {**SWITCH, "tag": "span", "up": "b"}], "pressed"),          # 감싼 것과 안쪽은 하나다
+    ([{**SWITCH, "text": "How to Sign in with QR code"}], "not_found")])                                  # 글 전체가 같아야 한다
+def test_qr_button_is_pressed_once_only_when_sure(monkeypatch, buttons, did):
+    """눌러도 화면이 그대로여도 한 번만 누른다. [Sign in with phone]은 누르지 않는다."""
+    out, clicks = hold(monkeypatch, chooser(buttons=buttons))
+    assert out == {"state": "timeout", "refreshes": 0, "switch": did}
+    assert [c.strip().lower() for c in clicks] == ([QR_TEXT.lower()] if did == "pressed" else [])
+
+
+@needs_node
+@pytest.mark.parametrize("after,clicks", [
+    ({"text": "Scan the QR code", "els": [LOGO, QR]}, 1),
+    ({"text": "二维码已失效", "els": [QR, el("a", text="点击刷新")]}, 4),    # 새로 고침 3번은 따로 센다
+    ({"text": "拖动滑块完成拼图", "els": [SWITCH]}, 1),
+    ({"text": CHOOSER_TEXT, "els": [SWITCH, el(**CAPTCHA)]}, 1),
+    ({"text": "请输入短信验证码", "els": [PHONE]}, 1)])
+def test_after_press(monkeypatch, after, clicks):
+    out, pressed = hold(monkeypatch, chooser(after=after))
+    assert out["switch"] == "pressed" and pressed.count(QR_TEXT) == 1 and len(pressed) == clicks
+
+
+@needs_node
+@pytest.mark.parametrize("text,els,kind,qr_by", [
+    ("Scan with the app", [LOGO, el("img", y=300)], "qr", "only"),                    # 로고와 QR이 같이 있어도 QR 모양인 것만
+    ("Open your QR code scanner", [LOGO, el("canvas", y=300)], "qr", "only"),
+    (QR_TEXT, [LOGO, el(text=QR_TEXT, h=30), el("img", y=300)], "qr", "only"),          # 제목이 단추 글과 같은 QR 화면
+    (QR_TEXT, [LOGO, el(text=QR_TEXT, h=30), QR], "qr", "named"),
+    ("Scan the QR code", [LOGO], "unknown", "none"),                                 # QR이 아직 안 그려짐
+    ("Scan the QR code", [LOGO, el("img", y=300, shot="LOGO2")], "unknown", "many"),
+    ("Scan the QR code", [], "unknown", "none")])
+def test_only_real_qr_is_sent(monkeypatch, text, els, kind, qr_by):
+    out = look(monkeypatch, tab(text, *els))
+    assert (out["kind"], out["qr_by"]) == (kind, qr_by)
+    assert out.get("image") == (b64(PNG + SHOT.encode()) if kind == "qr" else None)
+
+
+@needs_node
+def test_button_is_pressed_only_in_tab_opened_by_connector(monkeypatch):
+    """사람이 연 탭을 볼 때와 고르기가 기다릴 때는 누르지 않는다."""
+    fake_clock(monkeypatch)
+    monkeypatch.setattr(pdd_jobs, "CHECK_WAIT_S", 60)
+    browser = Browser(monkeypatch, chooser())
+    assert pdd_jobs.qr_look(context())["tab"] == "existing"
+    pdd_jobs.press_refresh(context(), "T1")
+    pdd_jobs.wait_for_check(context(), "Sign in", {"id": 1})
+    assert browser.clicks == [] and {"qr_look", "qr_refresh", "check"} <= set(browser.steps)
+    assert ".click(" not in pdd_jobs.check_script() and pdd_jobs.QR_PAGE["switch_texts"] == [QR_TEXT]
+
+
+# ---------------------------------------------------------------- 정기 로그인 확인의 guard()
+
+
+@needs_node
+@pytest.mark.parametrize("view,state", [
+    (chooser(), "login"),
+    (chooser(url=HOME), "login"),                                          # 주소에 login이 없어도
+    (chooser(el(**CAPTCHA, hidden=True), el(**CAPTCHA, empty=True)), "login"),
+    (chooser(el("input", cls="captcha-input", w=300, h=120)), "login"),
+    (tab("个人中心", el(**CAPTCHA, hidden=True), url=HOME), "ok"),
+    (tab("个人中心", url=HOME), "ok"),
+    (chooser(el(**CAPTCHA)), "security"),
+    (chooser(el("iframe", src="https://x/captcha", w=300, h=200)), "security"),
+    (tab("个人中心", el(cls="slider-verify", w=300, h=200), url=HOME), "security"),
+    (tab("安全验证", url=HOME), "security"),
+    (tab("请输入短信验证码"), "security"),
+    (tab("", el("input", type="password", size=40), url=HOME), "login")])
+def test_regular_check_counts_only_visible_puzzle(monkeypatch, view, state):
+    Browser(monkeypatch, view)
+    assert pdd_jobs.run_login_check({"id": 1}, context()).result["state"] == state
+
+
+def test_security_to_login_is_not_alerted_again(admin, told):
+    for state in ("security", "login", "login", "security"):
+        job_id = add_job("pdd_login_check", "running")
+        admin.post(f"/api/agent/jobs/{job_id}/result", headers=AGENT,
+                   json={"status": "done", "result": {"stage": "login_check", "state": state}})
+    assert [t[0] for t in told] == ["핀둬둬에 보안 확인이 나왔어요"]
+
+
+# ---------------------------------------------------------------- 사람이 연 탭과 연결기가 연 탭
+
+
+OTHER = pdd_jobs.PDD_OTHER_HOME + "/login.html"
+SHOT_OF = {name: b64(PNG + name.encode() * 300) for name in ("MINE", "OPENED")}
+SMS_VIEW = ("请输入短信验证码",)
+QR_VIEW = ("扫码登录", QR)
+IN_VIEW = "in"
+
+
+def a_tab(name: str, view, url: str = LOGIN) -> dict:
+    if view == IN_VIEW:
+        return tab("个人中心", url=HOME, targetId=name)
+    return tab(view[0], *view[1:], url=url, targetId=name, shot=name * 300)
+
+
+class Laptop(Browser):
+    """탭이 여러 개인 노트북. mine(초)·opened(초)가 그때 그 탭의 화면을 준다(None이면 탭 없음).
+    qr_hold는 연 탭이 로그인되거나(qr_release 포함) hold_ends초가 되면 끝난다. 화면 읽기는 진짜 코드를 Node로 돌린다."""
+
+    def __init__(self, monkeypatch, mine=lambda t: None, opened=lambda t: None, logged_in=lambda t: False, hold_ends=None, url=LOGIN):
+        self.clock = fake_clock(monkeypatch)
+        self.mine, self.opened, self.logged_in, self.url = mine, opened, logged_in, url
+        self.hold_ends = hold_ends or pdd_jobs.QR_LOGIN_S
+        self.released, self.is_open, self.checks = threading.Event(), threading.Event(), []
+        super().__init__(monkeypatch, self.tabs)
+
+    def tabs(self, _step):
+        t = self.clock[0]
+        mine, opened = self.mine(t), self.opened(t) if self.is_open.is_set() else None
+        return [a_tab(n, v, u) for n, v, u in (("MINE", mine, self.url), ("OPENED", opened, LOGIN)) if v]
+
+    def run(self, code: str):
+        step = re.search(r"// step: (\w+)", code).group(1)
+        if step == "qr_look":
+            return super().run(code)
+        self.steps.append(step)
+        if step == "qr_hold":
+            self.is_open.set()
+            while not self.released.is_set() and self.clock[0] < self.hold_ends:
+                time.sleep(0.005)
+            state = "clear" if self.released.is_set() else "expired" if self.hold_ends < pdd_jobs.QR_LOGIN_S else "timeout"
+            return aside_out({"stage": step, "state": state, "refreshes": 0, "switch": "not_found"})
+        if step == "qr_release":
+            assert '"own": "OPENED"' in code and "MINE" not in code
+            self.released.set()
+            return aside_out({"stage": step})
+        self.checks.append(self.clock[0])
+        return aside_out({"stage": step, "state": "ok" if self.logged_in(self.clock[0]) else "login"})
+
+
+def go(laptop: Laptop) -> tuple:
+    ctx = context()
+    out = pdd_jobs.run_qr_login({"id": 1}, ctx)
+    return out, ctx.api.sent, [b["image"] for b in ctx.api.sent if b.get("image")]
+
+
+@needs_node
+def test_qr_shown_by_person_is_used(monkeypatch):
+    laptop = Laptop(monkeypatch, mine=lambda t: QR_VIEW if t < 20 else IN_VIEW, logged_in=lambda t: t >= 20)
+    out, _, images = go(laptop)
+    assert out.status == "done" and images == [SHOT_OF["MINE"]] and "qr_hold" not in laptop.steps
+    assert out.result == {"stage": "qr_login", "state": "ok", "seen": "qr", "refreshes": 0, "tab": "existing", "qr_by": "named",
+                          "home": pdd_jobs.PDD_HOME}
+
+
+@needs_node
+@pytest.mark.parametrize("url", [LOGIN, OTHER])
+def test_qr_shown_later_by_person_is_used(monkeypatch, url):
+    """사람이 연 로그인 탭에 QR이 없으면 새 탭을 연다. 기다리는 동안 사람이 QR을 띄우면(어느 도메인이든) 그것을 보여 주고,
+    승인되면 연 탭을 정리하고 끝낸다."""
+    laptop = Laptop(monkeypatch, mine=lambda t: SMS_VIEW if t < 60 else QR_VIEW if t < 100 else IN_VIEW, url=url,
+                    opened=lambda t: SMS_VIEW, logged_in=lambda t: t >= 100)
+    out, sent, images = go(laptop)
+    assert out.status == "done" and images == [SHOT_OF["MINE"]] and laptop.released.is_set() and laptop.clock[0] < 120
+    assert (out.result["tab"], out.result["seen"], out.result["switch"]) == ("existing", "qr", "not_found")
+    assert laptop.steps.count("qr_hold") == 1 and laptop.clicks == []
+    states = [b["state"] for b in sent]
+    assert "sms" in states and states.index("sms") < states.index("qr")
+
+
+@needs_node
+def test_qr_in_opened_tab_is_used(monkeypatch):
+    """연결기가 연 탭에 QR이 나오면(단추를 연결기가 눌렀든 사람이 눌렀든) 그것을 보여 준다."""
+    laptop = Laptop(monkeypatch, mine=lambda t: SMS_VIEW, opened=lambda t: SMS_VIEW if t < 60 else QR_VIEW)
+    out, _, images = go(laptop)
+    assert images == [SHOT_OF["OPENED"]] and out.result["tab"] == "opened" and out.result["seen"] == "qr"
+
+
+@needs_node
+def test_person_qr_goes_on_after_opened_tab_expired(monkeypatch):
+    laptop = Laptop(monkeypatch, mine=lambda t: SMS_VIEW if t < 30 else QR_VIEW if t < 150 else IN_VIEW,
+                    opened=lambda t: QR_VIEW, hold_ends=80, logged_in=lambda t: t >= 150)
+    out, _, images = go(laptop)
+    assert out.status == "done" and images == [SHOT_OF["OPENED"], SHOT_OF["MINE"]] and 150 <= laptop.clock[0] < 170
+
+
+@needs_node
+def test_login_in_another_tab_is_noticed(monkeypatch):
+    """문자로 직접 로그인해 두 탭이 그대로여도 가끔 확인해 알아챈다. 30초 이상 띄운다."""
+    laptop = Laptop(monkeypatch, mine=lambda t: SMS_VIEW, opened=lambda t: SMS_VIEW, logged_in=lambda t: t >= 120)
+    out, sent, _ = go(laptop)
+    assert out.status == "done" and out.result["state"] == "ok" and laptop.released.is_set() and laptop.clock[0] < 200
+    assert len(laptop.checks) >= 2 and all(b - a >= 30 for a, b in zip([0, *laptop.checks], laptop.checks))
+    assert sent[-1]["state"] == "checking"
+
+
+@needs_node
+def test_login_is_checked_once_more_at_the_end(monkeypatch):
+    laptop = Laptop(monkeypatch, mine=lambda t: SMS_VIEW, opened=lambda t: QR_VIEW, logged_in=lambda t: t >= pdd_jobs.QR_LOGIN_S)
+    out, _, _ = go(laptop)
+    assert out.status == "done" and len(laptop.checks) == 1  # QR이 보이는 동안에는 따로 확인하지 않는다
+
+
+@needs_node
+def test_puzzle_in_person_tab_waits_without_new_tab(monkeypatch):
+    laptop = Laptop(monkeypatch, mine=lambda t: ("拖动滑块完成拼图", QR))
+    out, _, images = go(laptop)
+    assert "qr_hold" not in laptop.steps and images == [] and laptop.clicks == []
+    assert out.status == "failed" and out.result == {"stage": "qr_login", "state": "timeout", "seen": "puzzle", "refreshes": 0,
+                                                     "tab": "existing", "puzzle_by": "words", "qr_too": True, "home": pdd_jobs.PDD_HOME}
+
+
+@needs_node
+def test_not_alerted_while_opened_tab_is_switching(monkeypatch):
+    laptop = Laptop(monkeypatch, opened=lambda t: SMS_VIEW if t < 20 else QR_VIEW)
+    _, sent, _ = go(laptop)
+    assert {b["state"] for b in sent} <= {"loading", "qr", "checking", "closed"}
+
+
+@needs_node
+def test_old_login_tab_does_not_hide_that_person_logged_in(monkeypatch):
+    """QR을 띄운 탭이 로그인됐는데 옛 로그인 탭이 옆에 남아 있다."""
+    clock = fake_clock(monkeypatch)
+    old = a_tab("OLD", QR_VIEW)
+    steps = []
+
+    def scene(step):
+        steps.append(step)
+        return [a_tab("MINE", QR_VIEW if clock[0] < 9 else IN_VIEW), *([old] if clock[0] >= 9 else [])]
+
+    browser = Browser(monkeypatch, scene)
+    real = browser.run
+    monkeypatch.setattr(agent.Context, "aside_repl", lambda ctx, code, timeout_s=120: aside_out(
+        {"stage": "login_check", "state": "ok"}) if "// step: login_check" in code else real(code))
+    out = pdd_jobs.run_qr_login({"id": 1}, context())
+    assert out.status == "done" and "qr_hold" not in steps and clock[0] < 20
 
 
 SMS_AGAIN = [el("button", text="重新获取"), el("button", text="刷新")]
@@ -793,7 +1192,7 @@ def test_expired_qr_is_pressed_once_then_new_qr_is_left_alone(monkeypatch):
     browser = Browser(monkeypatch, tab("二维码已失效", QR, el("a", text="点击刷新"), after=fresh))
     assert pdd_jobs.press_refresh(context(), "T1") == "pressed" and browser.clicks == ["点击刷新"]
     browser.clicks.clear()
-    assert pdd_jobs.QrTab(context(), 100, 3).wait() == {"state": "timeout", "refreshes": 1}
+    assert pdd_jobs.QrTab(context(), 100, 3).wait() == {"state": "timeout", "refreshes": 1, "switch": ""}
     assert browser.clicks == ["点击刷新"]
 
 

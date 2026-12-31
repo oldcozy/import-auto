@@ -11,7 +11,11 @@ import Spinner, { Working } from "../../components/Spinner";
 const BUSY_POLL_MS = 2000;
 const RETRY_MS = 10000; // 처음 불러오기가 실패했을 때
 
+/** home: 연결기가 쓰는 핀둬둬 주소(서버가 정해진 두 주소일 때만 준다. 모르면 빈 글자) */
+type View = QrLoginState & { home?: string };
+
 const MANUAL_TEXT: Record<string, string> = {
+  chooser: "로그인 방법을 고르는 화면이에요.",
   sms: "문자 인증 화면이 나왔어요.",
   puzzle: "퍼즐 맞추기 화면이 나왔어요.",
   password: "QR 없이 비밀번호를 넣는 화면이에요.",
@@ -52,17 +56,18 @@ async function saveImage(blob: Blob) {
 }
 
 export default function PddLoginPage() {
-  const [view, setView] = useState<QrLoginState | null>(null);
+  const [view, setView] = useState<View | null>(null);
   const [readAt, setReadAt] = useState(0);
   const [now, setNow] = useState(0);
   const [qr, setQr] = useState<{ no: number; url: string; blob: Blob } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [again, setAgain] = useState(false); // 직접 하는 동안 [QR 보기]를 다시 눌렀다
   const [error, setError] = useState("");
   const [denied, setDenied] = useState(false);
   const [hidden, setHidden] = useState(false);
   const alive = useRef(true);
 
-  const show = useCallback((v: QrLoginState) => {
+  const show = useCallback((v: View) => {
     if (!alive.current) return;
     setView(v);
     setReadAt(Date.now());
@@ -140,7 +145,9 @@ export default function PddLoginPage() {
   async function start() {
     setBusy(true);
     try {
-      show(await pddApi.startQrLogin());
+      const v = await pddApi.startQrLogin();
+      show(v);
+      setAgain(v.state === "manual" || v.by_hand);
     } catch (e) {
       fail(e);
     } finally {
@@ -210,7 +217,7 @@ export default function PddLoginPage() {
               <p>
                 QR이 만료됐어요.{" "}
                 {view.by_hand
-                  ? "노트북 화면에서 직접 새로 고쳐 주세요. 새 QR이 뜨면 여기에도 저절로 보여요."
+                  ? "노트북 Aside에 뜬 핀둬둬 화면에서 새로 고쳐 주세요. 새 QR이 뜨면 여기에도 저절로 보여요."
                   : view.left > 0
                     ? "새 QR이 뜨면 저절로 바뀌어요. 안 바뀌면 [QR 보기]를 눌러 주세요."
                     : "[QR 보기]를 다시 눌러 주세요."}
@@ -231,9 +238,18 @@ export default function PddLoginPage() {
           {s === "manual" && (
             <div className="notice error" role="alert">
               <p>
-                <strong>노트북 화면에서 직접 해 주세요.</strong> {MANUAL_TEXT[view.seen] ?? "QR을 찾지 못했어요."}
+                <strong>{MANUAL_TEXT[view.seen] ?? "QR을 찾지 못했어요."}</strong>
               </p>
-              {view.left > 0 && <p>로그인되면 저절로 이어져요.</p>}
+              <p>
+                노트북 Aside에서 핀둬둬 로그인 화면
+                {view.home && <span style={{ overflowWrap: "anywhere" }}>({view.home})</span>}을{" "}
+                {view.seen === "puzzle" ? "열어 직접 풀어 주세요." : "열어 주세요."}
+              </p>
+              <p>
+                {view.seen !== "puzzle" && "‘Sign in with QR code’를 누르면 QR이 나와요. "}
+                QR을 띄운 채 두고 여기서 [QR 보기]를 다시 누르세요.
+              </p>
+              <p>밖에 있으면 크롬 원격 데스크톱으로 노트북을 여세요.</p>
             </div>
           )}
 
@@ -247,7 +263,7 @@ export default function PddLoginPage() {
             <button
               type="button"
               className={image ? "btn grow" : "btn primary grow"}
-              disabled={busy || s === "loading" || image !== null || (s === "manual" && view.left > 0) || view.by_hand}
+              disabled={busy || s === "loading" || image !== null}
               onClick={() => void start()}
             >
               {busy ? (
@@ -260,6 +276,11 @@ export default function PddLoginPage() {
               )}
             </button>
           </div>
+          {again && view.left > 0 && (s === "manual" || view.by_hand) && (
+            <p className="muted" role="status">
+              노트북을 계속 보고 있어요. QR이 뜨면 여기에 바로 나와요.
+            </p>
+          )}
         </>
       )}
     </main>
