@@ -13,6 +13,7 @@
 - 작업 코드에서 예외가 나면 '실패'가 아니라 '확인 필요(needs_check)'로 보낸다. 올리기·결제처럼 실제로 됐는지 모르는
   일을 다시 하지 않게 하려는 것이다. 다시 해도 되는 일은 작업 코드가 Outcome("failed", ...)를 직접 돌려준다.
 - 결과 보내기는 연결 오류면 같은 요청을 다시 보낸다. Aside를 다시 실행하지는 않는다.
+  끝내 못 보낸 결과는 들고 있다가, 서버에 다시 붙으면 다음 작업을 받기 전에 먼저 보낸다(_unsent. 연결기를 끄면 잃는다).
 - 토큰은 환경 변수 AGENT_TOKEN 또는 저장소 루트 .env에서 읽는다. 로그에 찍지 않는다.
 - 시험용: 환경 변수 ASIDE_BIN으로 가짜 aside 실행 파일을 쓸 수 있다.
 """
@@ -40,6 +41,7 @@ ROOT = Path(__file__).resolve().parent.parent
 JOB_MODULES = ("asap_jobs", "pdd_jobs")
 POLL_SECONDS = 6
 RESULT_RETRIES = 5
+RESEND_TRIES = 20  # 들고 있던 결과에 서버가 계속 오류(5xx)로 답하면 이만큼만 다시 보낸다
 
 
 @dataclass
@@ -293,21 +295,48 @@ def run_job(api: Api, job: dict, handlers: dict, aside_bin: str) -> Outcome:
     return outcome
 
 
+_unsent: dict[int, dict] = {}  # 끝내 못 보낸 결과 {작업 번호: {"body", "tries"}}
+
+
+def _post_result(api: Api, job_id: int, body: dict) -> None:
+    """결과를 한 번 보낸다. 다시 보내 볼 만한 오류(연결 오류, 5xx)면 예외."""
+    try:
+        answer = api.json("POST", f"/api/agent/jobs/{job_id}/result", body)
+    except urllib.error.HTTPError as e:
+        if e.code >= 500:
+            raise
+        log(f"결과를 받지 않았어요(작업 {job_id}, HTTP {e.code})")
+        return
+    if answer.get("accepted") is False:
+        # 서버가 이미 끝난 작업으로 봄. '하는 중' 신호가 20분 끊겨 닫힌 것이면 올리기·고르기는 늦어도 받지만,
+        # 그 사이 사람이 손댔거나 다른 종류면 반영하지 않는다
+        log(f"결과를 받지 않았어요(작업 {job_id}: 서버에서는 이미 {answer.get('status')}). 보낸 결과: {body['status']} {body['message']}")
+
+
 def send_result(api: Api, job_id: int, outcome: Outcome) -> None:
     body = {"status": outcome.status, "message": outcome.message, "result": outcome.result}
     for attempt in range(RESULT_RETRIES):
         try:
-            answer = api.json("POST", f"/api/agent/jobs/{job_id}/result", body)
-            if answer.get("accepted") is False:
-                # 서버가 이미 끝난 작업으로 봄('하는 중' 신호가 20분 끊겨 '확인 필요'가 됨). 결과는 버려진다
-                log(f"결과를 받지 않았어요(작업 {job_id}: 서버에서는 이미 {answer.get('status')}). 보낸 결과: {outcome.status} {outcome.message}")
-            return
-        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-            if isinstance(e, urllib.error.HTTPError) and e.code < 500:
-                log(f"결과를 받지 않았어요(작업 {job_id}, HTTP {e.code})")
-                return
+            return _post_result(api, job_id, body)
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
             time.sleep(min(30, 2**attempt))
-    log(f"결과를 보내지 못했어요(작업 {job_id}). 서버에서 '확인 필요'로 바뀔 거예요.")
+    _unsent[job_id] = {"body": body, "tries": 0}
+    log(f"결과를 보내지 못했어요(작업 {job_id}). 서버에 다시 붙으면 다시 보내요.")
+
+
+def resend_results(api: Api) -> None:
+    """들고 있던 결과를 다시 보낸다. 연결 오류는 그대로 올려 이번 차례에는 새 작업을 받지 않는다."""
+    for job_id, item in list(_unsent.items()):
+        try:
+            _post_result(api, job_id, item["body"])
+        except urllib.error.HTTPError:
+            item["tries"] += 1
+            if item["tries"] < RESEND_TRIES:
+                continue
+            log(f"결과를 끝내 보내지 못했어요(작업 {job_id}): {item['body']['status']} {item['body']['message']}")
+        else:
+            log(f"들고 있던 결과를 보냈어요(작업 {job_id})")
+        del _unsent[job_id]
 
 
 def result_note(outcome: Outcome) -> str:
@@ -324,6 +353,7 @@ _claim = {"token": ""}
 
 def serve_once(api: Api, handlers: dict, aside_bin: str) -> bool:
     """작업이 있으면 하나 하고 True."""
+    resend_results(api)
     if not _claim["token"]:
         _claim["token"] = uuid.uuid4().hex
     claimed = api.json("POST", "/api/agent/jobs/claim", {"kinds": sorted(handlers), "claim_token": _claim["token"]})

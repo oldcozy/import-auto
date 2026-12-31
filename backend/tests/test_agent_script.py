@@ -146,6 +146,58 @@ def test_rejected_late_result_is_logged(fake_aside, capsys):
     assert "결과를 받지 않았어요(작업 7: 서버에서는 이미 needs_check)" in out and "done 읽었어요" in out
 
 
+class DownApi(FakeApi):
+    """결과 보내기만 정해진 오류를 내는 서버."""
+
+    error: Exception | None = ConnectionError("끊김")
+    claims = 0
+
+    def json(self, method, path, body=None):
+        if path.endswith("/claim"):
+            self.claims += 1
+        if path.endswith("/result") and self.error:
+            raise self.error
+        return super().json(method, path, body)
+
+
+@pytest.fixture
+def down(fake_aside, monkeypatch):
+    monkeypatch.setattr(agent.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(agent, "_unsent", {})
+    api = DownApi([job()])
+    ran = []
+    handlers = {"k": lambda j, ctx: ran.append(1) or agent.Outcome("done", "신청했어요", {"request_no": "GR1"})}
+    agent.serve_once(api, handlers, fake_aside)  # 결과를 끝내 못 보냄
+    return api, lambda: agent.serve_once(api, handlers, fake_aside), ran
+
+
+def test_unsent_result_is_sent_before_next_claim(down):
+    """못 보낸 결과는 버리지 않고, 서버에 다시 붙으면 새 작업을 받기 전에 보낸다. 작업을 다시 하지는 않는다(이슈 #45)."""
+    api, serve, ran = down
+    assert api.sent == [] and api.claims == 1
+    with pytest.raises(ConnectionError):
+        serve()
+    assert api.claims == 1  # 아직 끊겨 있으면 새 작업을 받지 않는다
+    api.error = None
+    assert serve() is False
+    body = {"status": "done", "message": "신청했어요", "result": {"request_no": "GR1"}}
+    assert api.sent == [("/api/agent/jobs/7/result", body)] and api.claims == 2
+    serve()
+    assert len(api.sent) == 1 and ran == [1]
+
+
+def test_unsent_result_gives_up_on_server_error(down, capsys):
+    """서버가 그 결과에 계속 5xx로 답해도 다른 작업은 이어서 하고, 정해진 만큼만 다시 보낸다."""
+    import urllib.error
+
+    api, serve, _ran = down
+    api.error = urllib.error.HTTPError("http://x", 500, "x", {}, None)
+    for _ in range(agent.RESEND_TRIES):
+        assert serve() is False
+    assert api.claims == 1 + agent.RESEND_TRIES and agent._unsent == {}
+    assert "끝내 보내지 못했어요(작업 7): done 신청했어요" in capsys.readouterr().out
+
+
 def test_unknown_kind_fails_and_no_job_returns_false(fake_aside):
     api = FakeApi([job(kind="nope")])
     agent.serve_once(api, {"k": lambda j, c: agent.Outcome("done")}, fake_aside)
