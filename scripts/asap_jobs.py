@@ -450,6 +450,29 @@ def form_script(content: bytes, file_name: str, submit: bool) -> str:
     )
 
 
+def _sibling(name: str):
+    """scripts/ 안의 파일. 연결기는 작업 코드를 파일로 불러오므로(agent.load_handlers) 같은 폴더에서 직접 찾는다."""
+    spec = importlib.util.spec_from_file_location(f"ruda_{name}", Path(__file__).with_name(f"{name}.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+scrub = _sibling("scrub").scrub
+
+
+def error_kind(text: object) -> str:
+    """화면·repl 오류 글에서 종류, 기다린 시간, 거른 첫 줄(scrub.py)만 남긴다. 원문에는 화면 내용이나 넘긴 값이 섞일 수 있다."""
+    text = str(text or "")
+    if not text:
+        return ""
+    name = re.match(r"\s*([A-Za-z]{0,40}(?:Error|Exception))\b", text)
+    waited = re.search(r"Timeout (\d{1,7})ms exceeded", text)
+    kind = (name.group(1) if name else "오류") + (f"({waited.group(1)}ms 초과)" if waited else "")
+    detail = scrub(text[name.end():].lstrip(" :") if name else text)
+    return f"{kind}: {detail}" if detail else kind
+
+
 def parse(run) -> dict:
     """repl 출력에서 우리 코드가 찍은 JSON({stage: ...})을 찾는다.
 
@@ -462,7 +485,7 @@ def parse(run) -> dict:
     wrapped = data.get("run") if isinstance(data, dict) else None
     if isinstance(wrapped, dict):
         if wrapped.get("error"):
-            return {"stage": "repl_error", "error": str(wrapped["error"]).splitlines()[0][:200]}
+            return {"stage": "repl_error", "error": error_kind(wrapped["error"])}
         for part in wrapped.get("content") or []:
             if isinstance(part, dict) and isinstance(part.get("text"), str):
                 texts.append(part["text"])
@@ -595,7 +618,7 @@ def run_upload(job: dict, ctx) -> Outcome:
         return _fail(
             stage,
             "예치금 자동결제[배송비]가 꺼지지 않아 멈췄어요. 신청하지 않았어요.",
-            dialogs=form.get("dialogs", []),
+            dialogs=[redact(str(d))[:250] for d in form.get("dialogs") or []],
         )
     if stage == "not_ready":
         return _fail(
@@ -650,7 +673,7 @@ def submit_diagnosis(form: dict) -> dict:
         "navs": navs,
         "went_action": bool(form.get("went_action")),
         "text_head": text_head(str(form.get("text_head") or "")),
-        "error": str(form.get("error") or "")[:200],
+        "error": error_kind(form.get("error")),
     }
 
 
@@ -1389,12 +1412,8 @@ def relogin_script(handover_url: str) -> str:
 
 
 def _credentials():
-    """scripts/credentials.py. 연결기는 작업 코드를 파일로 불러오므로(agent.load_handlers) 같은 폴더에서 직접 찾는다."""
-    path = Path(__file__).with_name("credentials.py")
-    spec = importlib.util.spec_from_file_location("ruda_credentials", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    """scripts/credentials.py."""
+    return _sibling("credentials")
 
 
 def run_login_check(job: dict, ctx) -> Outcome:
