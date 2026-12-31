@@ -29,6 +29,7 @@ from app.asap.excel import ExcelError
 from app.asap.rules import SHIP_INCHEON, SHIP_METHODS, SHIP_PYEONGTAEK, Purpose, check_personal_customs_no
 from app.auth import current_user
 from app.db import get_session
+from app.pdd import common
 
 
 class _QuietValidationRoute(APIRoute):
@@ -425,7 +426,9 @@ def add_orders(
     bundle = _get_bundle(session, user, bundle_id)
     _require_editable(bundle, session)
     orders = session.scalars(
-        select(models.Order).where(models.Order.id.in_(body.order_ids), models.Order.owner_id == user.id)
+        select(models.Order).where(
+            models.Order.id.in_(body.order_ids), models.Order.owner_id == user.id, common.NOT_DELETED
+        )
     ).all()
     if len(orders) != len(set(body.order_ids)):
         raise HTTPException(404, "주문을 찾을 수 없어요.")

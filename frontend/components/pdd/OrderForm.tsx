@@ -317,9 +317,7 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onDelete, st
           ) : bundled ? (
             <p className="muted">상자에 들어간 물건은 상자에서 먼저 빼야 지울 수 있어요.</p>
           ) : (
-            <div className="actions">
-              <DeleteButton busy={busy} onConfirm={remove} />
-            </div>
+            <DeleteButton busy={busy} onConfirm={remove} />
           )}
         </section>
       )}
@@ -511,19 +509,26 @@ function DeleteButton({ busy, onConfirm }: { busy: boolean; onConfirm: () => voi
   const [asking, setAsking] = useState(false);
   if (!asking) {
     return (
-      <button type="button" className="btn danger grow" disabled={busy} onClick={() => setAsking(true)}>
-        이 주문 지우기
-      </button>
+      <div className="actions">
+        <button type="button" className="btn danger grow" disabled={busy} onClick={() => setAsking(true)}>
+          이 주문 지우기
+        </button>
+      </div>
     );
   }
   return (
     <>
-      <button type="button" className="btn danger grow" disabled={busy} onClick={onConfirm}>
-        정말 지우기
-      </button>
-      <button type="button" className="btn grow" disabled={busy} onClick={() => setAsking(false)}>
-        그만두기
-      </button>
+      <p className="muted" role="status">
+        지우면 다시 들어오지 않아요.
+      </p>
+      <div className="actions">
+        <button type="button" className="btn danger grow" disabled={busy} onClick={onConfirm}>
+          정말 지우기
+        </button>
+        <button type="button" className="btn grow" disabled={busy} onClick={() => setAsking(false)}>
+          그만두기
+        </button>
+      </div>
     </>
   );
 }

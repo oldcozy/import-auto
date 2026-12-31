@@ -72,7 +72,7 @@ def _pick_orders(session: Session, pick: models.PickRequest) -> dict:
     ids = [c.order_id for c in pick.candidates if c.order_id]
     if not ids:
         return {"orders": []}
-    orders = {o.id: o for o in session.scalars(select(models.Order).where(models.Order.id.in_(ids)))}
+    orders = {o.id: o for o in session.scalars(select(models.Order).where(models.Order.id.in_(ids), common.NOT_DELETED))}
     out = []
     for c in pick.candidates:
         o = orders.get(c.order_id) if c.order_id else None

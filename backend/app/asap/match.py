@@ -21,6 +21,7 @@ from app import models
 from app.agent import hold, jobs
 from app.asap import status
 from app.asap.rules import Purpose
+from app.pdd import common
 
 KIND = "asap_match"
 MAX_PER_JOB = 30  # 한 작업에서 찾는 주문 수. 남으면 끝난 뒤 다음 작업을 줄 세운다.
@@ -38,6 +39,7 @@ def candidates_query(owner_id: int):
         models.Order.tracking_no != "",
         models.Order.bundle_id.is_(None),
         models.Order.asap_checked_at.is_(None),
+        common.NOT_DELETED,
     )
 
 
@@ -68,7 +70,7 @@ def targets_for(session: Session, job: models.Job) -> list[dict]:
     if "order_ids" in payload:  # 같은 작업에서 다시 물으면 처음 고른 것을 준다
         ids = [i for i in payload["order_ids"] if isinstance(i, int)]
         orders = [session.get(models.Order, i) for i in ids]
-        orders = [o for o in orders if o is not None and o.owner_id == job.owner_id]
+        orders = [o for o in orders if o is not None and o.owner_id == job.owner_id and not common.is_deleted(o)]
     else:
         orders = list(session.scalars(candidates_query(job.owner_id).order_by(models.Order.id).limit(MAX_PER_JOB)))
         payload["order_ids"] = [o.id for o in orders]
@@ -172,7 +174,7 @@ def handle_result(session: Session, job: models.Job, status_: str, result: dict)
         if order_id not in allowed:
             return None
         order = session.get(models.Order, order_id)
-        if order is None or order.owner_id != job.owner_id or order.bundle_id is not None:
+        if order is None or order.owner_id != job.owner_id or order.bundle_id is not None or common.is_deleted(order):
             return None
         return order
 
@@ -217,7 +219,7 @@ def handle_result(session: Session, job: models.Job, status_: str, result: dict)
 
 def _tell_ready_to_bundle(session: Session, owner_id: int) -> None:
     """찾기가 끝나 묶을 주문만 남았으면 '묶어서 보낼까요?'를 보낸다(pdd는 찾기 전에는 이 알림을 미룬다)."""
-    from app.pdd import common, imports
+    from app.pdd import imports
 
     if imports.ready_to_bundle(session, owner_id):
         common.tell(session, owner_id, "상자에 모아 보낼까요?", "결제한 주문에 트래킹 넘버가 다 들어왔어요.", "/bundles")
@@ -236,6 +238,7 @@ def reset_checked(session: Session, owner_id: int, order_ids: list[int] | None =
         models.Order.tracking_no != "",
         models.Order.bundle_id.is_(None),
         models.Order.asap_checked_at.is_not(None),
+        common.NOT_DELETED,
     )
     if order_ids is not None:
         query = query.where(models.Order.id.in_(order_ids))

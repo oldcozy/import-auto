@@ -132,8 +132,8 @@ def test_delete(logged_in):
     order = make_order(logged_in, order_body())
     assert logged_in.delete(f"/api/orders/{order['id']}").status_code == 204
     assert logged_in.get(f"/api/orders/{order['id']}").status_code == 404
-    with SessionLocal() as session:
-        assert session.query(models.OrderItem).count() == 0
+    with SessionLocal() as session:  # 주문번호가 있으면 다시 들어오지 않게 행을 남긴다(test_pdd_deleted_orders.py)
+        assert session.get(models.Order, order["id"]).status == "deleted:paid"
 
 
 def test_validation(logged_in):

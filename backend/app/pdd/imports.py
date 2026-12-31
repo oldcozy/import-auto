@@ -20,6 +20,7 @@
 - 트래킹 번호: 비어 있으면 채운다. 이미 다른 값이 있으면 바꾸지 않고 '트래킹 번호가 달라요' 알림을 남긴다.
 - 없으면 새 주문서(source=import, status=paid, purpose=personal).
 - AI가 채운 영문상품명·품목번호는 ai_filled에 넣는다(사람이 확인하기 전까지 '확인 필요').
+- 사람이 지운 주문(common.is_deleted)은 다시 만들지도 고치지도 않는다.
 - 결제 대기·취소·환불 주문은 건너뛴다. 공동구매 모이는 중(拼单中)은 결제됨으로 본다. 상품 글은 자료일 뿐이라 글자로만 저장한다.
 """
 
@@ -280,7 +281,9 @@ def known_orders(session: Session, user: models.User) -> list[dict]:
     ).all()
     # 배송 완료인데 트래킹이 빈 주문은 track=true(다시 읽음). 끝내 못 읽어 no_tracking이 된 주문은 더 읽지 않는다.
     return [
-        {"order_no": o.pdd_order_no, "track": o.status != NO_TRACKING_STATUS and not is_delivered(o)} for o in rows
+        {"order_no": o.pdd_order_no,
+         "track": o.status != NO_TRACKING_STATUS and not common.is_deleted(o) and not is_delivered(o)}
+        for o in rows
     ]
 
 
@@ -461,9 +464,13 @@ def dropped_lines(session: Session) -> list[str]:
             select(models.Order.pdd_order_no, models.Order.synced_at)
             .where(models.Order.owner_id == owner_id, models.Order.pdd_order_no.in_(list(entries)))
         ).all())
+        deleted = set(session.scalars(
+            select(models.Order.pdd_order_no)
+            .where(models.Order.owner_id == owner_id, models.Order.pdd_order_no.in_(list(entries)), ~common.NOT_DELETED)
+        ))
         by_reason: dict[str, list[str]] = {}
         for key, (reason, at) in entries.items():
-            if synced.get(key) and synced[key].isoformat() >= at:
+            if key in deleted or (synced.get(key) and synced[key].isoformat() >= at):
                 continue
             by_reason.setdefault(reason, []).append("번호 없음" if key.startswith("?") else key)
         if not by_reason:
@@ -594,7 +601,7 @@ def merge_orders(session: Session, owner_id: int, raw_orders: object, skipped_in
             select(models.Order)
             .where(models.Order.owner_id == owner_id, models.Order.pdd_order_no == data["order_no"])
             .options(selectinload(models.Order.items))
-            .order_by(models.Order.id)
+            .order_by(~common.NOT_DELETED, models.Order.id)  # 같은 번호가 둘이면 안 지운 것
             .limit(1)
         )
         if order is None:
@@ -618,6 +625,8 @@ def merge_orders(session: Session, owner_id: int, raw_orders: object, skipped_in
             summary["created"] += 1
             if data["tracking_no"]:
                 summary["tracking_new"] += 1
+            continue
+        if common.is_deleted(order):
             continue
 
         edited = set(load_list(order.edited_fields))

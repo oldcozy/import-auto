@@ -118,7 +118,7 @@ def _ko_orders(session: Session, owner_id: int) -> list[models.Order]:
     """한국어 이름은 화면에 보이는 모든 주문에 짓는다(에이셉에서 찾아 받은 주문 포함). 원문 제목만 쓰므로 싸다."""
     return list(session.scalars(
         select(models.Order)
-        .where(models.Order.owner_id == owner_id)
+        .where(models.Order.owner_id == owner_id, common.NOT_DELETED)
         .options(selectinload(models.Order.items))
         .order_by(models.Order.pdd_order_no.desc(), models.Order.id.desc())
     ))
@@ -173,7 +173,8 @@ def fill_targets(job_id: int, session: Session = Depends(get_session)) -> dict:
         needs = payload.get("needs") if isinstance(payload.get("needs"), dict) else {}
         ids = [i for i in payload["item_ids"] if isinstance(i, int)]
         rows = [(session.get(models.OrderItem, i), needs.get(str(i)) or []) for i in ids]
-        rows = [(i, n) for i, n in rows if i is not None and i.order.owner_id == job.owner_id]
+        rows = [(i, n) for i, n in rows if i is not None and i.order.owner_id == job.owner_id
+                and not common.is_deleted(i.order)]
     else:
         skip = {i for i in payload.get("skip") or [] if isinstance(i, int)}
         rows = targets(session, job.owner_id, skip)
@@ -195,7 +196,7 @@ def apply_fill(session: Session, job: models.Job, raw_items: object) -> int:
         if not isinstance(raw, dict) or raw.get("item_id") not in allowed:
             continue
         item = session.get(models.OrderItem, raw["item_id"])
-        if item is None or item.order.owner_id != job.owner_id:
+        if item is None or item.order.owner_id != job.owner_id or common.is_deleted(item.order):
             continue
         # 이 물건에 맡긴 칸만 받는다(예: 에이셉에서 받은 주문은 한국어 이름만)
         asked = needs.get(str(item.id)) if isinstance(needs.get(str(item.id)), list) else ["name_en", "hs_no", "name_ko"]
