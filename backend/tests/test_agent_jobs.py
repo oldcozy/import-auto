@@ -166,6 +166,25 @@ def test_waiting_keeps_job_running_and_notifies_admins_once(client, db, monkeypa
     assert client.post("/api/agent/jobs/999999/waiting", json={}, headers=AUTH).status_code == 404
 
 
+def test_each_new_waiting_notifies_once(client, db, monkeypatch):
+    """풀린 뒤 또 막혀 새로 기다리면 다시 알린다. 대답을 잃어 같은 기다림을 다시 보내면 알리지 않는다(2026-12-31)."""
+    from app import notify
+
+    told = []
+    monkeypatch.setattr(notify, "notify_admins", lambda session, title, body, url: told.append((body, url)))
+    user = _user_with_profile(db)
+    for _ in range(2):  # 다음 작업도 처음부터 똑같이 센다
+        told.clear()
+        job = jobs.enqueue(db, user, "pdd_pick", {}, bundle_id=None)
+        db.commit()
+        client.post("/api/agent/jobs/claim", json={"kinds": ["pdd_pick"]}, headers=AUTH)
+        for n in (1, 1, 2, 2, 2, 3, 3):
+            body = {"message": f"확인 {n}", "round": n}
+            assert client.post(f"/api/agent/jobs/{job.id}/waiting", json=body, headers=AUTH).json() == {"ok": True, "status": "running"}
+        assert told == [(f"확인 {n}", "/pdd-login") for n in (1, 2, 3)]
+        client.post(f"/api/agent/jobs/{job.id}/result", json={"status": "failed", "message": "끝"}, headers=AUTH)
+
+
 def test_status_txt_is_open_and_numbers_only(client, db):
     """infra watchdog용: 로그인·토큰 없이 숫자 다섯 한 줄(붙음 연결기수 마지막응답뒤초 진행중작업수 로그인풀린수)."""
     from app.agent import routes

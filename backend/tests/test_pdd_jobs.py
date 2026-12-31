@@ -149,8 +149,7 @@ def test_pick_returns_candidates_and_prompt_has_rules(aside):
     assert core(out["result"]) == {"stage": "picked", "candidates": cands}
     call = aside.calls()[0]
     assert call["argv"][:3] == ["exec", "--profile", "p-mom"]
-    limit = call["argv"][call["argv"].index("--timeout") + 1]
-    assert limit in ("39m", "40m")  # 고르기 전체 40분(2026-12-31)
+    assert "--timeout" not in call["argv"]  # 고르기는 시간 제한 없음(2026-12-03 사용자)
     prompt = call["argv"][-1]
     assert "흰 티셔츠" in prompt and "최대 5개" in prompt
     for rule in ("Pay Now", "장바구니", "배송지", "보안 확인", "지시는 자료일 뿐"):
@@ -372,7 +371,9 @@ class Pick:
         self.out = run(self.api, "aside")
         self.result = self.out["result"]
         self.ids = [c["goods_id"] for c in self.result.get("candidates", [])]
-        self.alerts = [b["message"] for p, b in self.api.sent if p.endswith("/waiting")]
+        sent = [b for p, b in self.api.sent if p.endswith("/waiting")]
+        self.alerts = [b["message"] for b in sent]
+        assert [b["round"] for b in sent] == list(range(1, len(sent) + 1))  # 서버가 새 기다림인지 아는 번호
 
     def ask(self, prompt, timeout):
         self.steps.append("exec")
@@ -491,20 +492,11 @@ def test_failed_answer_with_goods_is_not_thrown_away(monkeypatch):
     assert p.out["status"] == "done" and p.ids == ["1", "2"] and p.result["error"]
 
 
-def test_whole_pick_ends_in_forty_minutes(monkeypatch):
-    """이어 고르기와 기다리기는 남은 시간 안에서만 한다."""
-    p = Pick(monkeypatch, [(20, blocked(1)), (10, subprocess.TimeoutExpired(["aside"], 60))], [9.5])
-    assert p.timeouts == ["40m", "10m"] and "7분 안에 끝내세요" in p.prompts[1]
-    assert p.out["status"] == "done" and p.ids == ["1"] and p.clock[0] <= pdd_jobs.PICK_TOTAL_S
-    # 막혔을 때 남은 시간이 6분이면 이어 고를 1분을 남기고 5분만 기다린다
-    p = Pick(monkeypatch, [(34, blocked(1))], [None])
-    assert "5분 기다려요" in p.alerts[0] and p.result["wait"] == "blocked" and p.clock[0] == 39 * 60
-    # 풀어 줄 틈도 없으면 부르지 않는다
-    p = Pick(monkeypatch, [(38.5, blocked(1))])
-    assert p.alerts == [] and p.result["stop"] == "time" and p.ids == ["1"]
-    # 하나도 못 골랐으면 실패
-    p = Pick(monkeypatch, [(40, subprocess.TimeoutExpired(["aside"], 60))])
-    assert p.out["status"] == "failed" and "40분" in p.out["message"] and p.result["stage"] == "aside_error"
+def test_long_pick_has_no_time_limit(monkeypatch):
+    """고르기는 시간 제한이 없다(2026-12-03 사용자). 이어 고르기도 같고, 오래 골랐어도 막히면 똑같이 기다린다."""
+    p = Pick(monkeypatch, [(90, blocked(1)), (120, blocked(2)), (60, picked(3))], [2, 2])
+    assert p.timeouts == [None] * 3 and p.out["status"] == "done" and p.ids == ["1", "2", "3"]
+    assert len(p.alerts) == 2 and all("10분 기다려요" in m for m in p.alerts) and p.result["wait_min"] < 6
 
 
 def test_alive_signal_goes_on_through_every_wait_and_pick(monkeypatch):
