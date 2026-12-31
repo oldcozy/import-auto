@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import CandidateRow from "../../components/pdd/CandidateRow";
 import PickOrders from "../../components/pdd/PickOrders";
 import { AgentStatus, JobStopped, WAIT_HINT } from "../../components/pdd/AgentNotice";
@@ -38,14 +38,21 @@ export default function PickPage() {
     }
   }, []);
 
+  // 색상·사이즈·수량 저장: 물건마다 한 번에 하나씩 보내고, 그사이 바꾼 것은 마지막 값만 이어 보낸다
+  const savedRef = useRef<Record<number, Choice>>({}); // 서버에 저장된 값
+  const nextRef = useRef<Record<number, Choice | undefined>>({}); // 아직 안 보낸 마지막 값
+  const savingRef = useRef(new Set<number>());
+
   const load = useCallback(async () => {
     try {
       const s = await pddApi.pickState();
       setState(s);
       setPrompt((p) => (p === null ? s.pick?.prompt ?? s.settings.pick_prompt : p));
       setError("");
+      return s;
     } catch (e) {
       setError(e instanceof Error ? e.message : "불러오지 못했어요.");
+      return null;
     }
   }, []);
 
@@ -112,6 +119,38 @@ export default function PickPage() {
   const est = state ? estimate(chosen, choices, state) : null;
   // 고르기는 항상 개인용이다(2026-11-27 사용자). 150달러는 알리기만 한다(결제는 사람이 앱에서 한다)
   const notices = pick && est ? spendNotices(est) : [];
+
+  async function saveChoice(c: Candidate, choice: Choice) {
+    setChoices((old) => ({ ...old, [c.id]: choice }));
+    nextRef.current[c.id] = choice;
+    if (savingRef.current.has(c.id)) return; // 보내는 중이면 끝난 뒤에 마지막 값을 보낸다
+    savingRef.current.add(c.id);
+    savedRef.current[c.id] = { option: c.chosen_option, qty: String(c.chosen_qty || 1) };
+    try {
+      for (let next = nextRef.current[c.id]; next; next = nextRef.current[c.id]) {
+        delete nextRef.current[c.id];
+        const saved = await pddApi.patchCandidate(c.id, { chosen_option: next.option, chosen_qty: Number(next.qty) });
+        savedRef.current[c.id] = next;
+        setState(
+          (s) =>
+            s?.pick
+              ? { ...s, pick: { ...s.pick, candidates: s.pick.candidates.map((x) => (x.id === saved.id ? saved : x)) } }
+              : s,
+        );
+      }
+      if (state?.wish_job) await load(); // 찜 결과의 합계도 새 수량으로
+    } catch (e) {
+      delete nextRef.current[c.id];
+      // 화면을 저장된 값으로 되돌린다(새로 읽히면 서버 값)
+      const s = await load();
+      const now = s?.pick?.candidates.find((x) => x.id === c.id);
+      const back = now ? { option: now.chosen_option, qty: String(now.chosen_qty || 1) } : savedRef.current[c.id];
+      setChoices((old) => ({ ...old, [c.id]: back }));
+      setError(`색상·사이즈·수량을 저장하지 못했어요. ${e instanceof Error ? e.message : ""}`);
+    } finally {
+      savingRef.current.delete(c.id);
+    }
+  }
 
   async function startPick(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -424,7 +463,7 @@ export default function PickPage() {
                 checked={selected.has(c.id)}
                 choice={choices[c.id] ?? { option: "", qty: "1" }}
                 onCheck={(on) => toggle(c.id, on)}
-                onChoice={(choice) => setChoices((old) => ({ ...old, [c.id]: choice }))}
+                onChoice={(choice) => void saveChoice(c, choice)}
                 onDelete={() => void deleteMany([c.id])}
                 loadingImages={(state?.images_pending ?? []).includes(c.id)}
               />
@@ -474,7 +513,7 @@ export default function PickPage() {
 
       {pick && live.length > 0 && est && (
         <div className="sticky-actions">
-          {activeQueue && <WishSheet queue={activeQueue} candidates={live} onOpen={openInApp} />}
+          {activeQueue && <WishSheet queue={activeQueue} candidates={live} choices={choices} onOpen={openInApp} />}
           <div className="inner">
             <span>
               {chosen.length === 0 ? "살 물건을 체크해요" : `${chosen.length}개 · ¥${est.cny.toFixed(2)}`}

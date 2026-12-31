@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pddApi, type Candidate, type ImportState, type PickState } from "../../lib/api";
 import { JobStopped, WAIT_HINT } from "./AgentNotice";
+import type { Choice } from "./estimate";
 import { displayName } from "./names";
 import Spinner, { Working } from "../Spinner";
 
@@ -10,15 +11,26 @@ const POLL_MS = 5000;
 
 // 앱 찜(Wishlist)으로 사기(docs/tasks/pdd-wishlist.md): 찜하러 가는 중인 상품 안내와 찜 확인 결과.
 
+/** 앱에서 고를 색상·사이즈와 수량 */
+function choiceText(c: Candidate, choice: Choice | undefined): string {
+  const option = choice ? choice.option : c.chosen_option;
+  const qty = choice ? choice.qty : String(c.chosen_qty || 1);
+  const name = option || (c.options.length ? "색상·사이즈 안 고름" : "");
+  // 한 줄이 잘려도 수량은 보이게 앞에 둔다
+  return `${qty}개${name ? ` · ${name}` : ""}`;
+}
+
 /** 찜하러 가기 목록(화면 아래 칸): 체크한 물건마다 [열기]. 어느 물건이든 바로 앱으로 열 수 있다(2026-11-30 사용자).
  * 다음에 열 물건(아직 안 연 첫 물건)의 단추만 진하게. 앱에 다녀와도 목록은 남는다(pick 화면이 저장). */
 export function WishSheet({
   queue,
   candidates,
+  choices,
   onOpen,
 }: {
   queue: number[];
   candidates: Candidate[];
+  choices: Record<number, Choice>;
   onOpen: (id: number) => void;
 }) {
   const rows = queue.map((id) => candidates.find((c) => c.id === id)).filter((c): c is Candidate => Boolean(c));
@@ -36,7 +48,10 @@ export function WishSheet({
         {rows.map((c) => (
           <li key={c.id} className={c.id === next?.id ? "next" : ""}>
             {c.image_url ? <img className="wish-thumb" src={c.image_url} alt="" /> : <span className="wish-thumb" />}
-            <span className="wish-name">{displayName(c, c.goods_id)}</span>
+            <span className="wish-name">
+              {displayName(c, c.goods_id)}
+              <span className="card-sub">{choiceText(c, choices[c.id])}</span>
+            </span>
             {c.wish_status === "wished" && <span className="badge ok">찜됨</span>}
             {c.wish_status === "missing" && <span className="badge warn">찜 안 됨</span>}
             {c.wish_status === "opened" && <span className="badge">열어 봄</span>}
