@@ -12,7 +12,7 @@ from app import models, notify, told
 from app.db import SessionLocal
 from tests.conftest import login, make_user
 from tests.test_asap_bundles import FAKE_CUSTOMS_NO, RECIPIENT, add, make_order, new_bundle, setup_settings
-from tests.test_asap_upload import claim, send, set_profile
+from tests.test_asap_upload import claim, send, set_profile, turn_on_auto_submit
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +59,7 @@ def test_notify_test_upload_ready(ready):
 
 def test_notify_submitted_with_request_no(ready):
     client, b = ready
-    client.put("/api/asap/settings", json={"auto_submit": True})
+    turn_on_auto_submit()
     client.post(f"/api/bundles/{b['id']}/upload")
     send(client, claim(client)["id"], "done", {"stage": "submitted", "request_no": "GR0000000003"})
     [note] = sent_to("mom")
@@ -71,7 +71,7 @@ def test_notify_stopped_and_needs_check(ready):
     client, b = ready
     client.post(f"/api/bundles/{b['id']}/upload")
     send(client, claim(client)["id"], "failed", {"stage": "fields_mismatch"}, "엑셀등록 화면의 칸이 달라요.")
-    client.put("/api/asap/settings", json={"auto_submit": True})
+    turn_on_auto_submit()
     client.post(f"/api/bundles/{b['id']}/upload")
     send(client, claim(client)["id"], "needs_check", {"stage": "clicked"}, "결과를 몰라요")
     notes = sent_to("mom")
@@ -149,7 +149,7 @@ def test_todo_needs_check_and_stopped(ready):
     send(client, claim(client)["id"], "failed", {"stage": "fields_mismatch"})
     [stopped] = todo_of(client)
     assert stopped["level"] == "warn" and "멈췄어요" in stopped["title"]
-    client.put("/api/asap/settings", json={"auto_submit": True})
+    turn_on_auto_submit()
     client.post(f"/api/bundles/{b['id']}/upload")
     send(client, claim(client)["id"], "needs_check", {"stage": "clicked"})
     [check] = todo_of(client)
@@ -158,7 +158,7 @@ def test_todo_needs_check_and_stopped(ready):
 
 def test_todo_gone_after_applied(ready):
     client, b = ready
-    client.put("/api/asap/settings", json={"auto_submit": True})
+    turn_on_auto_submit()
     client.post(f"/api/bundles/{b['id']}/upload")
     send(client, claim(client)["id"], "done", {"stage": "submitted", "request_no": "GR0000000004"})
     assert todo_of(client) == []

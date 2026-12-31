@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session, selectinload
 from app import models
 from app.agent import jobs
 from app.agent.routes import agent_state
-from app.auth import current_user
+from app.auth import current_user, require_admin
 from app.db import get_session
 from app.pdd import common
 
@@ -97,7 +97,7 @@ def read_settings(user: models.User = Depends(current_user), session: Session = 
 
 @router.put("/pdd/settings")
 def write_settings(
-    body: SettingsIn, user: models.User = Depends(current_user), session: Session = Depends(get_session)
+    body: SettingsIn, user: models.User = Depends(require_admin), session: Session = Depends(get_session)
 ) -> dict:
     settings = get_settings(session, user)
     if body.pick_criteria is not None:

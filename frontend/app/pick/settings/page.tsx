@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
-import { pddApi, type PddSettings } from "../../../lib/api";
+import { api, pddApi, type PddSettings } from "../../../lib/api";
 import { Working } from "../../../components/Spinner";
 
 // 고르기 설정(관리자): 고르기 기본 기준. 결제는 사람이 핀둬둬 앱에서 하므로 자동 결제 스위치는 없다(2026-12-02에 뺌).
 
 export default function PickSettingsPage() {
   const [saved, setSaved] = useState<PddSettings | null>(null);
+  const [adminOnly, setAdminOnly] = useState(false); // 관리자가 아닌 사람이 주소로 바로 열었을 때
   const [criteria, setCriteria] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -20,7 +21,8 @@ export default function PickSettingsPage() {
   }
 
   useEffect(() => {
-    pddApi.pddSettings().then(load, (e) => setError(e instanceof Error ? e.message : "설정을 불러오지 못했어요."));
+    const fail = (e: unknown) => setError(e instanceof Error ? e.message : "설정을 불러오지 못했어요.");
+    api.me().then((me) => (me.is_admin ? pddApi.pddSettings().then(load, fail) : setAdminOnly(true)), fail);
   }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -52,7 +54,12 @@ export default function PickSettingsPage() {
         고르기
       </Link>
       <h1>고르기 설정</h1>
-      {!saved && !error && <Working>불러오는 중…</Working>}
+      {!saved && !error && !adminOnly && <Working>불러오는 중…</Working>}
+      {adminOnly && (
+        <div className="notice" role="note">
+          <p>관리자용 화면이에요. 고르기는 그대로 쓰면 돼요.</p>
+        </div>
+      )}
       {saved && (
         <form onSubmit={submit} noValidate>
           <section className="section">

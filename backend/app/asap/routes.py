@@ -120,6 +120,8 @@ def get_asap_settings(
 def put_asap_settings(
     body: SettingsIn, user: models.User = Depends(current_user), session: Session = Depends(get_session)
 ) -> dict:
+    if body.auto_submit and not user.is_admin:  # 끄는 것은 주인도 된다
+        raise HTTPException(403, "에이셉 신청까지 자동으로 하기는 관리자만 켤 수 있어요")
     row = session.get(models.AsapSettings, user.id)
     if row is None:
         row = models.AsapSettings(user_id=user.id)
