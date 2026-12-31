@@ -4,7 +4,7 @@
 // - 주소는 화면에 적지 않는다. 지금 주소는 브라우저가 알고 있어서 그대로 다시 열면 ?와 #이 남는다.
 
 const STYLE = `
-:root { --bg: #f6f6f4; --surface: #ffffff; --text: #1d1d1b; --muted: #57574f; --line: #e3e2dd; --accent: #d2491f; --accent-text: #ffffff; }
+:root { --bg: #f6f6f4; --surface: #ffffff; --text: #1d1d1b; --muted: #57574f; --line: #e3e2dd; --accent: #c2421a; --accent-text: #ffffff; }
 @media (prefers-color-scheme: dark) {
   :root { --bg: #161615; --surface: #222220; --text: #f1f0ec; --muted: #a3a29c; --line: #3a3936; --accent: #f07a4f; --accent-text: #1b1b1a; }
 }
