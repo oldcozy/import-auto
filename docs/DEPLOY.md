@@ -105,3 +105,42 @@ wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app
 - 연결기는 시작할 때 번호를 `C:\ProgramData\infra-deploy\ruda-agent.pid`에 적는다. 배포는 이 번호로 python만 끄고, cmd 반복이 다시 켠 새 번호를 확인한다. 새 연결기가 켜지면 옛 연결기는 물러난다(끝 코드 3).
 - 작업 스케줄러 "import-auto 연결기"는 `start`로 창만 띄우고 끝나므로 상태가 늘 '준비'다(작업 끄기·켜기로는 연결기를 못 끈다).
 - 재부팅하면 자동 로그인 → WSL·컨테이너·러너 → 연결기가 사람 손 없이 뜬다(2026-12-02 확인). **에이셉 로그인은 재부팅하면 풀린다**(Aside에서 다시 로그인). 핀둬둬 로그인은 유지된다.
+
+## 백업 되살리기
+- 백업은 매일 04:00에 `D:\prod\ruda\backups\app-날짜-시각.db`로 남는다(14일치). 48시간 넘게 성공이 없으면 관리자에게 '백업이 멈췄어요' 알림이 간다. 지금 바로 백업: `schtasks /run /tn "import-auto DB 백업"`
+- **아래 순서는 노트북에서 아직 해 보지 않았다.** 되살리면 그 백업 뒤에 적은 내용은 사라진다. 하는 동안에는 `main`에 push하지 않는다(배포가 백엔드를 다시 켠다).
+- cmd에 한 줄씩 붙여 넣는다. `app-20270101-0400.db`는 고른 파일 이름으로 바꾼다. 한 줄이 실패하면 다음 줄로 가지 않는다.
+
+백업 고르기
+```
+dir /o-d D:\prod\ruda\backups
+```
+1. 앱 멈추기
+```
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose stop backend
+```
+2. 지금 DB를 따로 두기(`app.db`와 같이 있는 `-wal`·`-shm`·`-journal`까지 함께 옮긴다. 옛 `-wal`이 남으면 넣은 백업이 망가질 수 있다)
+```
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose run --rm --no-deps backend sh -c "mkdir /app/data/before-restore && mv /app/data/app.db* /app/data/before-restore/"
+```
+`File exists`가 나오면 전에 따로 둔 것이 있는 것이다. 덮어쓰지 말고 두 군데의 `before-restore`를 다른 이름(예: `before-restore-2`)으로 바꿔 쓴다.
+
+3. 백업 넣기
+```
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose run --rm --no-deps -v /mnt/d/prod/ruda/backups:/restore:ro backend cp /restore/app-20270101-0400.db /app/data/app.db
+```
+4. 켜기
+```
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose start backend
+```
+5. 확인: 첫 줄이 `{"ok":true}`이고, 기록에 오류가 없고, 휴대폰에서 로그인해 구매 목록이 보이면 된다.
+```
+curl -s -m 5 http://127.0.0.1:8100/api/health
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose logs --tail 30 backend
+```
+
+되돌리기(되살리기 전으로): 1번으로 멈춘 뒤 아래 줄, 그다음 4·5번. 2번이 성공했을 때만 쓴다.
+```
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose run --rm --no-deps backend sh -c "rm -f /app/data/app.db* && mv /app/data/before-restore/app.db* /app/data/"
+```
+
