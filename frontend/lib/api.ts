@@ -2,7 +2,8 @@
 // 기능 부분은 아래 표시한 자리에 각 에이전트가 자기 것만 더한다(.claude/agent-rules.md).
 
 export class ApiError extends Error {
-  constructor(message: string, public status: number) {
+  /** fields: 틀린 입력 칸 이름 → 그 칸 아래에 보일 말 */
+  constructor(message: string, public status: number, public fields?: Record<string, string>) {
     super(message);
   }
 }
@@ -27,14 +28,16 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   }
   if (!response.ok) {
     let message = "요청을 처리하지 못했어요. 잠시 후 다시 해 주세요.";
+    let fields: Record<string, string> | undefined;
     try {
       const body = await response.json();
       if (typeof body.detail === "string") message = body.detail;
       else if (Array.isArray(body.detail)) message = "입력한 값을 다시 확인해 주세요.";
+      fields = body.fields;
     } catch {
       /* 본문이 JSON이 아니면 기본 문구 */
     }
-    throw new ApiError(message, response.status);
+    throw new ApiError(message, response.status, fields);
   }
   if (response.status === 204) return undefined as T;
   const type = response.headers.get("Content-Type") ?? "";

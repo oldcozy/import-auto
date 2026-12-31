@@ -283,7 +283,7 @@ def test_settings_auto_submit_default_off(logged_in):
     make_admin()
     assert logged_in.get("/api/asap/settings").json()["auto_submit"] is False
     assert logged_in.put("/api/asap/settings", json={"auto_submit": True}).json()["auto_submit"] is True
-    assert logged_in.put("/api/asap/settings", json={"phone": "010"}).json()["auto_submit"] is True
+    assert logged_in.put("/api/asap/settings", json={"phone": "010-0000-0000"}).json()["auto_submit"] is True
 
 
 # ---------------------------------------------------------------- 시험 올리기 뒤 신청 승인

@@ -39,6 +39,10 @@ _PERSONAL_CUSTOMS_NO = re.compile(r"^P\d{12}$")
 _TRACKING_NO = re.compile(r"^[A-Za-z0-9-]{8,40}$")
 # 영문상품명: 통관에 쓰이므로 영문·숫자·흔한 기호만
 _NAME_EN = re.compile(r"^[A-Za-z0-9 .,()\-/&+'%#:]+$")
+# 신청 정보(받는 사람). 저장할 때 이번에 바꾼 칸만 본다(이미 저장된 옛 값은 엑셀·올리기를 막지 않는다)
+_ZIPCODE = re.compile(r"[0-9]{5}")
+_PHONE_DIGITS = re.compile(r"[0-9]{9,12}")
+_RECIPIENT_NAME_EN = re.compile(r"[A-Za-z .'\-]*[A-Za-z][A-Za-z .'\-]*")
 
 
 @dataclass
@@ -120,6 +124,19 @@ def check_personal_customs_no(customs_no: str) -> str | None:
     """개인통관고유부호 형식 확인. 오류 문구에 번호 자체는 넣지 않는다."""
     if not _PERSONAL_CUSTOMS_NO.match(customs_no or ""):
         return "개인통관고유부호 형식이 맞지 않아요(P와 숫자 12자리). 계정 설정을 확인해 주세요."
+    return None
+
+
+def check_setting_format(name: str, value: str) -> str | None:
+    """신청 정보 한 칸의 형식. 비운 칸은 보지 않는다. 오류 문구에 적은 값을 넣지 않는다."""
+    if not value:
+        return None
+    if name == "zipcode" and not _ZIPCODE.fullmatch(value):
+        return "우편번호는 숫자 5자리로 적어 주세요."
+    if name == "phone" and not _PHONE_DIGITS.fullmatch(re.sub(r"[\s-]", "", value)):
+        return "휴대폰 번호는 숫자 9~12자리로 적어 주세요. -와 빈칸은 괜찮아요."
+    if name == "recipient_name_en" and not _RECIPIENT_NAME_EN.fullmatch(value):
+        return "영문 이름은 영어로 적어 주세요. 빈칸과 . - ' 는 괜찮아요. 예: HONG GILDONG"
     return None
 
 

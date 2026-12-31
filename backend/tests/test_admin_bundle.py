@@ -112,14 +112,14 @@ HELP = ("열기", "올렸어요", "없음", "엑셀")
 
 # 어머니 상자에 관리자가 하는 것: 상태마다. 여기 없는 것은 모두 403
 ADMIN = {
-    "unknown": {"열기": 200, "올렸어요": 200, "없음": 200, "엑셀": 200},
+    "unknown": {"열기": 200, "올렸어요": 200, "없음": 200, "엑셀": 400},
     "stuck": {"열기": 200, "올렸어요": 200, "없음": 400, "엑셀": 200},
     "fine": {"열기": 200, "올렸어요": 400, "없음": 400, "엑셀": 400},
     "working": {"열기": 200, "올렸어요": 400, "없음": 400, "엑셀": 400},
 }
 # 어머니가 신청됐는지 모르는 제 상자에 하는 것
 MOM_UNKNOWN = {
-    "열기": 200, "올렸어요": 200, "없음": 403, "엑셀": 200, "올렸어요+메모": 200, "되돌리기": 200, "메모": 200,
+    "열기": 200, "올렸어요": 200, "없음": 403, "엑셀": 400, "올렸어요+메모": 200, "되돌리기": 200, "메모": 200,
     "항구": 400, "지우기": 400, "넣기": 400, "빼기": 400, "올리기": 400, "신청": 400,
     "받았어요": 400, "받았어요 되돌리기": 400,
 }  # fmt: skip
@@ -207,9 +207,8 @@ def test_not_logged_in(people):
 # ---------------------------------------------------------------- 상자 주인의 정보를 쓴다
 
 
-@pytest.mark.parametrize("state", ["unknown", "stuck"])
-def test_excel_has_owner_recipient(people, state):
-    b = make_box(people, state)
+def test_excel_has_owner_recipient(people):
+    b = make_box(people, "stuck")
     mine = people["mom"].post(f"/api/bundles/{b}/excel")
     r = people["son"].post(f"/api/bundles/{b}/excel")
     assert r.status_code == 200, r.text
@@ -322,6 +321,31 @@ def test_admin_cannot_delete_own_unknown_box_either(people):
     assert logs() == []  # 제 상자는 남기지 않는다
 
 
+@pytest.mark.parametrize("status", ["excel_made", "draft"])
+def test_no_excel_while_checking(people, status):
+    """신청됐는지 모르는 상자의 엑셀을 직접 올리면 두 번 신청될 수 있다(이슈 #64)."""
+    b = make_box(people, "unknown")
+    with SessionLocal() as s:
+        s.get(models.Bundle, b).status = status
+        s.commit()
+    for who in ("mom", "son"):
+        r = people[who].post(f"/api/bundles/{b}/excel")
+        assert r.status_code == 400 and "확인하고 있어요" in r.json()["detail"]
+    assert logs("excel") == [] and box(b).status == status
+    assert people["son"].post(f"/api/bundles/{b}/upload/not-in-asap").status_code == 200
+    for who in ("mom", "son"):
+        assert people[who].post(f"/api/bundles/{b}/excel").status_code == 200
+
+
+def test_no_excel_when_submit_signal_is_lost(people):
+    """아무도 화면을 열지 않아 아직 '진행 중'인, 신호가 끊긴 신청도 막는다."""
+    b = make_box(people, "fine")
+    job = add_job(b, status="running")
+    lose_signal(job)
+    assert people["mom"].post(f"/api/bundles/{b}/excel").status_code == 400
+    assert get_job(job).status == "needs_check"
+
+
 def test_lost_preview_can_still_be_deleted(people):
     """신청을 누르지 않는 미리 채워 보기가 끊긴 상자는 지워도 된다."""
     b = make_box(people, "fine")
@@ -362,11 +386,11 @@ def test_log_says_when_who_which_what(people):
     b = make_box(people, "unknown")
     start = jobs.now()
     people["son"].get(f"/api/bundles/{b}")
-    people["son"].post(f"/api/bundles/{b}/excel")
     people["son"].post(f"/api/bundles/{b}/upload/not-in-asap")
+    people["son"].post(f"/api/bundles/{b}/excel")
     people["son"].put(f"/api/bundles/{b}", json={"status": "applied"})
     rows = logs()
-    assert [r.action for r in rows] == ["open", "excel", "not_in_asap", "applied"]
+    assert [r.action for r in rows] == ["open", "not_in_asap", "excel", "applied"]
     for r in rows:
         assert (r.admin_id, r.owner_id, r.bundle_id) == (user_id("son"), user_id("mom"), b)
         assert start <= r.at <= jobs.now() and r.bundle_no == box(b).bundle_no

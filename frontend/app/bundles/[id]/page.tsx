@@ -162,6 +162,9 @@ function OrderBody({ order, editable = true }: { order: BundleOrder; editable?: 
   );
 }
 
+// 신청됐는지 모르는 상자는 엑셀을 받을 수 없다(직접 올리면 두 번 신청될 수 있다). 서버도 막는다
+const EXCEL_AFTER_CHECK = "[에이셉에 없음]을 누르기 전에는 엑셀을 받을 수 없어요(두 번 신청될 수 있어요).";
+
 type OtherBoxProps = {
   bundle: BundleDetail;
   busy: boolean;
@@ -184,7 +187,7 @@ function OtherBox({ bundle, busy, onApplied, onNotInAsap, onExcel }: OtherBoxPro
   const excel = (
     <button
       type="button"
-      className={unknown ? "btn grow" : "btn primary grow"}
+      className="btn primary grow"
       disabled={busy || !check.can_download}
       onClick={onExcel}
     >
@@ -222,6 +225,7 @@ function OtherBox({ bundle, busy, onApplied, onNotInAsap, onExcel }: OtherBoxPro
               에이셉에 없음
             </button>
           </div>
+          <p className="muted">{EXCEL_AFTER_CHECK}</p>
         </section>
       )}
 
@@ -251,15 +255,6 @@ function OtherBox({ bundle, busy, onApplied, onNotInAsap, onExcel }: OtherBoxPro
           )}
           <div className="actions">{excel}</div>
           {bundle.status === "excel_made" && <div className="actions">{applied}</div>}
-        </section>
-      )}
-      {canHelp && unknown && (
-        <section className="section">
-          <details className="more plain">
-            <summary>엑셀 받기</summary>
-            <p>신청 내역에 없는 것을 확인한 뒤에만 올려 주세요. 두 번 신청될 수 있어요.</p>
-            <div className="actions">{excel}</div>
-          </details>
         </section>
       )}
 
@@ -610,6 +605,7 @@ export default function BundleDetailPage() {
                 에이셉에 없음
               </button>
             </div>
+            <p className="muted">{EXCEL_AFTER_CHECK}</p>
           </>
         )}
         {working && (
@@ -737,8 +733,8 @@ export default function BundleDetailPage() {
         </section>
       )}
 
-      {/* 손으로 하는 길: 관리자에게만, 접어 둔다 */}
-      {bundle.is_admin && (
+      {/* 손으로 하는 길: 관리자에게만, 접어 둔다. 신청됐는지 모를 때는 숨긴다 */}
+      {bundle.is_admin && !checking && (
         <section className="section">
         <details className="more">
           <summary>더 보기(직접 올리기, 관리자)</summary>
@@ -757,7 +753,7 @@ export default function BundleDetailPage() {
               >
                 {bundle.status === "excel_made" ? "엑셀 다시 받기" : "엑셀 받기"}
               </button>
-              {bundle.status === "excel_made" && !checking && (
+              {bundle.status === "excel_made" && (
                 <button type="button" className="btn grow" disabled={busy || working} onClick={markApplied}>
                   에이셉에 올렸어요
                 </button>

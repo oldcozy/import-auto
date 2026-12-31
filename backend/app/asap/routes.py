@@ -29,7 +29,14 @@ from app.agent.routes import agent_state, require_agent
 from app import notify, told
 from app.asap import helplog, match, service, status, todo, upload
 from app.asap.excel import ExcelError
-from app.asap.rules import SHIP_INCHEON, SHIP_METHODS, SHIP_PYEONGTAEK, Purpose, check_personal_customs_no
+from app.asap.rules import (
+    SHIP_INCHEON,
+    SHIP_METHODS,
+    SHIP_PYEONGTAEK,
+    Purpose,
+    check_personal_customs_no,
+    check_setting_format,
+)
 from app.auth import current_user, require_admin
 from app.db import get_session
 from app.pdd import common
@@ -126,32 +133,45 @@ def get_asap_settings(
 @router.put("/asap/settings")
 def put_asap_settings(
     body: SettingsIn, user: models.User = Depends(current_user), session: Session = Depends(get_session)
-) -> dict:
+) -> Any:
     if body.auto_submit and not user.is_admin:  # 끄는 것은 주인도 된다
         raise HTTPException(403, "에이셉 신청까지 자동으로 하기는 관리자만 켤 수 있어요")
     row = session.get(models.AsapSettings, user.id)
-    if row is None:
-        row = models.AsapSettings(user_id=user.id)
-        session.add(row)
-
+    changes: dict[str, str] = {}
+    errors: dict[str, str] = {}  # 칸 이름 → 쉬운 말. 하나라도 있으면 아무것도 저장하지 않는다
     for name in SETTING_FIELDS:
         value = getattr(body, name)
         if value is None:
             continue
         value = value.strip()
         if len(value) > FIELD_LIMITS[name]:
-            raise HTTPException(400, f"'{service.FIELD_LABELS[name]}'이 너무 길어요({FIELD_LIMITS[name]}자까지).")
-        setattr(row, name, value)
+            errors[name] = f"'{service.FIELD_LABELS[name]}'이 너무 길어요({FIELD_LIMITS[name]}자까지)."
+            continue
+        if value != ((getattr(row, name) or "") if row else ""):  # 화면은 모든 칸을 보낸다. 바꾼 칸만 형식을 본다
+            if name == "recipient_name_en":
+                value = value.replace("\u2019", "'")  # 아이폰 자판은 '를 ’로 바꿔 넣는다
+            problem = check_setting_format(name, value)
+            if problem:
+                errors[name] = problem
+                continue
+            changes[name] = value
 
     raw = body.personal_customs_no
     if raw is not None:
-        if not isinstance(raw, str):
-            raise HTTPException(400, "개인통관고유부호 형식이 맞지 않아요(P와 숫자 12자리).")
-        customs = re.sub(r"[\s-]", "", raw).upper()
-        if customs:
-            if check_personal_customs_no(customs):
-                raise HTTPException(400, "개인통관고유부호 형식이 맞지 않아요(P와 숫자 12자리).")
-            row.personal_customs_no = customs
+        customs = re.sub(r"[\s-]", "", raw).upper() if isinstance(raw, str) else None
+        if customs is None or (customs and check_personal_customs_no(customs)):
+            errors["personal_customs_no"] = "개인통관고유부호 형식이 맞지 않아요(P와 숫자 12자리)."
+        elif customs:
+            changes["personal_customs_no"] = customs
+
+    if errors:
+        return JSONResponse(status_code=400, content={"detail": "\n".join(errors.values()), "fields": errors})
+
+    if row is None:
+        row = models.AsapSettings(user_id=user.id)
+        session.add(row)
+    for name, value in changes.items():
+        setattr(row, name, value)
 
     if body.auto_submit is not None:
         row.auto_submit = body.auto_submit
@@ -570,8 +590,13 @@ def remove_order(
 def download_excel(
     bundle_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)
 ) -> Response:
+    if jobs.mark_stale(session):  # 신호가 끊긴 신청도 '신청됐는지 모름'으로 보고 막는다
+        session.commit()
     bundle, helping = _get_for_help(session, user, bundle_id)
     _require_editable(bundle)
+    if upload.unknown_submit(upload.latest_job(session, bundle)):
+        # 이미 신청됐을 수 있다. 이 엑셀을 직접 올리면 두 번 신청될 수 있다(주인도 관리자도)
+        raise HTTPException(400, CHECKING_LOCKED_MESSAGE)
     if bundle.purpose != Purpose.PERSONAL:
         return _excel_error([service.BUSINESS_NOT_READY])
 
