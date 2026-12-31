@@ -4,7 +4,7 @@
 - POST   /api/push/subscribe  {endpoint, keys: {p256dh, auth}} → 이 기기 구독(이미 있으면 주인만 바꿈)
 - POST   /api/push/unsubscribe {endpoint}
 - POST   /api/push/test        → 내 기기로 시험 알림
-- GET    /api/home             → 처음 화면용: 기능별 할 일 요약을 모은다(각 기능이 todo 함수를 등록)
+- GET    /api/home             → 처음 화면용: 기능별 할 일 요약을 모은다(각 기능이 todo 함수를 등록), 지금 못 쓰는 사이트
 """
 
 from collections.abc import Callable
@@ -15,6 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app import models, notify
+from app.agent import login_check
 from app.agent.routes import agent_state
 from app.auth import current_user
 from app.config import get_settings
@@ -134,6 +135,7 @@ def home(user: models.User = Depends(current_user), session: Session = Depends(g
         "items": items,
         "shipping": shipping_summary(session, user),
         "agent": agent_state(),
+        "blocked_sites": login_check.lost_services(session, user),  # 사이트 이름만("pdd", "asap")
         "has_profile": bool(user.aside_profile),
         "push_enabled": notify.enabled(),
     }
