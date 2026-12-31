@@ -27,13 +27,14 @@ function TodoCard({ item, first }: { item: HomeItem; first: boolean }) {
 
 const SITE_NAME = { pdd: "핀둬둬", asap: "에이셉" };
 const SITE_WORK = { pdd: "고르기, 찜 확인, 핀둬둬에서 가져오기", asap: "에이셉에 올리기, 배송 상태 확인" };
+const WORK_JOSA = { pdd: "를", asap: "을" }; // 목록의 마지막 말(가져오기를 / 확인을)
 
 // 로그인 풀림인지 보안 확인인지는 가리지 않고 '연결이 안 돼서'라고만 한다. QR 링크는 관리자에게만.
 function BlockedNotice({ sites, isAdmin }: { sites: HomeState["blocked_sites"]; isAdmin: boolean }) {
   return (
     <div className="notice warn" role="status">
       <p>
-        지금은 {sites.map((s) => SITE_NAME[s]).join("와 ")}에 연결이 안 돼서 {sites.map((s) => SITE_WORK[s]).join(", ")}을 할 수 없어요.
+        지금은 {sites.map((s) => SITE_NAME[s]).join("와 ")}에 연결이 안 돼서 {sites.map((s) => SITE_WORK[s]).join(", ")}{WORK_JOSA[sites[sites.length - 1]]} 할 수 없어요.
       </p>
       <p>주문 적기와 상자 담기는 돼요.</p>
       {isAdmin && sites.includes("pdd") && (

@@ -126,7 +126,8 @@ input, select, textarea {
 textarea { min-height: 96px; }
 
 /* 알림 */
-.notice { border-radius: 10px; padding: 10px 12px; margin: 12px 0; border: 1px solid var(--line); }
+/* 낱말 중간에서 끊지 않되, 긴 영문·번호는 상자 밖으로 나가지 않게 끊는다 */
+.notice { border-radius: 10px; padding: 10px 12px; margin: 12px 0; border: 1px solid var(--line); word-break: keep-all; overflow-wrap: anywhere; }
 .notice p { margin: 0; }
 .notice p + p { margin-top: 6px; }
 .notice.warn { background: var(--warn-bg); border-color: var(--warn-line); }
