@@ -7,7 +7,7 @@
 - POST /api/agent/jobs/{id}/result {status, result, message} → {accepted, status}
   status: done / failed / needs_check. 이미 끝난 작업이면 accepted=false(같은 요청 재전송은 연결기가 성공으로 본다).
 - POST /api/agent/jobs/{id}/alive                            → 작업 중 1분마다 '아직 하는 중'. 신호가 20분 끊기면 needs_check
-- POST /api/agent/jobs/{id}/waiting {message}                → 작업 중 사람을 기다림(핀둬둬 QR 인증 등). running 그대로, 관리자에게 한 번 알림
+- POST /api/agent/jobs/{id}/waiting {message, round}         → 작업 중 사람을 기다림(핀둬둬 QR 인증 등). running 그대로, 기다림마다 관리자에게 한 번 알림
 - 기능별 연결기 API(예: 올릴 엑셀 받기)는 각 기능 라우터에서 require_agent로 막아 만든다.
 바깥 감시(infra watchdog)
 - GET  /api/agent/status.txt   → 로그인 없이 text/plain 한 줄, 숫자 다섯: `붙음(1/0) 연결기수 마지막응답뒤초 진행중작업수 로그인풀린서비스수`
@@ -183,21 +183,31 @@ def alive(job_id: int, session: Session = Depends(get_session)) -> dict:
 
 class WaitingIn(BaseModel):
     message: str = Field("", max_length=500)
+    round: int = 1  # 이 작업의 몇 번째 기다림인가
+
+
+_last_wait = {"job": 0, "round": 0}  # 마지막으로 받은 기다림(연결기는 작업을 하나씩만 한다). 서버를 다시 켜면 비지만, 많아야 한 번 더 알린다
 
 
 @router.post("/agent/jobs/{job_id}/waiting", dependencies=[Depends(require_agent)])
 def waiting(job_id: int, body: WaitingIn, session: Session = Depends(get_session)) -> dict:
     """작업 중에 사람을 기다리기 시작했다(예: 핀둬둬 QR 인증). 작업은 running 그대로 두고 관리자에게 알린다.
-    사람이 확인해 주면 연결기가 이어서 한다(2026-12-02 사용자). 작업마다 한 번만 알린다."""
+    사람이 확인해 주면 연결기가 이어서 한다(2026-12-02 사용자).
+    기다림마다 한 번만 알린다. 풀린 뒤 또 막혀 새로 기다리면 연결기가 round를 하나 올려 보내고(고르기, 2026-12-31),
+    대답을 잃어 같은 것을 다시 보내면 round가 같으므로 알리지 않는다."""
     job = session.get(models.Job, job_id)
     if job is None:
         raise HTTPException(404, "작업이 없어요")
     if job.status != "running":
         return {"ok": False, "status": job.status}
-    first = not job.message
+    if body.round > 1:
+        new = _last_wait != {"job": job.id, "round": body.round}
+    else:
+        new = not job.message
+    _last_wait.update(job=job.id, round=body.round)
     job.message = body.message[:500] or "사람의 확인을 기다리는 중이에요."
     jobs.alive(session, job)
-    if first:
+    if new:
         from app import notify
 
         # 핀둬둬 확인은 QR을 휴대폰에서 보는 화면(app/agent/qr_login.py)으로 보낸다

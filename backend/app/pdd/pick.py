@@ -313,7 +313,9 @@ def handle_pick_result(session: Session, job: models.Job, status: str, result: d
         return
     kept, dropped = save_candidates(session, pick, job, result.get("candidates"))
     # 화면에 보일 요약. 받은 후보 원본은 남기지 않는다(이미 표에 들어갔다).
-    job.result = json.dumps({"stage": "picked", "kept": kept, "dropped": dropped}, ensure_ascii=False)
+    # 관리자용: 사람을 기다린 결과·횟수·시간(분), 이어 고르기가 실패한 까닭(연결기 PickWaits)
+    notes = {k: result[k] for k in ("wait", "waits", "wait_min", "error") if k in result}
+    job.result = json.dumps({"stage": "picked", "kept": kept, "dropped": dropped, **notes}, ensure_ascii=False)
     if kept:
         common.tell(session, job.owner_id, "고르기가 끝났어요", f"후보 {kept}개를 골랐어요. 살 것을 체크하고 앱에서 찜해요.", "/pick")
     else:

@@ -127,6 +127,11 @@ def host_info(raw: object = None, url: object = None) -> dict:
 # 고르기는 시간 제한을 두지 않는다. Aside가 끝내거나(성공) 오류·로그인·보안 확인으로 멈출 때만 멈춘다(2026-12-03 사용자).
 # 예전 15분 제한은 20개 고르기를 끊어 그때까지 고른 후보까지 버렸다(작업 76·84). 서버는 연결기의 1분마다 신호로 살아 있음을 안다.
 PICK_TIMEOUT = None
+# 보안 확인으로 막혔을 때의 한도(2026-12-31). 고르기 한 번을 통틀어 센다. 넘으면 그때까지 고른 것을 보내고 멈춘다.
+PICK_WAITS = 3            # 사람을 기다리는 횟수
+PICK_WAIT_S = 20 * 60     # 기다린 시간을 모두 합쳐
+PICK_NO_NEW = 2           # 이어서 골랐는데 새 후보 없이 또 막힌 것이 이만큼 잇달으면 핀둬둬가 막는 것으로 보고 멈춘다
+PICK_MIN_S = 60           # 기다릴 시간이 이보다 적게 남았으면 사람을 부르지 않는다
 MAX_CANDIDATES = 30
 
 STOP_MESSAGES = {
@@ -306,14 +311,15 @@ def pick_prompt(prompt: str, max_count: int, criteria: str = "", exclude: list |
 
 # 보안 확인(QR 등)으로 멈추면 바로 끝내지 않고, 사람이 노트북에서 확인해 줄 때까지 기다렸다가 이어서 고른다(2026-12-02 사용자).
 # 기다리는 동안 하는 일은 '열려 있는 핀둬둬 탭의 주소와 글을 읽고 QR을 찍어 서버로 보내기'다. 새로 열지도, 확인을 풀지도 않는다.
-# 누르는 것은 만료된 QR의 새로 고침뿐이다(press_refresh, 최대 3번).
+# 누르는 것은 만료된 QR의 새로 고침뿐이다(press_refresh, 고르기 한 번에 최대 3번).
+# 풀린 뒤 또 막히면 다시 기다린다(2026-12-31, 작업 298). 횟수와 시간 한도는 위 PICK_*.
 # 사람을 기다리는 시간(시계로 잰다). 2026-12-03: 처음에는 '20초 쉬고 확인'을 30번 세어서, 확인 한 번마다
 # Aside를 띄우는 시간까지 더해져 40분 가까이 기다릴 수 있었다.
 CHECK_WAIT_S = 600
 CHECK_POLL_S = 20
 CHECK_MISSES = 3     # 탭을 못 찾거나 읽기가 실패한 횟수가 이만큼 이어지면 그만 기다린다
 QR_WAIT_MESSAGE = "핀둬둬가 본인 확인(QR)을 요청했어요. 이 알림을 눌러 QR을 보고 핀둬둬 앱으로 찍어 주세요."
-WAIT_NOTE = " 확인해 주시면 저절로 이어서 골라요(10분 기다려요)."
+WAIT_NOTE = " 확인해 주시면 저절로 이어서 골라요({}분 기다려요)."
 
 CHECK_FIRST_S = 5    # 처음 한 번은 빨리 본다(알림을 누른 사람이 QR을 오래 기다리지 않게)
 
@@ -584,21 +590,23 @@ def press_refresh(ctx, target: object) -> str:
     return did if did in ("pressed", "fresh", "no_button") else "error"
 
 
-def wait_for_check(ctx, check_text: str = "", job: dict | None = None) -> dict:
-    """사람이 보안 확인을 풀 때까지 기다린다. 돌려주는 값: {"state": clear / blocked(시간 끝) / no_tab / error, "path": ...}.
+def wait_for_check(ctx, check_text: str = "", job: dict | None = None, wait_s: float | None = None, presses: int = 0) -> dict:
+    """사람이 보안 확인을 풀 때까지 wait_s초(기본 CHECK_WAIT_S) 기다린다.
+    돌려주는 값: {"state": clear / blocked(시간 끝) / no_tab / error, "path": ..., "presses": ...}.
+    presses: 이 작업에서 새로 고침을 이미 누른 횟수. 돌려주는 값은 이번에 누른 것까지 더한 수다.
     clear일 때만 이어서 한다. 탭을 못 찾으면(no_tab) 풀렸는지 알 수 없으므로 이어 하지 않는다.
     job을 주면 기다리는 동안 보이는 QR을 서버로 보내 관리자가 휴대폰(/pdd-login)에서 보고 찍을 수 있게 한다."""
     needle = check_text[:12] if len(check_text) >= 4 else ""
     last = {"state": "blocked"}
-    misses = presses = 0
-    deadline = _clock() + CHECK_WAIT_S
+    misses = 0
+    deadline = _clock() + (CHECK_WAIT_S if wait_s is None else wait_s)
     relay = QrRelay(ctx, job, deadline, sure=2) if job else None  # 20초마다 보므로 두 번이면 확실하다
     if relay:
         relay.tell("loading")
     pause = min(CHECK_FIRST_S, CHECK_POLL_S)
     with_image = True
     while True:
-        time.sleep(pause)
+        time.sleep(min(pause, max(0, deadline - _clock())))
         pause = CHECK_POLL_S
         try:
             out = screen_output(ctx.aside_repl(check_script(needle, with_image), timeout_s=60), "check")
@@ -613,7 +621,7 @@ def wait_for_check(ctx, check_text: str = "", job: dict | None = None) -> dict:
         if last["state"] == "clear":
             if relay:
                 relay.tell("ok")
-            return last
+            return {**last, "presses": presses}
         if relay and last["state"] == "blocked":
             expired = out.get("kind") == "qr" and out.get("expired") is True
             spent = expired and presses >= QR_REFRESH_MAX
@@ -627,7 +635,7 @@ def wait_for_check(ctx, check_text: str = "", job: dict | None = None) -> dict:
         if misses >= CHECK_MISSES or _clock() >= deadline:
             if relay:
                 relay.tell("closed")
-            return last
+            return {**last, "presses": presses}
 
 
 def _clock() -> float:
@@ -635,25 +643,99 @@ def _clock() -> float:
     return time.monotonic()
 
 
-def tell_waiting(ctx, job: dict, message: str) -> None:
-    """기다리기 시작할 때 서버에 알린다(서버가 관리자에게 알림을 보낸다). 못 보내도 기다리기는 계속한다."""
+def tell_waiting(ctx, job: dict, message: str, round_no: int) -> None:
+    """기다리기 시작할 때 서버에 알린다(서버가 관리자에게 알림을 보낸다). 못 보내도 기다리기는 계속한다.
+    round_no: 이 작업의 몇 번째 기다림인가. 대답을 잃어 같은 것을 다시 보내도 서버가 한 번만 알리게 한다."""
     try:
-        ctx.api.json("POST", f"/api/agent/jobs/{job['id']}/waiting", {"message": message[:500]})
+        ctx.api.json("POST", f"/api/agent/jobs/{job['id']}/waiting", {"message": message[:500], "round": round_no})
     except Exception:
         pass
 
 
-def _ask_pick(ctx, prompt: str, max_count: int, criteria: str, exclude: list) -> tuple[dict | None, str]:
+def _ask_pick(ctx, prompt: str, max_count: int, criteria: str, exclude: list) -> tuple[dict, str]:
+    """한 번 고르게 한다. (답, 오류). 끝내지 못했어도 답에 후보가 있으면 버리지 않는다."""
     run = ctx.aside_exec(pick_prompt(prompt, max_count, criteria, exclude), timeout=PICK_TIMEOUT)
-    ok, answer, error = exec_answer(run)
-    if not ok:
-        return None, error
-    return answer_json(answer) or {}, ""
+    _, answer, error = exec_answer(run)
+    return answer_json(answer) or {}, error
 
 
 def _listed(data: dict) -> list:
     candidates = data.get("candidates")
     return candidates[: MAX_CANDIDATES * 2] if isinstance(candidates, list) else []
+
+
+def _goods_id(candidate: object) -> str:
+    """후보의 상품 번호. 서버처럼 링크의 goods_id를 먼저 본다. 모르면 빈 글자."""
+    if not isinstance(candidate, dict):
+        return ""
+    try:
+        ids = parse_qs(urlsplit(str(candidate.get("url") or "")).query).get("goods_id", [])
+    except ValueError:
+        ids = []
+    return ids[0] if ids else str(candidate.get("goods_id") or "")
+
+
+class Picked:
+    """고르기 한 번에서 모은 후보. 이미 있는 상품과 다시 고르지 말 것(exclude)은 넣지 않는다.
+    형식 검사와 링크 거르기는 서버가 하므로, 상품 번호를 모르는 것도 그대로 두되 새 후보로 세지 않는다."""
+
+    def __init__(self, exclude: list):
+        self.exclude = [str(g) for g in exclude]
+        self.items: list = []
+        self.ids: list[str] = []
+
+    def add(self, candidates: list) -> int:
+        """새로 넣은 상품 수."""
+        before = len(self.ids)
+        for candidate in candidates:
+            goods_id = _goods_id(candidate)
+            if goods_id and (goods_id in self.ids or goods_id in self.exclude):
+                continue
+            self.items.append(candidate)
+            if goods_id:
+                self.ids.append(goods_id)
+        return len(self.ids) - before
+
+    def result(self) -> list:
+        return self.items[: MAX_CANDIDATES * 2]
+
+
+class PickWaits:
+    """고르기 한 번에서 사람을 기다린 횟수·시간과 QR 새로 고침 횟수를 센다."""
+
+    def __init__(self):
+        self.count = self.presses = self.no_new = 0
+        self.seconds = 0.0
+        self.note: dict = {}     # 관리자용 결과에 남길 것
+
+    def room(self) -> float:
+        """더 기다려도 되는 시간(초)."""
+        return PICK_WAIT_S - self.seconds
+
+    def why_stop(self, fresh: int) -> str:
+        """또 막혔을 때 더 기다리지 않을 까닭. 기다려도 되면 빈 글자. fresh: 이번에 새로 고른 상품 수."""
+        self.no_new = self.no_new + 1 if self.count and not fresh else 0
+        if self.no_new >= PICK_NO_NEW:
+            return "no_new"
+        if self.count >= PICK_WAITS:
+            return "waits"
+        return "time" if self.room() < PICK_MIN_S else ""
+
+    def wait(self, ctx, job: dict, stopped: Outcome) -> bool:
+        """관리자에게 알리고 기다린다. 사람이 풀었으면 True."""
+        wait_s = min(CHECK_WAIT_S, self.room())
+        # 알림은 150자에서 잘리므로 화면 글은 빼고 보낸다. 알림을 누르면 관리자 화면 /pdd-login(QR)이 열린다
+        check = stopped.result.get("check")
+        message = QR_WAIT_MESSAGE if check == "qr" else CHECK_MESSAGES.get(check, STOP_MESSAGES["security"])
+        tell_waiting(ctx, job, message + WAIT_NOTE.format(max(1, int(wait_s // 60))), self.count + 1)
+        started = _clock()
+        out = wait_for_check(ctx, stopped.result.get("check_text", ""), job, wait_s, self.presses)
+        self.count += 1
+        self.seconds += _clock() - started
+        self.presses = out["presses"]
+        self.note = {"wait": out["state"], **({"wait_path": out["path"]} if out.get("path") else {}),
+                     "waits": self.count, "wait_min": round(self.seconds / 60, 1)}
+        return out["state"] == "clear"
 
 
 def run_pick(job: dict, ctx) -> Outcome:
@@ -666,47 +748,45 @@ def run_pick(job: dict, ctx) -> Outcome:
         max_count = 10
     criteria = payload.get("criteria") if isinstance(payload.get("criteria"), str) else ""
     exclude = payload.get("exclude_goods_ids") if isinstance(payload.get("exclude_goods_ids"), list) else []
-    data, error = _ask_pick(ctx, prompt, max_count, criteria, exclude)
-    if data is None:
-        return Outcome("failed", f"고르기를 끝내지 못했어요. {error}", {"stage": "aside_error"})
-    ctx.pdd_host = host_info(data.get("host"))
-    kept: list = []      # 보안 확인으로 멈추기 전에 읽은 후보
-    waited: dict = {}    # 기다린 결과(관리자용)
-    if data.get("stage") == "security":
-        stopped = stop_outcome("security", data)
-        kept = _listed(data)
-        # 알림은 150자에서 잘리므로 화면 글은 빼고 보낸다. 알림을 누르면 관리자 화면 /pdd-login(QR)이 열린다
-        check = stopped.result.get("check")
-        tell_waiting(ctx, job, (QR_WAIT_MESSAGE if check == "qr" else CHECK_MESSAGES.get(check, STOP_MESSAGES["security"])) + WAIT_NOTE)
-        waited = wait_for_check(ctx, stopped.result.get("check_text", ""), job)
-        extra = {"wait": waited["state"], **({"wait_path": waited["path"]} if waited.get("path") else {})}
-        if waited["state"] != "clear":
-            return stop_outcome("security", data, {**extra, **({"candidates": kept} if kept else {})})
-        left = max_count - len(kept)
-        if left > 0:
-            seen = [c.get("goods_id") for c in kept if isinstance(c, dict)]
-            again, error = _ask_pick(ctx, prompt, left, criteria, [*exclude, *seen])
-            if again is None:
-                if not kept:
-                    return Outcome("failed", f"고르기를 끝내지 못했어요. {error}", {"stage": "aside_error", **extra})
-                again = {"stage": "picked", "candidates": []}  # 이어 고르기는 실패했지만 앞에서 읽은 것은 살린다
-            data = again  # 또 막히면 아래에서 멈춘다(두 번은 기다리지 않는다)
-        else:
-            data = {"stage": "picked", "candidates": []}
-        waited = extra
-    stage = data.get("stage")
-    candidates = data.get("candidates")
-    if stage in STOP_MESSAGES:
-        # 멈추기 전에 다 읽은 후보는 버리지 않고 같이 보낸다(서버가 목록에 남긴다, 2026-12-02 사용자)
-        partial = [*kept, *_listed(data)][: MAX_CANDIDATES * 2]
-        return stop_outcome(stage, data, {**waited, **({"candidates": partial} if partial else {})})
-    if not isinstance(candidates, list):
-        if not kept:
-            return Outcome("failed", "자동 도우미 답에서 후보 목록을 찾지 못했어요.", {"stage": "no_candidates", **waited})
-        candidates = []
-    # 형식 검사와 링크 거르기는 서버가 한다. 여기서는 개수만 자른다.
-    picked = [*kept, *candidates][: MAX_CANDIDATES * 2]
-    return Outcome("done", f"후보 {len(picked)}개를 받았어요.", {"stage": "picked", "candidates": picked, **waited})
+    picked, waits = Picked(exclude), PickWaits()
+
+    def stop(stage: str, data: dict, **why) -> Outcome:
+        """로그인·보안 확인으로 멈춘다. 그때까지 고른 후보를 같이 보낸다(서버가 목록에 남긴다, 2026-12-02 사용자)."""
+        kept = picked.result()
+        return stop_outcome(stage, data, {**waits.note, **why, **({"candidates": kept} if kept else {})})
+
+    while True:
+        try:
+            # 이미 고른 것을 앞에 둔다(지시문에는 500개까지만 들어간다)
+            data, error = _ask_pick(ctx, prompt, max_count - len(picked.ids), criteria, [*picked.ids, *exclude])
+        except Exception as e:
+            if not picked.items:
+                raise  # 연결기가 '확인 필요'로 보내고 원인을 남긴다
+            data, error = {}, f"작업 중 오류가 났어요({type(e).__name__})."
+        if data.get("host"):
+            ctx.pdd_host = host_info(data["host"])
+        fresh = picked.add(_listed(data))
+        stage = data.get("stage")
+        if error or stage not in STOP_MESSAGES:
+            break
+        if stage == "login":
+            return stop(stage, data)
+        if len(picked.ids) >= max_count:
+            break  # 막혔지만 모자란 것이 없다
+        why = waits.why_stop(fresh)
+        if why:
+            return stop(stage, data, stop=why)
+        if not waits.wait(ctx, job, stop_outcome(stage, data)):
+            return stop(stage, data)
+
+    candidates = picked.result()
+    note = {**waits.note, **({"error": error[:200]} if error else {})}
+    if not candidates and error:
+        return Outcome("failed", f"고르기를 끝내지 못했어요. {error}", {"stage": "aside_error", **note})
+    if not candidates and not isinstance(data.get("candidates"), list):
+        return Outcome("failed", "자동 도우미 답에서 후보 목록을 찾지 못했어요.", {"stage": "no_candidates", **note})
+    # 이어 고르기가 실패했어도 앞에서 고른 것은 살린다
+    return Outcome("done", f"후보 {len(candidates)}개를 받았어요.", {"stage": "picked", "candidates": candidates, **note})
 
 
 # ---------------------------------------------------------------- aside repl 공용 조각

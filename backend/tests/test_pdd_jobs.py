@@ -11,7 +11,9 @@
 import importlib.util
 import io
 import json
+import subprocess
 import sys
+import time
 import urllib.error as urllib_error
 from pathlib import Path
 from types import SimpleNamespace
@@ -350,14 +352,181 @@ def test_security_stop_does_not_resume_when_tab_unknown(aside):
     assert aside.steps() == ["exec", "check", "check", "check"]
 
 
-def test_security_again_after_resume_stops_without_second_wait(aside):
-    first = json.dumps({"stage": "security", "check": "qr", "candidates": [_cand(1)]})
-    second = json.dumps({"stage": "security", "check": "puzzle", "candidates": [_cand(2)]})
-    aside.scenario(exec=[receipt(first), receipt(second)], check=[{"stage": "check", "state": "clear"}])
-    out = run(FakeApi(pick_job()), aside.bin)
-    assert out["status"] == "failed" and out["result"]["check"] == "puzzle" and out["result"]["wait"] == "clear"
-    assert [c["goods_id"] for c in out["result"]["candidates"]] == ["1", "2"]
-    assert aside.steps() == ["exec", "check", "exec"]
+class Pick:
+    """고르기 하나를 가짜 시계로 끝까지 돌린다.
+    asks: 고르게 할 때마다의 (걸린 분, 답). 답은 dict(도우미 답), 글자(그대로의 답), AsideRun, 예외.
+    holds: 기다릴 때마다 사람이 푸는 데 걸리는 분(None이면 풀지 않음)."""
+
+    def __init__(self, monkeypatch, asks, holds=(), max_count=9, payload=None):
+        self.asks, self.holds = list(asks), list(holds)
+        self.prompts, self.timeouts, self.steps = [], [], []
+        monkeypatch.setattr(pdd_jobs, "CHECK_POLL_S", 20)
+        self.clock = _fake_clock(monkeypatch)
+        monkeypatch.setattr(agent.Context, "aside_exec", lambda ctx, prompt, timeout="15m", permission=None: self.ask(prompt, timeout))
+        monkeypatch.setattr(agent.Context, "aside_repl", lambda ctx, code, timeout_s=120: self.check())
+        self.open_at = None
+        job = pick_job(max_count=max_count)
+        job["payload"].update(payload or {})
+        self.api = FakeApi(job)
+        self.out = run(self.api, "aside")
+        self.result = self.out["result"]
+        self.ids = [c["goods_id"] for c in self.result.get("candidates", [])]
+        sent = [b for p, b in self.api.sent if p.endswith("/waiting")]
+        self.alerts = [b["message"] for b in sent]
+        assert [b["round"] for b in sent] == list(range(1, len(sent) + 1))  # 서버가 새 기다림인지 아는 번호
+
+    def ask(self, prompt, timeout):
+        self.steps.append("exec")
+        self.prompts.append(prompt)
+        self.timeouts.append(timeout)
+        minutes, answer = self.asks.pop(0)
+        self.clock[0] += minutes * 60
+        if isinstance(answer, Exception):
+            raise answer
+        if isinstance(answer, agent.AsideRun):
+            return answer
+        return agent.AsideRun(0, json.dumps(receipt(answer if isinstance(answer, str) else json.dumps(answer))), "")
+
+    def check(self):
+        if self.steps[-1] == "exec":
+            self.steps.append("wait")
+            hold = self.holds.pop(0)
+            self.open_at = None if hold is None else self.clock[0] + hold * 60
+        clear = self.open_at is not None and self.clock[0] >= self.open_at
+        line = json.dumps({"stage": "check", "state": "clear" if clear else "blocked"})
+        return agent.AsideRun(0, json.dumps({"run": {"content": [{"type": "text", "text": line}], "error": None}}), "")
+
+
+def blocked(*ns, check="qr") -> dict:
+    return {"stage": "security", "check": check, "candidates": [_cand(n) for n in ns]}
+
+
+def picked(*ns) -> dict:
+    return {"stage": "picked", "candidates": [_cand(n) for n in ns]}
+
+
+@pytest.mark.parametrize("times", [1, 2, 3])
+def test_pick_goes_on_each_time_human_clears(monkeypatch, times):
+    """막힐 때마다 알리고 기다린 뒤, 고른 것을 빼고 모자란 수만 이어서 고른다(2026-12-31, 작업 298)."""
+    p = Pick(monkeypatch, [*[(1, blocked(n)) for n in range(1, times + 1)], (1, picked(8, 9))], [2] * times, max_count=6)
+    assert p.out["status"] == "done" and p.ids == [str(n) for n in range(1, times + 1)] + ["8", "9"]
+    assert p.steps == ["exec", "wait"] * times + ["exec"]
+    assert len(p.alerts) == times and all("10분 기다려요" in m for m in p.alerts)
+    assert p.result["wait"] == "clear" and p.result["waits"] == times and 2 * times <= p.result["wait_min"] <= 2 * times + 1
+    for n, prompt in enumerate(p.prompts):
+        assert f"최대 {6 - n}개" in prompt
+        assert ("[다시 고르지 말 것]" in prompt) is (n > 0)
+        assert n == 0 or ", ".join(str(i) for i in range(1, n + 1)) in prompt
+
+
+def test_fourth_check_stops_with_everything_picked(monkeypatch):
+    p = Pick(monkeypatch, [(1, blocked(1)), (1, blocked(2)), (1, blocked(3)), (1, blocked(4, check="puzzle"))], [1, 1, 1])
+    assert p.out["status"] == "failed" and p.result["stage"] == "security" and p.result["need_admin"] is True
+    assert p.ids == ["1", "2", "3", "4"] and p.result["check"] == "puzzle"  # 말은 마지막에 본 확인으로
+    assert (p.result["waits"], p.result["stop"], len(p.alerts)) == (3, "waits", 3)
+
+
+def test_waits_are_limited_to_twenty_minutes_in_all(monkeypatch):
+    """앞에서 9분씩 기다렸으면 세 번째는 남은 2분쯤만 기다린다. 알림에도 그렇게 적는다."""
+    p = Pick(monkeypatch, [(1, blocked(1)), (1, blocked(2)), (1, blocked(3))], [9, 9, None])
+    assert p.out["status"] == "failed" and p.ids == ["1", "2", "3"] and p.result["wait"] == "blocked"
+    assert p.result["waits"] == 3 and 19.5 <= p.result["wait_min"] <= 20
+    assert "1분 기다려요" in p.alerts[2] and "10분" not in p.alerts[2]
+    assert p.clock[0] <= pdd_jobs.PICK_WAIT_S + 3 * 60
+
+
+def test_no_wait_when_too_little_wait_time_is_left(monkeypatch):
+    """남은 기다릴 시간이 1분도 안 되면 사람을 부르지 않는다."""
+    p = Pick(monkeypatch, [(1, blocked(1)), (1, blocked(2)), (1, blocked(3))], [9.8, 9.8])
+    assert p.out["status"] == "failed" and p.ids == ["1", "2", "3"]
+    assert (p.result["stop"], p.result["waits"], len(p.alerts)) == ("time", 2, 2)
+
+
+def test_blocked_again_twice_without_new_goods_stops(monkeypatch):
+    """이어서 골라도 새 후보 없이 또 막히는 것이 두 번 잇달으면 세 번째는 기다리지 않는다. 이미 고른 것·빼라고 한 것은 새 후보가 아니다."""
+    p = Pick(monkeypatch, [(1, blocked()), (1, blocked()), (1, blocked())], [1, 1])
+    assert p.out["status"] == "failed" and "candidates" not in p.result
+    assert (p.result["stop"], p.result["waits"]) == ("no_new", 2)
+    p = Pick(monkeypatch, [(1, blocked(1)), (1, blocked(1)), (1, blocked(1, 7))], [1, 1], payload={"exclude_goods_ids": ["7"]})
+    assert p.ids == ["1"] and (p.result["stop"], p.result["waits"]) == ("no_new", 2)
+
+
+def test_new_goods_between_checks_start_the_count_again(monkeypatch):
+    p = Pick(monkeypatch, [(1, blocked(1)), (1, blocked()), (1, blocked(2)), (1, blocked())], [1, 1, 1])
+    assert p.ids == ["1", "2"] and (p.result["stop"], p.result["waits"]) == ("waits", 3)
+
+
+def test_same_goods_are_sent_once(monkeypatch):
+    other = {"url": "https://mobile.pinduoduo.com/goods.html?refer=x&goods_id=2", "title": "주소만 다름"}
+    p = Pick(monkeypatch, [(1, blocked(1, 2, 2)), (1, {"stage": "picked", "candidates": [_cand(1), other, _cand(3)]})], [1])
+    assert p.out["status"] == "done" and p.ids == ["1", "2", "3"]
+    assert "최대 7개" in p.prompts[1]  # 두 번 적은 것은 하나로 센다
+
+
+def test_no_wait_when_nothing_is_missing(monkeypatch):
+    p = Pick(monkeypatch, [(1, blocked(1, 2))], max_count=2)
+    assert p.out["status"] == "done" and p.ids == ["1", "2"] and p.alerts == [] and "waits" not in p.result
+
+
+FAILURES = {
+    "오류": agent.AsideRun(1, json.dumps(receipt("", outcome="failed")), ""),
+    "시간 초과": agent.AsideRun(1, json.dumps(receipt("", outcome="timed_out")), ""),
+    "끊음": subprocess.TimeoutExpired(["aside"], 60),
+    "예외": OSError("aside 없음"),
+    "모르는 답": "잘 모르겠어요",
+    "로그인": {"stage": "login"},
+}
+
+
+@pytest.mark.parametrize("name", FAILURES)
+def test_failure_after_second_wait_keeps_everything(monkeypatch, name):
+    p = Pick(monkeypatch, [(1, blocked(1)), (1, blocked(2)), (1, FAILURES[name])], [1, 1])
+    assert p.ids == ["1", "2"] and p.result["waits"] == 2
+    assert p.out["status"] == ("failed" if name == "로그인" else "done")
+    assert "error" in p.result or name in ("모르는 답", "로그인")
+
+
+def test_failed_answer_with_goods_is_not_thrown_away(monkeypatch):
+    late = agent.AsideRun(1, json.dumps(receipt(json.dumps(picked(1, 2)), outcome="timed_out")), "")
+    p = Pick(monkeypatch, [(40, late)])
+    assert p.out["status"] == "done" and p.ids == ["1", "2"] and p.result["error"]
+
+
+def test_long_pick_has_no_time_limit(monkeypatch):
+    """고르기는 시간 제한이 없다(2026-12-03 사용자). 이어 고르기도 같고, 오래 골랐어도 막히면 똑같이 기다린다."""
+    p = Pick(monkeypatch, [(90, blocked(1)), (120, blocked(2)), (60, picked(3))], [2, 2])
+    assert p.timeouts == [None] * 3 and p.out["status"] == "done" and p.ids == ["1", "2", "3"]
+    assert len(p.alerts) == 2 and all("10분 기다려요" in m for m in p.alerts) and p.result["wait_min"] < 6
+
+
+def test_alive_signal_goes_on_through_every_wait_and_pick(monkeypatch):
+    """두 번 기다리고 세 번 고르는 내내 '하는 중' 신호가 간다(20분 끊기면 서버가 '확인 필요'로 바꾼다)."""
+    monkeypatch.setattr(agent, "ALIVE_SECONDS", 0.005)
+    answers = [blocked(1), blocked(2), picked(3)]
+    api, beats = FakeApi(pick_job()), []
+
+    def beating() -> None:
+        """이 자리에 머무는 동안 신호가 새로 오는지 본다."""
+        before, until = len(alive()), time.monotonic() + 5
+        while len(alive()) < before + 2 and time.monotonic() < until:
+            time.sleep(0.005)
+        beats.append(len(alive()) >= before + 2)
+
+    def alive():
+        return [p for p, _ in list(api.sent) if p.endswith("/alive")]
+
+    def ask(ctx, prompt, timeout=None):
+        beating()
+        return agent.AsideRun(0, json.dumps(receipt(json.dumps(answers.pop(0)))), "")
+
+    def check(ctx, code, timeout_s=120):
+        beating()
+        line = json.dumps({"stage": "check", "state": "clear"})
+        return agent.AsideRun(0, json.dumps({"run": {"content": [{"type": "text", "text": line}]}}), "")
+
+    monkeypatch.setattr(agent.Context, "aside_exec", ask)
+    monkeypatch.setattr(agent.Context, "aside_repl", check)
+    assert run(api, "aside")["status"] == "done" and beats == [True] * 5
 
 
 def test_resume_failure_keeps_what_was_read(aside):

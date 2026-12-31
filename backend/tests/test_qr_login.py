@@ -948,3 +948,94 @@ def test_waiting_tells_person_when_presses_are_used_up(monkeypatch):
     Browser(monkeypatch, tab("安全验证 二维码已失效", QR, url=CHECK))
     pdd_jobs.wait_for_check(ctx, "", {"id": 1})
     assert [b["by_hand"] for b in ctx.api.sent if b["expired"]][:2] == [False, True]
+
+
+# ---------------------------------------------------------------- 풀린 뒤 또 막혀 다시 기다릴 때
+
+
+def blocked_picks(monkeypatch, times: int) -> None:
+    """고르기가 새 후보 하나씩 고르고 times번 막힌 뒤 끝난다."""
+    answers = [{"stage": "security", "check": "qr", "candidates": [goods(n)]} for n in range(1, times + 1)]
+    answers.append({"stage": "picked", "candidates": []})
+    monkeypatch.setattr(agent.Context, "aside_exec", lambda *a, **k: agent.AsideRun(
+        0, json.dumps({"outcome": "completed", "answer": json.dumps(answers.pop(0))}), ""))
+
+
+@needs_node
+def test_refresh_is_pressed_three_times_in_whole_pick(monkeypatch):
+    """새로 고침은 기다릴 때마다가 아니라 고르기 한 번에 3번이다. 다 쓴 뒤의 기다림에서는 바로 '노트북에서 직접'을 알린다."""
+    fake_clock(monkeypatch)
+    blocked_picks(monkeypatch, 3)
+    ctx = context()
+    per_wait, done = [2, 2, 2], []  # 기다릴 때마다 만료된 QR을 두 번씩 본다
+
+    def scene(step):
+        if step == "check":
+            if per_wait[len(done)] == 0:
+                done.append(len(browser.clicks))
+                return tab("个人中心", url=HOME)
+            per_wait[len(done)] -= 1
+        return tab("安全验证 二维码已失效", QR, el("a", text="点击刷新"), url=CHECK)
+
+    browser = Browser(monkeypatch, scene)
+    out = pdd_jobs.run_pick({"id": 1, "payload": {"prompt": "x", "max_count": 9}}, ctx)
+    assert out.status == "done" and out.result["waits"] == 3
+    assert done == [2, 3, 3] and len(browser.clicks) == 3
+    assert [b["by_hand"] for b in ctx.api.sent if b.get("expired")] == [False, False, False, True, True, True]
+
+
+@needs_node
+@pytest.mark.parametrize("ok_lost", [False, True])
+def test_second_wait_starts_without_old_qr_and_survives_lost_image(admin, monkeypatch, ok_lost):
+    """두 번째 기다림: 앞의 QR은 화면에 없고(풀렸다는 소식이 끊겼어도), 그림 때문에 출력이 사라지면 다음은 그림 없이 읽는다."""
+    fake_clock(monkeypatch)
+    blocked_picks(monkeypatch, 2)
+    job_id = add_job("pdd_pick", "running")
+    ctx = context()
+    server = ServerApi(admin)
+
+    def send_on(method, path, body=None):
+        if ok_lost and (body or {}).get("state") == "ok":
+            raise urllib.error.URLError("끊김")
+        return server.json(method, path, body)
+
+    ctx.api = SimpleNamespace(json=send_on)
+    seen, reads = [], []
+
+    def scene(step):
+        r = admin.get("/api/pdd-login/image")
+        seen.append((admin.get("/api/pdd-login").json()["state"], r.status_code))
+        return tab("个人中心", url=HOME) if len(seen) in (3, 7) else tab("安全验证 扫码", QR, url=CHECK)
+
+    def cut(text):
+        reads.append("qr_image" in text)
+        return "" if len(reads) == 4 else text  # 두 번째 기다림의 첫 읽기가 통째로 사라진다
+
+    Browser(monkeypatch, scene, cut=cut)
+    out = pdd_jobs.run_pick({"id": job_id, "payload": {"prompt": "x", "max_count": 9}}, ctx)
+    assert out.status == "done" and out.result["waits"] == 2
+    assert seen[:3] == [("loading", 404), ("qr", 200), ("qr", 200)]
+    assert seen[3] == ("loading", 404)                 # 새 기다림은 빈 화면에서 시작한다
+    assert reads == [True, True, False, True, False, True, False]
+    assert seen[6] == ("qr", 200)                      # 그다음 읽기에서 새 QR이 다시 보인다
+
+
+@needs_node
+def test_every_wait_alerts_and_is_counted_in_result(admin, server, told, monkeypatch):
+    """연결기 → 서버: 두 번 막혀 두 번 기다리면 관리자에게 두 번 알리고, 성공해도 횟수와 시간이 작업 결과에 남는다."""
+    fake_clock(monkeypatch)
+    blocked_picks(monkeypatch, 2)
+    job_id = add_job("pdd_pick", payload={"prompt": "x", "max_count": 9})
+    with SessionLocal() as s:
+        owner = s.get(models.Job, job_id).owner_id
+        s.add(models.PickRequest(owner_id=owner, job_id=job_id, prompt="x", max_count=9))
+        s.commit()
+    looks = []
+    Browser(monkeypatch, lambda step: looks.append(step) or (
+        tab("安全验证 扫码", QR, url=CHECK) if len(looks) % 2 else tab("个人中心", url=HOME)))
+    assert agent.serve_once(ServerApi(server), {"pdd_pick": pdd_jobs.HANDLERS["pdd_pick"]}, "aside")
+    alerts = [t for t in told if t[0] == "확인이 필요한 작업이 있어요"]
+    assert len(alerts) == 2 and all("QR" in body and url == "/pdd-login" for _, body, url in alerts)
+    with SessionLocal() as s:
+        result = jobs.loads(s.get(models.Job, job_id).result)
+    assert result == {"stage": "picked", "kept": 2, "dropped": 0, "wait": "clear", "waits": 2, "wait_min": 0.8}
