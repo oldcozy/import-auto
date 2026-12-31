@@ -14,6 +14,7 @@ import json
 import sys
 import urllib.error as urllib_error
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -207,7 +208,8 @@ def test_security_stop_waits_then_resumes_when_human_clears(aside):
 def _fake_clock(monkeypatch, check_cost=0):
     """기다리기용 가짜 시계: 쉬면(sleep) 그만큼, 확인 한 번에 check_cost초 흐른다."""
     clock = [0.0]
-    monkeypatch.setattr(pdd_jobs.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    # time.sleep을 통째로 바꾸면 subprocess가 안에서 쉬는 것까지 가짜 시계에 더해져, 바쁠 때 시험이 흔들린다. pdd_jobs의 것만 바꾼다
+    monkeypatch.setattr(pdd_jobs, "time", SimpleNamespace(sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
     real_repl = agent.Context.aside_repl
 
     def slow_repl(self, code, timeout_s=120):
