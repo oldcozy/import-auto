@@ -10,6 +10,7 @@ import xlrd
 
 from app import models
 from app.asap.excel import col
+from app.asap.rules import tracking_problem
 from app.db import SessionLocal
 from tests.conftest import login, make_user
 
@@ -319,6 +320,28 @@ def test_detail_check_shows_missing_and_warnings(logged_in):
     setup_settings(logged_in)
     check = logged_in.get(f"/api/bundles/{b['id']}").json()["check"]
     assert check["missing"] == [] and check["can_download"] is True  # 알림은 막지 않는다
+
+
+def test_available_orders_say_why_they_cannot_be_sent(logged_in):
+    b = new_bundle(logged_in)
+    ok = make_order(tracking_no="SF 0000 0000 01")
+    missing = make_order(tracking_no="  ")
+    bad = make_order(tracking_no="SF12")
+    other_purpose = make_order(purpose="business", tracking_no="")
+    no_name = make_order()
+    with SessionLocal() as s:
+        item = s.get(models.Order, no_name).items[0]
+        item.name_en, item.hs_no = "", None
+        s.commit()
+
+    available = logged_in.get(f"/api/bundles/{b['id']}").json()["available_orders"]
+    by_id = {o["id"]: o["blocked"] for o in available}
+    assert other_purpose not in by_id
+    assert by_id[ok] == ""
+    assert by_id[no_name] == ""  # 영문 이름·품목은 상자 화면에서 채울 수 있어 막지 않는다
+    assert by_id[missing] == tracking_problem("")
+    assert by_id[bad] == tracking_problem("SF12")
+    assert "없어요" in by_id[missing] and "형식" in by_id[bad]
 
 
 def test_missing_tracking_can_be_added_but_blocks_excel(logged_in):

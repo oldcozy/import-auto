@@ -8,6 +8,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import ImageViewer from "../../../components/ImageViewer";
 import ArrivalItems, { arrivalSummary } from "../../../components/asap/ArrivalItems";
+import OrderPicker from "../../../components/asap/OrderPicker";
 import Steps from "../../../components/asap/Steps";
 import {
   asapApi,
@@ -20,6 +21,9 @@ import {
   type UploadJob,
 } from "../../../lib/api";
 import { Working } from "../../../components/Spinner";
+
+/** 한 번에 넣을 수 있는 주문 수(서버 OrderIds 한도) */
+const ADD_LIMIT = 200;
 
 function message(e: unknown, fallback: string) {
   return e instanceof Error ? e.message : fallback;
@@ -157,6 +161,13 @@ export default function BundleDetailPage() {
 
   useEffect(load, [load]);
 
+  // 새로 불러온 뒤 없어졌거나 못 보내게 된 주문은 체크에서 뺀다
+  useEffect(() => {
+    if (!bundle) return;
+    const sendable = new Set(bundle.available_orders.filter((o) => !o.blocked).map((o) => o.id));
+    setPicked((prev) => prev.filter((x) => sendable.has(x)));
+  }, [bundle]);
+
   // 올리기가 기다리거나 진행 중이면 5초마다 다시 읽는다
   const uploadView = bundle?.upload?.view;
   useEffect(() => {
@@ -203,11 +214,20 @@ export default function BundleDetailPage() {
   const canSubmit = editable && uploadView === "ready" && bundle.submit_block === "";
   const uploadBlock = bundle.upload_block || reason;
 
+  // 서버는 한 번에 200건까지 받는다. 중간에 실패하면 다시 불러와 남은 것만 체크해 둔다
   const addPicked = () =>
     run(async () => {
-      const next = await asapApi.addOrders(id, picked);
-      setPicked([]);
-      return next;
+      try {
+        let next: BundleDetail | undefined;
+        for (let i = 0; i < picked.length; i += ADD_LIMIT) {
+          next = await asapApi.addOrders(id, picked.slice(i, i + ADD_LIMIT));
+        }
+        setPicked([]);
+        return next;
+      } catch (e) {
+        load();
+        throw e;
+      }
     }, "주문을 넣지 못했어요.");
 
   const downloadExcel = () =>
@@ -264,10 +284,12 @@ export default function BundleDetailPage() {
       router.replace("/bundles");
     }, "상자를 지우지 못했어요.");
 
-  // 주 버튼은 하나: 신청 승인 > 올리기(시험 또는 신청까지). 일하는 중에는 없다.
+  // 주 버튼은 하나: 고른 주문 넣기 > 신청 승인 > 올리기(시험 또는 신청까지). 일하는 중에는 없다.
   const primary = !editable || working
     ? null
-    : canSubmit
+    : picked.length > 0
+      ? { label: `선택한 주문 넣기 (${picked.length}건)`, onClick: addPicked, disabled: busy, hint: "" }
+      : canSubmit
       ? { label: "에이셉에 신청하기", onClick: submitUpload, disabled: busy, hint: "" }
       : {
           label: bundle.auto_submit
@@ -460,35 +482,13 @@ export default function BundleDetailPage() {
       </section>
 
       {editable && !working && (
-        <section className="section">
-          <h2>넣을 수 있는 주문</h2>
-          <p className="muted">아직 안 보낸 주문이에요. 골라서 이 상자에 넣어요.</p>
-          {bundle.available_orders.length === 0 && <p className="muted">넣을 주문이 없어요. 구매 목록에 결제한 주문이 생기면 여기에 보여요.</p>}
-          <div className="stack">
-            {bundle.available_orders.map((order) => {
-              const on = picked.includes(order.id);
-              return (
-                <label key={order.id} className="check-row">
-                  <input
-                    type="checkbox"
-                    checked={on}
-                    onChange={() => setPicked(on ? picked.filter((x) => x !== order.id) : [...picked, order.id])}
-                  />
-                  <div className="stack">
-                    <OrderBody order={order} />
-                  </div>
-                </label>
-              );
-            })}
-          </div>
-          {bundle.available_orders.length > 0 && (
-            <div className="actions">
-              <button type="button" className="btn grow" disabled={busy || picked.length === 0} onClick={addPicked}>
-                선택한 주문 넣기{picked.length > 0 ? ` (${picked.length}건)` : ""}
-              </button>
-            </div>
-          )}
-        </section>
+        <OrderPicker
+          orders={bundle.available_orders}
+          picked={picked}
+          onChange={setPicked}
+          disabled={busy}
+          renderOrder={(order) => <OrderBody order={order} />}
+        />
       )}
 
       {bundle.is_admin && editable && !working && (

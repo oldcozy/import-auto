@@ -533,9 +533,12 @@ export type BundleCheck = {
   can_download: boolean;
 };
 
+/** 상자에 아직 안 넣은 주문. blocked는 서버가 주는 '아직 못 보내는 까닭'(보낼 수 있으면 빈 글자) */
+export type AvailableOrder = BundleOrder & { blocked: string };
+
 export type BundleDetail = BundleSummary & {
   orders: BundleOrder[];
-  available_orders: BundleOrder[];
+  available_orders: AvailableOrder[];
   effective_ship_method: number;
   ship_method_name: string;
   ship_method_auto: boolean;

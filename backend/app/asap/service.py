@@ -257,6 +257,11 @@ def order_out(order: models.Order) -> dict:
     }
 
 
+def available_out(order: models.Order) -> dict:
+    """'넣을 수 있는 주문' 한 건. blocked는 아직 못 보내는 까닭(보낼 수 있으면 빈 글자)."""
+    return {**order_out(order), "blocked": tracking_problem(order.tracking_no) or ""}
+
+
 def box_name(bundle: models.Bundle) -> str:
     """화면 이름: '11월 29일 상자 · 물건 5개'. 묶음번호(261129-1, GR…)는 어머니 화면에 보이지 않는다(ui-guide '화면 말')."""
     day = bundle.created_at or datetime.now()
@@ -295,7 +300,7 @@ def bundle_detail(
     data = bundle_summary(bundle)
     data.update(
         orders=[order_out(o) for o in sorted(bundle.orders, key=lambda o: o.id)],
-        available_orders=[order_out(o) for o in available],
+        available_orders=[available_out(o) for o in available],
         effective_ship_method=method,
         ship_method_name=SHIP_METHODS.get(method, str(method)),
         ship_method_auto=bundle.ship_method is None,
