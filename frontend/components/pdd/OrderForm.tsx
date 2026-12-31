@@ -21,6 +21,8 @@ type ItemDraft = {
   option4: string;
   memo: string;
   name_ko: string;
+  /** 화면을 열 때의 물건 줄. 화면 칸은 아니다 */
+  id?: number;
 };
 
 type OrderDraft = {
@@ -80,6 +82,7 @@ function draftFrom(order?: Order): { order: OrderDraft; items: ItemDraft[] } {
       note: order.note,
     },
     items: order.items.map((i) => ({
+      id: i.id,
       title: i.title,
       name_en: i.name_en,
       hs_no: i.hs_no === null ? "" : String(i.hs_no),
@@ -110,6 +113,18 @@ function cleanTracking(value: string): string {
 function trackingOk(value: string): boolean {
   const v = cleanTracking(value);
   return v === "" || TRACKING.test(v);
+}
+
+const MONEY_KEYS = ["local_shipping_cny", "service_fee_cny", "paid_total_cny", "unit_price_cny"];
+
+/** 화면을 열 때와 견주어 사람이 바꾼 칸 이름 */
+function changedKeys<T extends object>(before: T, after: T): string[] {
+  const norm = (key: string, value: unknown) => {
+    const text = String(value ?? "");
+    if (key === "tracking_no") return cleanTracking(text);
+    return MONEY_KEYS.includes(key) ? text.trim().replace(/,/g, "") : text.trim();
+  };
+  return (Object.keys(after) as (keyof T & string)[]).filter((k) => norm(k, before[k]) !== norm(k, after[k]));
 }
 
 /** 입력값을 API 모양으로 바꾼다. 틀린 칸이 있으면 알릴 문구를 준다. */
@@ -191,6 +206,14 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onDelete, st
     if (typeof body === "string") {
       setError(body);
       return;
+    }
+    if (initial) {
+      // 바꾼 칸만 알려 준다. 화면을 열어 둔 사이 저절로 채워진 값이 지워지지 않게 한다
+      body.changed = changedKeys(start.order, order);
+      body.items = body.items.map((out, index) => {
+        const before = start.items.find((i) => i.id === items[index].id);
+        return { ...out, changed: before ? changedKeys(before, items[index]) : [] };
+      });
     }
     setBusy(true);
     setError("");

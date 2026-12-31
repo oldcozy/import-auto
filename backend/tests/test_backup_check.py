@@ -126,8 +126,8 @@ def server(tmp_path):
     docker.write_text(FAKE_DOCKER.replace("{python}", sys.executable), encoding="utf-8")
     docker.chmod(0o755)
     db = sqlite3.connect(tmp_path / "data" / "app.db")
-    db.execute("CREATE TABLE t (x TEXT)")
-    db.executemany("INSERT INTO t VALUES (?)", [("가" * 500,)] * 100)
+    db.execute("CREATE TABLE users (username TEXT)")
+    db.executemany("INSERT INTO users VALUES (?)", [("가" * 500,)] * 100)
     db.commit()
     db.close()
     for day in range(1, 15):
@@ -159,15 +159,24 @@ def test_script_success(server):
     assert names(server / "data") == ["app.db", "last_backup.json"]
 
 
-@pytest.mark.parametrize("mode", ["broken", "cp_fail", "empty", "no_source"])
-def test_script_failure_keeps_old_backups_and_record(server, mode):
+@pytest.mark.parametrize("mode", ["broken", "cp_fail", "empty", "no_source", "no_users", "no_users_table"])
+def test_script_failure_keeps_old_backups_and_record(server, capfd, mode):
     before = names(server / "backups")
     (server / "data" / "last_backup.json").write_text("previous")
     if mode == "empty":
         (server / "data" / "app.db").write_bytes(b"")
     if mode == "no_source":
         (server / "data" / "app.db").unlink()
+    if mode.startswith("no_users"):
+        db = sqlite3.connect(server / "data" / "app.db")
+        db.execute("DELETE FROM users" if mode == "no_users" else "ALTER TABLE users RENAME TO other")
+        db.commit()
+        db.close()
     assert backup(server, mode) != 0
     assert names(server / "backups") == before
     assert (server / "data" / "last_backup.json").read_text() == "previous"
     assert not (server / "data" / "backup-tmp.db").exists()
+    reason = {"empty": "users", "no_users": "계정이 하나도 없어요", "no_users_table": "users"}.get(mode)
+    if reason:
+        lines = capfd.readouterr().err.splitlines()
+        assert len(lines) == 1 and reason in lines[0]

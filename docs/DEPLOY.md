@@ -73,7 +73,7 @@ wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app
 - `.env`의 `AGENT_TOKEN`과 같은 값을 연결기가 쓴다(같은 `.env`를 읽는다). 서버 주소는 `http://100.118.184.104:8100,http://127.0.0.1:8100`(노트북 Tailscale 주소 먼저, 끊기면 그 요청만 루프백. 2026-12-03 infra: WSL 중계 127.0.0.1이 10~20초씩 끊김). `run_agent.cmd`의 주소는 연결기 창(cmd)이 새로 뜰 때 읽으므로, 바꾼 뒤에는 `schtasks /run /tn "import-auto 연결기"`로 새 연결기를 띄운다(옛 연결기는 하던 작업을 마치고 스스로 끝낸다).
 - `run_agent.cmd`는 돌고 있는 cmd가 바이트 위치로 다시 읽는다. python 줄까지의 길이를 바꾸면 배포 뒤 엉뚱한 줄을 읽으니, 고칠 때는 길이를 맞추거나 연결기 창을 먼저 닫는다(테스트가 지킨다).
 - 확인: `cd /d D:\prod\ruda & set AGENT_SERVER=http://127.0.0.1:8100 & python scripts\agent.py ping`(2026-11-30 노트북에서 됨)
-- 등록(cmd, PowerShell 없이): `D:\prod\ruda\scripts\server\install_tasks.cmd` → 연결기(로그인 때, `scripts\server\run_agent.cmd`, 꺼지면 다시 켬)와 DB 백업(매일 04:00, `scripts/server/backup.sh`, `backups\`에 14일치)
+- 등록(cmd, PowerShell 없이): `D:\prod\ruda\scripts\server\install_tasks.cmd` → 연결기(로그인 때, `scripts\server\run_agent.cmd`, 꺼지면 다시 켬)와 DB 백업(매일 04:00, `scripts/server/backup.sh`, `backups\`에 최근 14개)
 - 에이셉이 풀리면 저절로 다시 로그인(이슈 #9, 기본 꺼짐)
   1. (사용자) 노트북에서 `D:\prod\ruda\scripts\server\login_setup.cmd`를 더블클릭 → 에이셉 아이디·비밀번호 → [저장]. 연결기가 도는 Windows 사용자로, 관리자 권한 없이 연다. 이 노트북의 Windows 자격 증명 관리자에만 남는다(채팅·파일·`.env`에 적지 않는다).
   2. `.env`에 `ASAP_AUTO_LOGIN=true`를 넣고 백엔드 컨테이너를 다시 만든다.
@@ -111,7 +111,7 @@ wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app
 - 재부팅하면 자동 로그인 → WSL·컨테이너·러너 → 연결기가 사람 손 없이 뜬다(2026-12-02 확인). **에이셉 로그인은 재부팅하면 풀린다**(Aside에서 다시 로그인). 핀둬둬 로그인은 유지된다.
 
 ## 백업 되살리기
-- 백업은 매일 04:00에 `D:\prod\ruda\backups\app-날짜-시각.db`로 남는다(14일치). 48시간 넘게 성공이 없으면 관리자에게 '백업이 멈췄어요' 알림이 간다. 지금 바로 백업: `schtasks /run /tn "import-auto DB 백업"`
+- 백업은 매일 04:00에 `D:\prod\ruda\backups\app-날짜-시각.db`로 남는다(최근 14개). 복사한 DB가 깨졌거나 계정이 하나도 없으면(빈 DB) 실패로 끝내고, 옛 백업은 지우지 않는다. 48시간 넘게 성공이 없으면 관리자에게 '백업이 멈췄어요' 알림이 간다. 지금 바로 백업: `schtasks /run /tn "import-auto DB 백업"`
 - **아래 순서는 노트북에서 아직 해 보지 않았다.** 되살리면 그 백업 뒤에 적은 내용은 사라진다. 하는 동안에는 `main`에 push하지 않는다(배포가 백엔드를 다시 켠다).
 - cmd에 한 줄씩 붙여 넣는다. `app-20270101-0400.db`는 고른 파일 이름으로 바꾼다. 한 줄이 실패하면 다음 줄로 가지 않는다.
 

@@ -915,6 +915,9 @@ def status_targets(bundles: list[dict], today: date | None = None) -> list[dict]
                 "value": value,
                 "url": search_url(value, today, find=find),
                 "keys": [k for k in [request_no, *tracking] if k],
+                # 신청 내역에 꼭 있어야 하는 상자. 운송장으로만 찾는 것은 아직 없을 수 있고,
+                # 검색 기간보다 오래됐을 수 있는 것은 서버가 False로 준다(app/asap/status.py expect_listed).
+                "expect_listed": find == FIND_REQUEST_NO and b.get("expect_listed") is not False,
             }
         )
     return targets
@@ -974,6 +977,17 @@ def run_status(job: dict, ctx) -> Outcome:
         if isinstance(r, dict) and r.get("bundle_id") in wanted
     ]
     found = sum(1 for r in results if r.get("found"))
+    found_ids = {r["bundle_id"] for r in results if r.get("found")}
+    expected = [t for t in targets if t["expect_listed"]]
+    if expected and not any(t["bundle_id"] in found_ids for t in expected):
+        # 화면이 바뀌어 줄 맞추기가 깨지면 모두 '못 찾음'이 된다. 성공으로 끝내지 않는다(실패 알림은 서버 jobs).
+        # 읽은 것(운송장으로 찾은 상자)은 서버가 반영하도록 함께 보낸다.
+        numbers = ", ".join(t["value"] for t in expected[:3])
+        return Outcome(
+            "failed",
+            f"신청서 번호 상자 {len(expected)}개를 하나도 못 찾았어요. 에이셉 화면 확인 필요({numbers})",
+            {"stage": "gr_missing", "bundles": results},
+        )
     missing = len(wanted) - found
     message = f"묶음 {found}개 상태를 읽었어요."
     if missing:

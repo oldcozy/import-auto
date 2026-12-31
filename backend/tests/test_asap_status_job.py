@@ -440,3 +440,40 @@ def test_status_items_pass_through(fake):
     body = fake.run({"status": [read]}, job=status_job())
     assert body["status"] == "done"
     assert body["result"]["bundles"][0]["items"] == [item]
+
+
+# ---------------------------------------------------------------- 못 찾은 상자(이슈 #39)
+
+
+def missing_job():
+    return status_job([
+        {"bundle_id": 3, "request_no": GR, "tracking_nos": TRACKING},
+        {"bundle_id": 4, "request_no": "GR0000000002", "tracking_nos": []},
+        {"bundle_id": 5, "request_no": "", "tracking_nos": ["YT0000000000003"]},
+    ])
+
+
+def read_found(*found):
+    return {"stage": "read", "bundles": [{"bundle_id": i, "found": i in found} for i in (3, 4, 5)]}
+
+
+@pytest.mark.parametrize("found", [(), (5,)])
+def test_status_no_request_no_box_found_fails(fake, found):
+    body = fake.run({"status": [read_found(*found)]}, job=missing_job())
+    assert body["status"] == "failed"
+    assert body["result"]["stage"] == "gr_missing"
+    assert "need_admin" not in body["result"]  # 하루 한 번 실패 알림을 쓴다
+    assert [b["bundle_id"] for b in body["result"]["bundles"]] == [3, 4, 5]
+    assert GR in body["message"]
+
+
+@pytest.mark.parametrize("found", [(3,), (4, 5), (3, 4, 5)])
+def test_status_some_request_no_box_found_is_done(fake, found):
+    assert fake.run({"status": [read_found(*found)]}, job=missing_job())["status"] == "done"
+
+
+def test_status_tracking_only_or_old_missing_is_done(fake):
+    only_tracking = status_job([{"bundle_id": 5, "request_no": "", "tracking_nos": ["YT0000000000003"]}])
+    assert fake.run({"status": [read_found()]}, job=only_tracking)["status"] == "done"
+    old = status_job([{"bundle_id": 3, "request_no": GR, "tracking_nos": [], "expect_listed": False}])
+    assert fake.run({"status": [read_found()]}, job=old)["status"] == "done"

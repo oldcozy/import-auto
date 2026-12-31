@@ -15,8 +15,8 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, object_session, selectinload
 
 from app import models
 from app.agent import jobs
@@ -77,6 +77,17 @@ class OrderIn(BaseModel):
     paid_total_cny: Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=2)] | None = None
     note: str = Field("", max_length=2000)
     items: list[ItemIn] = Field(min_length=1, max_length=100)
+
+
+class ItemUpdate(ItemIn):
+    id: int | None = None  # 화면을 열 때의 물건 줄
+    changed: list[str] = Field(default_factory=list, max_length=20)  # 그 줄에서 사람이 바꾼 칸
+
+
+class OrderUpdate(OrderIn):
+    items: list[ItemUpdate] = Field(min_length=1, max_length=100)
+    # 사람이 바꾼 주문 칸. 없으면(옛 화면) 보낸 값 전체로 바꾼다
+    changed: list[str] | None = Field(None, max_length=20)
 
 
 ITEM_FIELDS = list(ItemIn.model_fields)
@@ -143,8 +154,13 @@ TRACKING_LATE_DAYS = 5
 def _tracking_late(order: models.Order) -> bool:
     if order.tracking_no or order.status != "paid":
         return False
-    paid_at = order.approved_at or order.created_at
-    return bool(paid_at) and jobs.now() - paid_at > timedelta(days=TRACKING_LATE_DAYS)
+    if order.approved_at:  # 서버 시각으로 적은 값
+        age = jobs.now() - order.approved_at
+    elif order.created_at:  # DB 시계(SQLite는 UTC)로 적힌 값이라 DB 시계로 나이를 잰다(agent/hold.py _waited_since)
+        age = object_session(order).scalar(select(func.now())).replace(tzinfo=None) - order.created_at
+    else:
+        return False
+    return age > timedelta(days=TRACKING_LATE_DAYS)
 
 
 def _pay_locked(order: models.Order) -> bool:
@@ -226,10 +242,50 @@ def _apply(order: models.Order, body: OrderIn) -> None:
     order.note = body.note
     order.items.clear()
     for item in body.items:
-        values = item.model_dump()
-        for f in STR_ITEM_FIELDS:
+        order.items.append(models.OrderItem(**_item_values(item)))
+
+
+def _item_values(item: ItemIn) -> dict:
+    values = item.model_dump(include=set(ITEM_FIELDS))
+    for f in STR_ITEM_FIELDS:
+        values[f] = values[f].strip()
+    return values
+
+
+def _apply_changes(order: models.Order, body: OrderUpdate) -> None:
+    """사람이 바꾼 칸만 적용하고 그 칸만 edited_fields에 넣는다. 화면을 열어 둔 사이 가져오기 등이 채운 값은 남는다.
+
+    물건 줄은 id로 짝지어 그대로 고친다. 보내지 않은 줄은 사람이 뺀 것이고, id가 없거나 모르는 줄은 새 줄이다.
+    """
+    changed = set(body.changed or []) & set(ORDER_FIELDS)
+    values = {f: getattr(body, f) for f in changed}
+    for f in ("pdd_order_no", "carrier"):
+        if f in values:
             values[f] = values[f].strip()
-        order.items.append(models.OrderItem(**values))
+    if "tracking_no" in values:
+        values["tracking_no"] = normalize_tracking(values["tracking_no"])  # 틀리면 아무것도 바꾸기 전에 400
+    for f, value in values.items():
+        setattr(order, f, value)
+    order.edited_fields = _dump_list(_load_list(order.edited_fields) + list(changed))
+
+    existing = {i.id: i for i in order.items}
+    rows = []
+    for sent in body.items:
+        values = _item_values(sent)
+        row = existing.pop(sent.id, None)
+        if row is None:
+            edited = _dump_list(f for f in ITEM_FIELDS if values[f] not in ("", None))
+            rows.append(models.OrderItem(**values, edited_fields=edited))
+            continue
+        diff = set(sent.changed) & set(ITEM_FIELDS)
+        for f in diff:
+            setattr(row, f, values[f])
+        if "hs_no" in diff:  # 품목 이름은 품목번호를 따라간다(사람이 본 것과 맞춘다)
+            row.hs_name = values["hs_name"]
+        row.edited_fields = _dump_list(_load_list(row.edited_fields) + list(diff))
+        row.ai_filled = _dump_list(f for f in _load_list(row.ai_filled) if f not in diff)
+        rows.append(row)
+    order.items = rows
 
 
 @router.get("/orders")
@@ -335,15 +391,27 @@ def _mark_edited(order: models.Order, before: dict, old_items: list) -> None:
 @router.put("/orders/{order_id}")
 def update_order(
     order_id: int,
-    body: OrderIn,
+    body: OrderUpdate,
     user: models.User = Depends(current_user),
     session: Session = Depends(get_session),
 ) -> dict:
     order = _get_own(session, user, order_id)
     if _pay_locked(order):
         raise HTTPException(409, PAY_LOCKED)
-    if order.bundle_id is not None and body.purpose != order.purpose:
+    purpose_sent = body.changed is None or "purpose" in body.changed
+    if order.bundle_id is not None and purpose_sent and body.purpose != order.purpose:
         raise HTTPException(409, PURPOSE_LOCKED)
+    if body.changed is not None:
+        _apply_changes(order, body)
+    else:
+        _replace_all(order, body)
+    session.commit()
+    session.expire_all()
+    return _order_out(_get_own(session, user, order_id))
+
+
+def _replace_all(order: models.Order, body: OrderIn) -> None:
+    """옛 화면(바꾼 칸을 알려 주지 않음): 보낸 값 전체로 바꾸고, 달라진 칸을 고친 칸으로 본다."""
     before = {f: _norm(getattr(order, f)) for f in ORDER_FIELDS}
     old_items = [
         ({f: _norm(getattr(i, f)) for f in ITEM_FIELDS}, _load_list(i.edited_fields), _load_list(i.ai_filled))
@@ -351,9 +419,6 @@ def update_order(
     ]
     _apply(order, body)
     _mark_edited(order, before, old_items)
-    session.commit()
-    session.expire_all()
-    return _order_out(_get_own(session, user, order_id))
 
 
 @router.delete("/orders/{order_id}", status_code=204)
