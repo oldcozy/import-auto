@@ -57,7 +57,16 @@ export function WishSheet({
 /** [앱에서 결제했어요](2026-12-02, docs/REVIEW.md 1-5): 앱에서 결제한 직후 핀둬둬 주문 가져오기를 바로 시작한다.
  * 다음 자동 가져오기(하루 3번)까지 산 물건이 '찜됨'으로 남아 같은 물건을 또 사는 일을 막는다.
  * 가져오기는 구매 목록의 [지금 가져오기]와 같은 작업이다(읽기만). 끝나면 onDone으로 고르기 목록을 새로 읽는다. */
-export function PaidInApp({ isAdmin, onDone }: { isAdmin: boolean; onDone: () => void }) {
+export function PaidInApp({
+  isAdmin,
+  onDone,
+  onPending,
+}: {
+  isAdmin: boolean;
+  onDone: () => void;
+  /** 산 물건 확인 결과를 아직 모른다(그동안 결제하라는 말을 숨긴다) */
+  onPending: (pending: boolean) => void;
+}) {
   const [imp, setImp] = useState<ImportState | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -90,6 +99,9 @@ export function PaidInApp({ isAdmin, onDone }: { isAdmin: boolean; onDone: () =>
     const timer = setInterval(() => void pddApi.importState().then(take, () => {}), POLL_MS);
     return () => clearInterval(timer);
   }, [active, take]);
+
+  const pending = busy || active || outcome === "stopped" || error !== "";
+  useEffect(() => onPending(pending), [pending, onPending]);
 
   async function start() {
     setBusy(true);
@@ -159,6 +171,7 @@ export function WishResult({
   candidates: Candidate[];
   onBought: () => void;
 }) {
+  const [paying, setPaying] = useState(false); // [앱에서 결제했어요] 뒤 결과를 기다리는 중
   const job = state.wish_job;
   if (!job) return null;
   // 끝난 결과는 지금 목록에 찜 확인한 물건이 남아 있을 때만 보인다(목록을 비우거나 다시 고르면 옛 결과를 숨김, 2026-12-01 사용자)
@@ -199,8 +212,8 @@ export function WishResult({
             {r.missing > (r.missing_names ?? []).length ? ` 외 ${r.missing - (r.missing_names ?? []).length}개` : ""}
           </p>
         )}
-        {r.wished > 0 && <p>핀둬둬 앱 찜 목록에서 이 상품들만 체크하고 결제해요.</p>}
-        {r.wished > 0 && <PaidInApp isAdmin={state.is_admin} onDone={onBought} />}
+        {r.wished > 0 && !paying && <p>핀둬둬 앱 찜 목록에서 이 상품들만 체크하고 결제해요.</p>}
+        {r.wished > 0 && <PaidInApp isAdmin={state.is_admin} onDone={onBought} onPending={setPaying} />}
       </div>
     </section>
   );

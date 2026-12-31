@@ -192,7 +192,23 @@ def latest_wish(session: Session, user: models.User) -> dict:
         .order_by(models.Job.id.desc())
         .limit(1)
     )
-    return {"wish_job": common.job_view(jobs.job_out(job), user) if job else None}
+    if job is None:
+        return {"wish_job": None}
+    out = jobs.job_out(job)
+    if job.status == "done" and out["result"].get("stage") == "wish_checked":
+        # 산 것·뺀 것·지운 것은 안내와 합계에서 빼고, 수량은 지금 값으로 다시 센다
+        ids = jobs.loads(job.payload).get("candidate_ids") or []
+        cands = session.scalars(
+            select(models.Candidate)
+            .where(
+                models.Candidate.owner_id == user.id,
+                models.Candidate.id.in_(ids),
+                models.Candidate.status == "new",
+            )
+            .order_by(models.Candidate.id)
+        ).all()
+        out["result"] = {**out["result"], **summary_of(cands)}
+    return {"wish_job": common.job_view(out, user)}
 
 
 pick.state_extras.append(latest_wish)
