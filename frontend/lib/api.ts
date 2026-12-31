@@ -120,6 +120,8 @@ export type HomeState = {
   agent: { online: boolean; last_seen_seconds_ago: number | null };
   /** 로그인 풀림·보안 확인으로 이 계정이 지금 못 쓰는 사이트 */
   blocked_sites: ("pdd" | "asap")[];
+  /** 에이셉에 저절로 로그인하기를 그만두고 관리자에게 알렸다 */
+  asap_told: boolean;
   has_profile: boolean;
   push_enabled: boolean;
 };
@@ -282,7 +284,7 @@ export const pddApi = {
   savePddSettings: (body: PddSettingsInput) =>
     request<PddSettings>("/api/pdd/settings", { method: "PUT", body: JSON.stringify(body) }),
 
-  // 핀둬둬 로그인 QR(관리자, /pdd-login). QR은 서버 메모리에만 있고 화면도 저장해 두지 않는다
+  // 핀둬둬 로그인 QR(/pdd-login. 보통 계정은 자기 프로필만). QR은 서버 메모리에만 있고 화면도 저장해 두지 않는다
   qrLogin: () => request<QrLoginState>("/api/pdd-login"),
   startQrLogin: () => request<QrLoginState>("/api/pdd-login", { method: "POST" }),
   qrLoginImage: () => request<Blob>("/api/pdd-login/image"),
@@ -294,6 +296,8 @@ export type QrLoginState = {
   seen: string;
   /** 새 QR이 올 때마다 커진다 */
   image_no: number;
+  /** 작업까지 넣은 그림 번호(저장한 그림이 지금 그림인지 견줌). 그림이 없으면 빈 글자 */
+  image_id: string;
   /** 이 QR이 화면에서 지워질 때까지, 기다리기가 끝날 때까지(초) */
   image_left: number;
   left: number;
@@ -306,7 +310,16 @@ export type QrLoginState = {
   /** 로그인된 뒤 다시 시작한 일(가져오기·찜 확인·고르기) */
   resumed: string;
   message: string;
+  /** 연결기가 쓰는 핀둬둬 주소(서버가 정해진 두 주소일 때만 준다. 모르면 빈 글자) */
+  home: string;
   agent_online: boolean;
+  /** 아래 셋은 보통 계정에게만 온다. 보통 계정에게는 관리자용 글(message, home, seen의 종류)이 비어 온다 */
+  /** [QR 보기]를 누를 수 있다(핀둬둬가 막혔거나 이미 QR을 기다리는 중) */
+  can_start?: boolean;
+  /** QR이 안 나와서 관리자에게 알렸다 */
+  told?: boolean;
+  /** 승인한 것 같은데 로그인됐는지 확인하지 못했다 */
+  unsure?: boolean;
 };
 
 export type PddSettings = {

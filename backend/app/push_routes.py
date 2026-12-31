@@ -136,6 +136,7 @@ def home(user: models.User = Depends(current_user), session: Session = Depends(g
         "shipping": shipping_summary(session, user),
         "agent": agent_state(),
         "blocked_sites": login_check.lost_services(session, user),  # 사이트 이름만("pdd", "asap")
+        "asap_told": login_check.asap_gave_up(session, user),  # 에이셉 저절로 로그인을 그만두고 관리자에게 알렸는가
         "has_profile": bool(user.aside_profile),
         "push_enabled": notify.enabled(),
     }
