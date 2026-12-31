@@ -278,6 +278,8 @@ export type QrLoginState = {
   queued: boolean;
   /** 고르기가 QR 확인을 기다리는 중(확인되면 이어서 고른다) */
   for_pick: boolean;
+  /** 만료됐는데 자동으로 새로 고칠 수 없어 노트북에서 직접 해야 함 */
+  by_hand: boolean;
   /** 로그인된 뒤 다시 시작한 일(가져오기·찜 확인·고르기) */
   resumed: string;
   message: string;

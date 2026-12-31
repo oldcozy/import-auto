@@ -9,7 +9,7 @@ import Spinner, { Working } from "../../components/Spinner";
 // QR은 이 화면의 메모리에만 있고, 바뀌거나 만료되거나 화면을 나가면 지운다.
 
 const BUSY_POLL_MS = 2000;
-const IDLE_POLL_MS = 10000;
+const RETRY_MS = 10000; // 처음 불러오기가 실패했을 때
 
 const MANUAL_TEXT: Record<string, string> = {
   sms: "문자 인증 화면이 나왔어요.",
@@ -59,6 +59,7 @@ export default function PddLoginPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [denied, setDenied] = useState(false);
+  const [hidden, setHidden] = useState(false);
   const alive = useRef(true);
 
   const show = useCallback((v: QrLoginState) => {
@@ -80,8 +81,13 @@ export default function PddLoginPage() {
   useEffect(() => {
     alive.current = true;
     void load();
-    // 핀둬둬 앱에 다녀오면 바로 새로 읽는다
-    const back = () => document.visibilityState === "visible" && void load();
+    // 가려지면 되풀이 불러오기를 멈추고, 핀둬둬 앱에 다녀와 다시 보이면 바로 한 번 읽는다
+    const back = () => {
+      const visible = document.visibilityState === "visible";
+      setHidden(!visible);
+      if (visible) void load();
+    };
+    setHidden(document.visibilityState !== "visible");
     document.addEventListener("visibilitychange", back);
     return () => {
       alive.current = false;
@@ -89,12 +95,14 @@ export default function PddLoginPage() {
     };
   }, [load]);
 
-  const working = view !== null && (["loading", "qr"].includes(view.state) || view.left > 0);
+  // 할 일이 끝났으면(로그인됨, 멈춤, 아무것도 안 함) 되풀이해서 부르지 않는다
+  const first = view === null;
+  const working = view !== null && (["loading", "qr"].includes(view.state) || (view.state !== "ok" && view.left > 0));
   useEffect(() => {
-    if (denied) return;
-    const timer = setInterval(() => void load(), working ? BUSY_POLL_MS : IDLE_POLL_MS);
+    if (denied || hidden || !(first || working)) return;
+    const timer = setInterval(() => void load(), working ? BUSY_POLL_MS : RETRY_MS);
     return () => clearInterval(timer);
-  }, [load, working, denied]);
+  }, [load, first, working, denied, hidden]);
 
   const passed = Math.max(0, Math.floor((now - readAt) / 1000));
   const imageLeft = view ? Math.max(0, view.image_left - passed) : 0;
@@ -201,7 +209,11 @@ export default function PddLoginPage() {
             <div className="notice warn" role="status">
               <p>
                 QR이 만료됐어요.{" "}
-                {view.left > 0 ? "새 QR이 뜨면 저절로 바뀌어요. 안 바뀌면 [QR 보기]를 눌러 주세요." : "[QR 보기]를 다시 눌러 주세요."}
+                {view.by_hand
+                  ? "노트북 화면에서 직접 새로 고쳐 주세요. 새 QR이 뜨면 여기에도 저절로 보여요."
+                  : view.left > 0
+                    ? "새 QR이 뜨면 저절로 바뀌어요. 안 바뀌면 [QR 보기]를 눌러 주세요."
+                    : "[QR 보기]를 다시 눌러 주세요."}
               </p>
             </div>
           )}
@@ -235,7 +247,7 @@ export default function PddLoginPage() {
             <button
               type="button"
               className={image ? "btn grow" : "btn primary grow"}
-              disabled={busy || s === "loading" || image !== null || (s === "manual" && view.left > 0)}
+              disabled={busy || s === "loading" || image !== null || (s === "manual" && view.left > 0) || view.by_hand}
               onClick={() => void start()}
             >
               {busy ? (

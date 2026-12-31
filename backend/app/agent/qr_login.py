@@ -8,7 +8,7 @@
 - GET  /api/pdd-login/image   → QR 그림(보일 것이 없으면 404)
 - POST /api/pdd-login         → [QR 보기]: pdd_qr_login 작업을 줄 세운다. 고르기가 QR을 기다리는 중이면 그 QR을 다시 받는다
 연결기(scripts/pdd_jobs.py QrRelay)
-- POST /api/agent/pdd-login/{job_id} {state, expired, left, image} → {ok, resend}
+- POST /api/agent/pdd-login/{job_id} {state, expired, by_hand, left, image} → {ok, resend}
   진행 중(running)인 pdd_qr_login·pdd_pick 작업만 받는다. resend=true면 그림을 다시 보내 달라는 뜻
 
 QR 다루기(로그인 권한과 같다)
@@ -64,6 +64,7 @@ class Slot:
     job_id: int
     state: str = "loading"
     expired: bool = False
+    by_hand: bool = False   # 만료됐는데 연결기가 새로 고칠 수 없다(3번을 다 썼거나 단추를 못 찾음)
     image: bytes = b""
     media_type: str = ""
     image_no: int = 0       # 새 그림이 올 때마다 1씩(화면이 새 그림인지 아는 값)
@@ -86,8 +87,11 @@ def _now() -> float:
 
 
 def clear() -> None:
+    """자리를 비운다. 타이머가 자리를 붙들고 있어도 그림은 바로 사라지게 먼저 지운다."""
     global _slot
     with _lock:
+        if _slot is not None:
+            _slot.image = b""
         _slot = None
 
 
@@ -118,6 +122,7 @@ def _live(session: Session) -> Slot | None:
 class ReportIn(BaseModel):
     state: str = Field(max_length=20)
     expired: bool = False
+    by_hand: bool = False
     left: int = 0
     image: str = ""  # base64. 크기는 아래에서 본다(검사 오류 응답에 그림이 되돌아가지 않게)
 
@@ -156,8 +161,10 @@ def report(job_id: int, body: ReportIn, session: Session = Depends(get_session))
     with _lock:
         slot = _slot
         if slot is None or slot.job_id != job_id:
+            if slot is not None:
+                slot.image = b""
             slot = _slot = Slot(job_id, resend=True)  # 처음이거나 서버를 다시 켰다: 그림을 다시 받는다
-        slot.state, slot.expired = body.state, body.expired
+        slot.state, slot.expired, slot.by_hand = body.state, body.expired, body.by_hand
         slot.until = _now() + max(0, min(body.left, 600))
         if image:
             slot.image, slot.media_type = image, media_type
@@ -272,7 +279,7 @@ def _active_job(session: Session) -> models.Job | None:
 
 def _view(session: Session) -> dict:
     out = {"state": "idle", "seen": "", "image_no": 0, "image_left": 0, "left": 0, "queued": False, "for_pick": False,
-           "resumed": "", "message": "", "agent_online": agent_state()["online"]}
+           "by_hand": False, "resumed": "", "message": "", "agent_online": agent_state()["online"]}
     slot, active = _live(session), _active_job(session)
     if slot is not None and not (slot.state == "ok" and active is not None):
         out["for_pick"] = active is None or active.id != slot.job_id
@@ -287,7 +294,7 @@ def _view(session: Session) -> dict:
         if slot.image:
             return {**out, "state": "qr", "image_no": slot.image_no, "image_left": max(0, int(slot.image_until - _now()))}
         waiting_new = not slot.expired and (slot.resend or not slot.image_no)
-        return {**out, "state": "loading" if waiting_new else "expired"}
+        return {**out, "state": "loading" if waiting_new else "expired", "by_hand": slot.expired and slot.by_hand}
     if active is not None:
         return {**out, "state": "loading", "queued": active.status == "queued"}
     job = session.scalar(select(models.Job).where(

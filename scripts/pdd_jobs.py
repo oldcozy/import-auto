@@ -337,78 +337,100 @@ QR_PAGE = {
     "scan_words": r"扫码|扫描|扫一扫|二维码|scan",
     "min_px": 100,
     "max_px": 640,
-    # 만료: 'N분 뒤 만료' 같은 안내와 헷갈리지 않게 '이미 만료됨'만
-    "expired_words": r"二维码(已|已经)?(过期|失效)(?!前|时间)|已(过期|失效)|qr code (has |is )?expired",
-    # 만료됐을 때만 누르는 새로 고침. 글이 이것과 똑같고 보이는 것이 하나일 때만 누른다
-    "refresh_texts": ["点击刷新", "刷新二维码", "点击刷新二维码", "重新获取二维码", "重新获取", "刷新"],
+    # 만료: QR을 말하는 글일 때만. '验证码已失效'(문자 번호 만료)나 'N분 뒤 만료' 안내를 만료된 QR로 보지 않는다
+    "expired_words": r"二维码\s*(已|已经)?(过期|失效)(?!前|时间)|已(过期|失效)[，,。\s]*(请)?(点击)?(刷新|重新获取|重新加载)二维码"
+                     r"|qr code (has |is )?expired",
+    # 만료됐을 때만 누르는 새로 고침. 글이 이것과 똑같고 보이는 것이 하나일 때만 누른다.
+    # '重新获取'는 문자 번호 다시 받기에도 쓰는 글이라 넣지 않는다(누르면 문자가 또 간다)
+    "refresh_texts": ["点击刷新", "刷新二维码", "点击刷新二维码", "重新获取二维码", "刷新"],
+    # 문자 번호 글이 있으면 QR이 만료됐다고 보지 않는다(아무것도 누르지 않는다)
     "sms_words": r"短信验证|验证码|sms code",
 }
 QR_KINDS = ("qr", "sms", "puzzle", "password", "unknown")  # 무엇이 보였는지 종류만 남긴다
 QR_IMAGE_MAX = 400_000  # base64 글자 수(그림 300KB쯤). 서버도 다시 본다
 
-# look(gate, shoot): 지금 붙은 탭이 어떤 화면인지 {kind, expired, image}. kind는 QR_KINDS 또는 clear(막는 것 없음).
-# refresh(): 만료된 QR의 새로 고침을 누른다. 부르는 쪽이 만료를 확인한 뒤에만 부른다.
+# judge(): 화면에서 읽은 것(글, 보이는 요소)만으로 무엇인지 정한다. look(gate): 지금 붙은 탭을 읽어 judge한 결과.
+#   {kind, expired, press, pick}. kind는 QR_KINDS 또는 clear(막는 것 없음), press는 새로 고침을 눌러도 되는가(만료 글이 있고 QR이 보임).
+# tell(base, gate): 상태를 먼저 한 줄로 내보내고, QR 그림은 다른 줄로, 끝에 상태를 한 번 더 내보낸다.
+#   그림 때문에 출력이 잘려도 상태는 앞이나 뒤에 남는다(기다리기가 그림 때문에 끊기지 않게).
+# refresh(): 만료된 QR의 새로 고침을 누른다. 부르는 쪽이 press를 확인한 뒤에만 부른다.
 _LOOK_JS = r"""
 const Q = P.page;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const say = (line) => console.log(JSON.stringify(line));
 const isGate = (path) => new RegExp(Q.gate_path, "i").test(path);
 const pathOf = (url) => { try { return new URL(url).pathname.slice(0, 60); } catch (e) { return ""; } };
 const hostOf = (url) => { try { return new URL(url).hostname; } catch (e) { return ""; } };
-async function lookNow(gate, shoot) {
-  const seen = await page.evaluate((a) => {
-    const text = (document.body ? document.body.innerText : "").slice(0, 5000);
-    const has = (words) => new RegExp(words, "i").test(text);
-    const all = (sel) => Array.from(document.querySelectorAll(sel));
-    const box = (el) => {
-      const r = el.getBoundingClientRect();
-      const s = getComputedStyle(el);
-      return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && Number(s.opacity) > 0 ? r : null;
-    };
-    const square = (el) => {
-      const r = box(el);
-      return !!r && r.width >= a.min_px && r.width <= a.max_px && Math.abs(r.width / r.height - 1) <= 0.15;
-    };
-    if (has(a.puzzle_words) || a.puzzle_selectors.some((sel) => all(sel).some(box))) return { kind: "puzzle" };
-    const scan = has(a.scan_words);
-    const expired = has(a.expired_words);
-    let el = null;
-    if (a.gate || scan) el = a.qr_selectors.flatMap(all).find(square) || null;
-    if (!el && a.gate && scan) {
-      const one = all("canvas, img, svg").filter(square);
-      if (one.length === 1) el = one[0];
-    }
-    if (expired && (el || a.gate)) return { kind: "qr", expired: true };
-    if (el) {
-      el.scrollIntoView({ block: "center", inline: "center" });
-      const r = el.getBoundingClientRect();
-      let data = "";
-      try {
-        if (el.tagName === "CANVAS") data = el.toDataURL("image/png");
-        else if (el.tagName === "IMG" && el.src.startsWith("data:image/")) data = el.src;
-      } catch (e) {}
-      return { kind: "qr", rect: { x: Math.max(0, r.x), y: Math.max(0, r.y), width: r.width, height: r.height }, data };
-    }
-    if (a.gate && has(a.sms_words)) return { kind: "sms" };
-    if (all('input[type="password"]').some(box)) return { kind: "password" };
-    return { kind: a.gate ? "unknown" : "clear" };
-  }, { ...Q, gate });
-  const out = { kind: seen.kind, expired: !!seen.expired };
-  if (shoot && seen.rect) {
-    try {
-      const shot = await page.screenshot({ type: "png", clip: seen.rect, timeout: 8000 });
-      out.image = typeof shot === "string" ? shot : Buffer.from(shot).toString("base64");
-    } catch (e) {
-      out.image = seen.data || "";
-    }
-    out.image = out.image.replace(/^data:image\/\w+;base64,/, "");
-  }
-  return out;
+function judge(gate, seen) {
+  const has = (words) => new RegExp(words, "i").test(seen.text);
+  const out = (kind, more) => ({ kind, expired: false, press: false, pick: "", ...more });
+  if (has(Q.puzzle_words) || seen.puzzle) return out("puzzle");
+  const scan = has(Q.scan_words);
+  const sms = has(Q.sms_words);
+  const pick = (gate || scan) && seen.named ? "named" : gate && scan && seen.squares === 1 ? "only" : "";
+  if (!sms && has(Q.expired_words) && (pick || gate)) return out("qr", { expired: true, press: !!pick });
+  if (pick) return out("qr", { pick });
+  if (gate && sms) return out("sms");
+  if (seen.password) return out("password");
+  return out(gate ? "unknown" : "clear");
 }
-async function look(gate, shoot) {
-  // 화면이 멈춰도 부른 쪽(기다리기)이 묶이지 않게 15초까지만 본다. 오류 글에 화면 내용이 섞일 수 있어 버린다
-  const late = sleep(15000).then(() => ({ kind: "unknown", expired: false }));
-  return await Promise.race([lookNow(gate || isGate(pathOf(page.url())), shoot), late])
-    .catch(() => ({ kind: "unknown", expired: false }));
+// 페이지 안에서 돈다. pick이 없으면 읽기만 하고, 있으면 그 QR을 화면 가운데로 옮겨 자리와 그림을 준다
+const readPage = (a) => {
+  const all = (sel) => Array.from(document.querySelectorAll(sel));
+  const box = (el) => {
+    const r = el.getBoundingClientRect();
+    const s = getComputedStyle(el);
+    return r.width > 0 && r.height > 0 && s.visibility !== "hidden" && Number(s.opacity) > 0 ? r : null;
+  };
+  const square = (el) => {
+    const r = box(el);
+    return !!r && r.width >= a.min_px && r.width <= a.max_px && Math.abs(r.width / r.height - 1) <= 0.15;
+  };
+  const named = a.qr_selectors.flatMap(all).find(square) || null;
+  const squares = all("canvas, img, svg").filter(square);
+  if (!a.pick) {
+    return {
+      text: (document.body ? document.body.innerText : "").slice(0, 5000),
+      puzzle: a.puzzle_selectors.some((sel) => all(sel).some(box)),
+      password: all('input[type="password"]').some(box),
+      named: !!named,
+      squares: squares.length,
+    };
+  }
+  const el = a.pick === "named" ? named : squares[0];
+  if (!el) return null;
+  el.scrollIntoView({ block: "center", inline: "center" });
+  const r = el.getBoundingClientRect();
+  let data = "";
+  try {
+    if (el.tagName === "CANVAS") data = el.toDataURL("image/png");
+    else if (el.tagName === "IMG" && el.src.startsWith("data:image/")) data = el.src;
+  } catch (e) {}
+  return { rect: { x: Math.max(0, r.x), y: Math.max(0, r.y), width: r.width, height: r.height }, data };
+};
+// 화면이 멈춰도 부른 쪽(기다리기)이 묶이지 않게 시간을 둔다. 오류 글에 화면 내용이 섞일 수 있어 버린다
+const within = (ms, work, other) => Promise.race([work, sleep(ms).then(() => other)]).catch(() => other);
+async function look(gate) {
+  const other = { kind: "unknown", expired: false, press: false, pick: "" };
+  const g = gate || isGate(pathOf(page.url()));
+  return await within(15000, page.evaluate(readPage, { ...Q, pick: "" }).then((seen) => judge(g, seen)), other);
+}
+async function shoot(pick) {
+  const at = await page.evaluate(readPage, { ...Q, pick });
+  if (!at) return "";
+  const shot = await page.screenshot({ type: "png", clip: at.rect, timeout: 8000 })
+    .then((b) => (typeof b === "string" ? b : Buffer.from(b).toString("base64")), () => at.data);
+  return shot.replace(/^data:image\/\w+;base64,/, "");
+}
+async function tell(base, gate) {
+  const { pick, ...seen } = await look(gate);
+  const line = { ...base, ...seen };
+  say(line);
+  if (!pick) return line;
+  const image = await within(15000, shoot(pick), "");
+  if (image) say({ stage: "qr_image", size: image.length, image });
+  say(line);
+  return line;
 }
 """
 _REFRESH_JS = r"""
@@ -427,26 +449,57 @@ async function refresh() {
 
 _CHECK_JS = r"""
 // step: check
-const out = await (async () => {
+await (async () => {
   const open = await listBrowserTabs();
   const mine = open.filter((t) => P.hosts.includes(hostOf(t.url)));
-  if (!mine.length) return { stage: "check", state: "no_tab" };
+  if (!mine.length) return say({ stage: "check", state: "no_tab" });
   const words = /扫码验证|扫码认证|安全验证|身份验证|完成验证|拖动滑块|滑块|短信验证|security check|verify you are human/i;
   for (const t of mine) {
     const path = pathOf(t.url);
     const blocked = { stage: "check", state: "blocked", path, target: t.targetId };
     if (/verif|captcha/i.test(path)) {
-      const ok = await attachBrowserTab(t.targetId).then(() => true, () => false);
-      return { ...blocked, ...(ok ? await look(true, true) : {}) };
+      say(blocked);
+      if (await attachBrowserTab(t.targetId).then(() => true, () => false)) await tell(blocked, true);
+      return;
     }
     await attachBrowserTab(t.targetId);
     const text = (await page.locator("body").innerText().catch(() => "")).slice(0, 5000);
-    if (words.test(text) || (P.needle && text.includes(P.needle))) return { ...blocked, ...(await look(true, true)) };
+    if (words.test(text) || (P.needle && text.includes(P.needle))) {
+      say(blocked);  // 막혔는지부터 내보낸다. QR 읽기는 덤이다
+      return await tell(blocked, true);
+    }
   }
-  return { stage: "check", state: "clear", tabs: mine.length };
+  say({ stage: "check", state: "clear", tabs: mine.length });
 })();
-console.log(JSON.stringify(out));
 """
+
+_BASE64 = re.compile(r"[A-Za-z0-9+/]+={0,2}")
+
+
+def screen_output(run, stage: str) -> dict:
+    """QR 화면을 읽은 출력(tell)에서 그 stage의 상태를 모으고, 온전한 그림이 있으면 image로 더한다. 상태가 없으면 {}.
+    그림 줄이 잘렸거나 없으면 그림만 빠진다. 출력 전체가 잘려 JSON으로 못 읽어도 남은 상태 줄은 쓴다."""
+    raw = run.stdout or ""
+    try:
+        data = json.loads(raw.strip() or "{}")
+        inner = data.get("run") if isinstance(data, dict) and isinstance(data.get("run"), dict) else {}
+        parts = inner.get("content") if isinstance(inner.get("content"), list) else []
+        text = "\n".join(p["text"] for p in parts if isinstance(p, dict) and isinstance(p.get("text"), str))
+    except ValueError:
+        text = raw.replace("\\n", "\n").replace('\\"', '"')
+    out: dict = {}
+    image = ""
+    for found in re.finditer(r'\{"stage"', text):  # 줄이 잘려 다음 줄과 붙어도 각각 읽는다
+        try:
+            value, _ = json.JSONDecoder().raw_decode(text, found.start())
+        except ValueError:
+            continue
+        if value.get("stage") == stage:
+            out.update({k: v for k, v in value.items() if k != "image"})
+        elif value.get("stage") == "qr_image" and isinstance(value.get("image"), str):
+            whole = len(value["image"]) == value.get("size") and _BASE64.fullmatch(value["image"])
+            image = value["image"] if whole else image
+    return {**out, "image": image} if out and image else out
 
 
 def _look_script(body: str, **params) -> str:
@@ -462,16 +515,19 @@ class QrRelay:
     """QR과 상태를 서버(POST /api/agent/pdd-login/{job_id})로 보낸다. 서버는 메모리에만 두고 관리자 화면에 보인다.
     그림은 바뀌었거나 서버가 다시 달라고 할 때만 보낸다. 못 보내도 작업은 계속하고, 오류 글은 남기지 않는다(다음 차례에 다시 보냄)."""
 
-    def __init__(self, ctx, job: dict, deadline: float):
+    def __init__(self, ctx, job: dict, deadline: float, sure: int = 3):
         self.ctx, self.deadline = ctx, deadline
+        self.sure = sure     # QR이 아닌 화면은 이만큼 이어서 보일 때만 알린다(화면이 그려지는 동안 잘못 알리지 않게)
+        self.streak = ("", 0)
         self.path = f"/api/agent/pdd-login/{job.get('id')}"
         self.sent = ""       # 마지막으로 보낸 그림의 요약값(그림 자체는 들고 있지 않는다)
         self.resend = False
 
-    def tell(self, state: str, image: str = "", expired: bool = False) -> None:
+    def tell(self, state: str, image: str = "", expired: bool = False, by_hand: bool = False) -> None:
         mark = hashlib.sha256(image.encode()).hexdigest() if image else ""
         for _ in range(2):  # 두 번째는 서버가 그림을 다시 달라고 했을 때만
-            body: dict = {"state": state, "expired": expired, "left": max(0, int(self.deadline - _clock()))}
+            body: dict = {"state": state, "expired": expired, "by_hand": by_hand,
+                          "left": max(0, int(self.deadline - _clock()))}
             if mark and (mark != self.sent or self.resend):
                 body["image"] = image
             try:
@@ -484,37 +540,47 @@ class QrRelay:
             if not (self.resend and mark) or "image" in body:
                 return
 
-    def show(self, seen: dict) -> None:
-        """화면에서 본 것(look 결과)을 보낸다."""
+    def show(self, seen: dict, by_hand: bool = False) -> str:
+        """화면에서 본 것(screen_output)을 보낸다. 보낸 종류를 돌려주고, 아직 확실하지 않아 안 보냈으면 빈 글자.
+        by_hand: 만료됐는데 새로 고침을 더 누를 수 없어 사람이 노트북에서 해야 한다."""
         kind = seen.get("kind") if seen.get("kind") in QR_KINDS else "unknown"
-        image = seen.get("image") if kind == "qr" and isinstance(seen.get("image"), str) else ""
         expired = kind == "qr" and seen.get("expired") is True
-        self.tell(kind, "" if expired or len(image) > QR_IMAGE_MAX else image, expired)
+        image = seen.get("image") if kind == "qr" and isinstance(seen.get("image"), str) else ""
+        if kind == "qr" and not expired and not 0 < len(image) <= QR_IMAGE_MAX:
+            kind = "unknown"  # QR은 있는데 그림을 못 찍었다. 이어지면 'QR을 찾지 못했어요'로 알린다
+        self.streak = (kind, self.streak[1] + 1 if self.streak[0] == kind else 1)
+        if kind != "qr" and self.streak[1] < self.sure:
+            if self.streak[1] == 1 and seen.get("kind") != "qr":
+                self.tell("loading")  # 화면에서 사라진 QR은 바로 내린다. 무엇인지는 더 보고 알린다
+            return ""
+        self.tell(kind, "" if expired or kind != "qr" else image, expired, by_hand)
+        return kind
 
 
 QR_REFRESH_MAX = 3  # 만료된 QR의 새로 고침은 한 작업에서 이만큼만
 
 _QR_PRESS_JS = r"""
 // step: qr_refresh
-const out = await (async () => {
+await (async () => {
   await attachBrowserTab(P.target);
-  const s = await look(true, false);
-  if (s.kind !== "qr" || !s.expired) return { stage: "qr_refresh", pressed: false, fresh: true };
-  return { stage: "qr_refresh", pressed: await refresh() };
+  const s = await look(true);
+  if (s.kind !== "qr" || !s.expired) return say({ stage: "qr_refresh", did: "fresh" });
+  say({ stage: "qr_refresh", did: s.press && (await refresh()) ? "pressed" : "no_button" });
 })();
-console.log(JSON.stringify(out));
 """
 
 
 def press_refresh(ctx, target: object) -> str:
-    """이미 열려 있던 탭의 만료된 QR을 새로 고친다. pressed / fresh(그새 만료가 아님) / no_button."""
+    """이미 열려 있던 탭의 만료된 QR을 새로 고친다. pressed / fresh(그새 만료가 아님) / no_button /
+    error(눌렀는지 모름. 누른 것으로 센다)."""
     if not isinstance(target, str) or not target:
         return "no_button"
     try:
-        out = repl_output(ctx.aside_repl(_look_script(_REFRESH_JS + _QR_PRESS_JS, target=target), timeout_s=60))
+        did = screen_output(ctx.aside_repl(_look_script(_REFRESH_JS + _QR_PRESS_JS, target=target), timeout_s=60),
+                            "qr_refresh").get("did")
     except Exception:
-        return "no_button"
-    return "pressed" if out.get("pressed") is True else "fresh" if out.get("fresh") is True else "no_button"
+        did = ""
+    return did if did in ("pressed", "fresh", "no_button") else "error"
 
 
 def wait_for_check(ctx, check_text: str = "", job: dict | None = None) -> dict:
@@ -525,7 +591,7 @@ def wait_for_check(ctx, check_text: str = "", job: dict | None = None) -> dict:
     last = {"state": "blocked"}
     misses = presses = 0
     deadline = _clock() + CHECK_WAIT_S
-    relay = QrRelay(ctx, job, deadline) if job else None
+    relay = QrRelay(ctx, job, deadline, sure=2) if job else None  # 20초마다 보므로 두 번이면 확실하다
     if relay:
         relay.tell("loading")
     pause = min(CHECK_FIRST_S, CHECK_POLL_S)
@@ -533,10 +599,10 @@ def wait_for_check(ctx, check_text: str = "", job: dict | None = None) -> dict:
         time.sleep(pause)
         pause = CHECK_POLL_S
         try:
-            out = repl_output(ctx.aside_repl(check_script(needle), timeout_s=60))
+            out = screen_output(ctx.aside_repl(check_script(needle), timeout_s=60), "check")
         except Exception:  # 읽기 실패(시간 초과 등)는 '모름'으로 센다
             out = {}
-        state = out.get("state") if out.get("stage") == "check" else "error"
+        state = out.get("state")
         last = {"state": state if state in ("clear", "blocked", "no_tab") else "error"}
         if isinstance(out.get("path"), str) and out["path"]:
             last["path"] = out["path"][:60]
@@ -545,9 +611,14 @@ def wait_for_check(ctx, check_text: str = "", job: dict | None = None) -> dict:
                 relay.tell("ok")
             return last
         if relay and last["state"] == "blocked":
-            relay.show(out)
-            if out.get("kind") == "qr" and out.get("expired") is True and presses < QR_REFRESH_MAX:
-                presses += press_refresh(ctx, out.get("target")) == "pressed"
+            expired = out.get("kind") == "qr" and out.get("expired") is True
+            spent = expired and presses >= QR_REFRESH_MAX
+            relay.show(out, by_hand=spent)
+            if expired and not spent:
+                did = press_refresh(ctx, out.get("target"))
+                presses += did in ("pressed", "error")
+                if did == "no_button":
+                    relay.show(out, by_hand=True)
         misses = misses + 1 if last["state"] in ("no_tab", "error") else 0
         if misses >= CHECK_MISSES or _clock() >= deadline:
             if relay:
@@ -1193,7 +1264,7 @@ QR_PRESS_GAP_S = 10  # 새로 고침을 누른 뒤 새 QR이 뜰 때까지 다�
 
 _QR_LOOK_JS = r"""
 // step: qr_look
-const out = await (async () => {
+await (async () => {
   const open = (await listBrowserTabs()).filter((t) => P.hosts.includes(hostOf(t.url)));
   const tabs = open.map((t) => t.targetId);
   const mine = P.target ? open.filter((t) => t.targetId === P.target)
@@ -1201,36 +1272,34 @@ const out = await (async () => {
     : open.filter((t) => !P.skip.includes(t.targetId));
   for (const t of mine) {
     await attachBrowserTab(t.targetId);
-    const s = await look(false, true);
-    if (s.kind !== "clear") return { stage: "qr_look", state: "blocked", target: t.targetId, tabs, ...s };
+    if ((await look(false)).kind === "clear") continue;
+    return await tell({ stage: "qr_look", state: "blocked", target: t.targetId, tabs }, false);
   }
-  return { stage: "qr_look", state: mine.length ? "clear" : "no_tab", tabs };
+  say({ stage: "qr_look", state: mine.length ? "clear" : "no_tab", tabs });
 })();
-console.log(JSON.stringify(out));
 """
 
 _QR_HOLD_JS = r"""
 // step: qr_hold
-const out = await (async () => {
+say(await (async () => {
   const end = Date.now() + P.holdMs;
   await openTab(P.url);
   await page.waitForLoadState("domcontentloaded").catch(() => {});
   await page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
   let clear = 0, refreshes = 0, pressedAt = 0;
   while (Date.now() < end) {
-    const s = await look(false, false);
+    const s = await look(false);
     clear = s.kind === "clear" ? clear + 1 : 0;
     if (clear >= 3) return { stage: "qr_hold", state: "clear", refreshes };  // 로그인 화면으로 넘어가는 중일 수 있어 세 번 본다
     if (s.kind === "qr" && s.expired && Date.now() - pressedAt > P.gapMs) {
-      if (refreshes >= P.maxRefresh || !(await refresh())) return { stage: "qr_hold", state: "expired", refreshes };
+      if (refreshes >= P.maxRefresh || !s.press || !(await refresh())) return { stage: "qr_hold", state: "expired", refreshes };
       refreshes += 1;
       pressedAt = Date.now();
     }
     await sleep(2000);
   }
   return { stage: "qr_hold", state: "timeout", refreshes };
-})();
-console.log(JSON.stringify(out));
+})());
 """
 
 
@@ -1239,26 +1308,26 @@ def qr_look(ctx, target: str = "", skip: list | None = None) -> dict:
     code = _look_script(_QR_LOOK_JS, hosts=list(PDD_HOSTS), homeHost=urlsplit(PDD_HOME).hostname, target=target,
                         skip=skip or [], found=not target and skip is None)
     try:
-        out = repl_output(ctx.aside_repl(code, timeout_s=60))
+        out = screen_output(ctx.aside_repl(code, timeout_s=60), "qr_look")
     except Exception:  # 시간 초과 등. 출력에 QR이 섞일 수 있어 오류 글을 남기지 않는다
         out = {}
-    return out if out.get("stage") == "qr_look" else {"state": "error"}
+    return out if out.get("state") in ("blocked", "clear", "no_tab") else {"state": "error"}
 
 
 class QrTab:
     """로그인 화면을 새로 열어 붙들고 있는 repl(따로 도는 스레드). 로그인됨·만료·시간 끝이면 스스로 끝난다."""
 
-    def __init__(self, ctx, hold_s: float):
+    def __init__(self, ctx, hold_s: float, max_refresh: int):
         hold_s = max(1, hold_s)
         code = _look_script(_REFRESH_JS + _QR_HOLD_JS, url=PDD_HOME + LOGIN_CHECK_PATH, holdMs=int(hold_s * 1000),
-                            maxRefresh=QR_REFRESH_MAX, gapMs=QR_PRESS_GAP_S * 1000)
+                            maxRefresh=max_refresh, gapMs=QR_PRESS_GAP_S * 1000)
         self.out: dict = {}
         self._thread = threading.Thread(target=self._run, args=(ctx, code, int(hold_s) + 30), name="qr-hold", daemon=True)
         self._thread.start()
 
     def _run(self, ctx, code: str, timeout_s: int) -> None:
         try:
-            self.out = repl_output(ctx.aside_repl(code, timeout_s=timeout_s))
+            self.out = screen_output(ctx.aside_repl(code, timeout_s=timeout_s), "qr_hold")
         except Exception:
             self.out = {}
 
@@ -1268,7 +1337,7 @@ class QrTab:
     def wait(self) -> dict:
         """끝날 때까지 기다린 결과. 작업 폴더를 지우기 전에 꼭 부른다(도는 repl이 그 폴더를 쓴다)."""
         self._thread.join()
-        state = self.out.get("state") if self.out.get("stage") == "qr_hold" else ""
+        state = self.out.get("state")
         count = self.out.get("refreshes")
         return {"state": state if state in ("clear", "expired", "timeout") else "error",
                 "refreshes": count if isinstance(count, int) else 0}
@@ -1283,12 +1352,24 @@ QR_MANUAL = {
 }
 
 
+def _login_confirmed(job: dict, ctx) -> bool:
+    """정기 확인과 같은 방법으로 정말 로그인됐는지 본다. 못 읽었으면(시간 초과 등) 한 번만 더 본다."""
+    for _ in range(2):
+        try:
+            state = run_login_check(job, ctx).result.get("state")
+        except Exception:
+            state = None
+        if state:
+            return state == "ok"
+    return False
+
+
 def run_qr_login(job: dict, ctx) -> Outcome:
     deadline = _clock() + QR_LOGIN_S
     relay = QrRelay(ctx, job, deadline)
     relay.tell("loading")
     seen = end = target = ""
-    refreshes = misses = clears = unknowns = 0
+    refreshes = misses = clears = 0
     pressed_at = deadline - 2 * QR_LOGIN_S
     tab: QrTab | None = None
     skip: list = []
@@ -1297,7 +1378,7 @@ def run_qr_login(job: dict, ctx) -> Outcome:
         nonlocal tab, target, skip
         skip = [t for t in now.get("tabs") or [] if isinstance(t, str)] or ([target] if target else [])
         target = ""
-        tab = QrTab(ctx, deadline - _clock())
+        tab = QrTab(ctx, deadline - _clock(), QR_REFRESH_MAX - refreshes)  # 앞에서 누른 것까지 한 작업에 최대 3번
 
     out = qr_look(ctx)
     if out["state"] == "blocked" and isinstance(out.get("target"), str):
@@ -1308,16 +1389,13 @@ def run_qr_login(job: dict, ctx) -> Outcome:
         while not (tab and tab.ended()):
             if out["state"] == "blocked":
                 misses = clears = 0
-                unknowns = unknowns + 1 if out.get("kind") == "unknown" else 0
-                if not unknowns or unknowns >= 3:  # 화면이 뜨는 동안의 '모름'은 넘긴다
-                    seen = out["kind"] if out.get("kind") in QR_KINDS else "unknown"
-                    relay.show(out)
+                seen = relay.show(out) or seen
                 if tab is None and out.get("expired") is True and _clock() - pressed_at > QR_PRESS_GAP_S:
                     if refreshes >= QR_REFRESH_MAX:
                         end = "expired"
                         break
                     did = press_refresh(ctx, target)
-                    if did == "pressed":
+                    if did in ("pressed", "error"):
                         refreshes += 1
                         pressed_at = _clock()
                     elif did == "no_button":
@@ -1346,10 +1424,8 @@ def run_qr_login(job: dict, ctx) -> Outcome:
         refreshes += held["refreshes"]
     result = {"stage": "qr_login", "state": end, "seen": seen, "refreshes": refreshes}
     if end == "clear":
-        # 정말 로그인됐는지 정기 확인과 같은 방법으로 한 번 더 본다. 서버는 이때 QR을 지운다
-        relay.tell("checking")
-        checked = run_login_check(job, ctx).result
-        if checked.get("state") == "ok":
+        relay.tell("checking")  # 서버는 이때 QR을 지운다
+        if _login_confirmed(job, ctx):
             return Outcome("done", "핀둬둬에 로그인됐어요.", {**result, "state": "ok"})
         return Outcome("failed", "로그인됐는지 확인하지 못했어요." + QR_AGAIN, {**result, "state": "not_confirmed"})
     relay.tell("closed")

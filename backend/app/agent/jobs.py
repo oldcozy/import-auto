@@ -154,7 +154,10 @@ def _finish(session: Session, job: models.Job, status: str, result: dict, messag
         # 로그인 풀림·보안 확인·결과 모름은 어머니가 고칠 수 없어 관리자에게 알린다
         from app import notify
 
-        notify.notify_admins(session, "확인이 필요한 작업이 있어요", (message or "")[:150] or job.kind, "/")
+        # 핀둬둬 로그인·보안 확인이면 QR을 보는 화면으로(pdd_fill은 에이셉 조회만 하므로 뺀다)
+        pdd_login = job.kind.startswith("pdd_") and job.kind != "pdd_fill" and (result or {}).get("stage") in ("login", "security")
+        notify.notify_admins(session, "확인이 필요한 작업이 있어요", (message or "")[:150] or job.kind,
+                             "/pdd-login" if pdd_login else "/")
     session.flush()
 
 
