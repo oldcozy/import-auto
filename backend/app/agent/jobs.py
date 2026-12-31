@@ -214,9 +214,16 @@ def _finish_late(session: Session, job: models.Job, status: str, result: dict, m
     job.message = f"{job.message} {note}".strip()[:2000]
     from app import notify
 
-    notify.notify_admins(session, "늦게 온 결과가 있어요", note, "/")
+    notify.notify_admins(session, "늦게 온 결과가 있어요", note, _box_url(session, job))
     session.flush()
     return False
+
+
+def _box_url(session: Session, job: models.Job) -> str:
+    """관리자 알림을 누르면 열릴 곳: 작업의 상자(이슈 #48). 상자가 없거나 지워졌으면 처음 화면."""
+    if job.bundle_id is None or session.get(models.Bundle, job.bundle_id) is None:
+        return "/"
+    return f"/bundles/{job.bundle_id}"
 
 
 def _finish(session: Session, job: models.Job, status: str, result: dict, message: str) -> None:
@@ -236,7 +243,7 @@ def _finish(session: Session, job: models.Job, status: str, result: dict, messag
         if (result or {}).get(LOST):
             message = job.message  # 처리 함수가 종류에 맞는 말로 바꿨을 수 있다
         notify.notify_admins(session, "확인이 필요한 작업이 있어요", (message or "")[:150] or job.kind,
-                             "/pdd-login" if pdd_login else "/")
+                             "/pdd-login" if pdd_login else _box_url(session, job))
     elif status == "failed" and job.kind in REPORT_KINDS and (result or {}).get("stage") != "login_wait_expired":
         _report_failure(session, job, message)
     session.flush()

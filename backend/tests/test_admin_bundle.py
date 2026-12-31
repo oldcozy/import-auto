@@ -22,7 +22,7 @@ from app.main import app
 from tests.conftest import login, make_user
 from tests.test_asap_bundles import FAKE_CUSTOMS_NO, RECIPIENT, add, cell, make_order, new_bundle, setup_settings, sheet_of
 from tests.test_asap_upload import set_profile
-from tests.test_submit_safety import add_job, get_job
+from tests.test_submit_safety import SUBMITTED, add_job, get_job, late, lose_signal
 
 ADMIN_CUSTOMS_NO = "P000000000999"
 ADMIN_RECIPIENT = {
@@ -416,6 +416,60 @@ def test_stopped_notice_opens_the_box(people):
         s.commit()
     [note] = [n for n in notify._sent_for_tests if n["user_id"] == user_id("son")]
     assert note["url"] == f"/bundles/{b}"
+
+
+def admin_urls(title: str) -> list[str]:
+    son = user_id("son")
+    return [n["url"] for n in notify._sent_for_tests if n["user_id"] == son and n["title"] == title]
+
+
+def finish(job_id: int, status: str, result: dict) -> None:
+    with SessionLocal() as s:
+        assert jobs.finish(s, s.get(models.Job, job_id), status, result, "살펴봐 주세요")
+        s.commit()
+
+
+@pytest.mark.parametrize(
+    "status, result",
+    [("needs_check", {"stage": "clicked"}), ("failed", {"stage": "asap_rejected", "need_admin": True})],
+)
+def test_check_notice_opens_the_box(people, status, result):
+    b = make_box(people, "fine")
+    finish(add_job(b, status="running"), status, result)
+    assert admin_urls("확인이 필요한 작업이 있어요") == [f"/bundles/{b}"]
+    assert people["son"].get(f"/api/bundles/{b}").status_code == 200  # 알림이 여는 곳을 관리자가 볼 수 있다
+
+
+def test_lost_signal_notice_opens_the_box(people):
+    b = make_box(people, "fine")
+    lose_signal(add_job(b, status="running"))
+    assert admin_urls("확인이 필요한 작업이 있어요") == [f"/bundles/{b}"]
+
+
+@pytest.mark.parametrize("deleted", [False, True])
+def test_late_result_notice_opens_the_box_unless_deleted(people, deleted):
+    b = make_box(people, "fine")
+    job = add_job(b, status="running")
+    lose_signal(job)
+    if deleted:
+        people["son"].post(f"/api/bundles/{b}/upload/not-in-asap")
+        assert people["mom"].delete(f"/api/bundles/{b}").status_code == 200
+    else:
+        people["son"].put(f"/api/bundles/{b}", json={"status": "applied"})
+    assert late(people["son"], job, "done", SUBMITTED) is False
+    assert admin_urls("늦게 온 결과가 있어요") == ["/" if deleted else f"/bundles/{b}"]
+
+
+@pytest.mark.parametrize(
+    "kind, stage, url", [("pdd_pick", "login", "/pdd-login"), ("pdd_pick", "security", "/pdd-login"), ("asap_status", "login", "/")]
+)
+def test_notice_without_box_stays(people, kind, stage, url):
+    with SessionLocal() as s:
+        job = models.Job(owner_id=user_id("mom"), kind=kind, payload="{}", status="running")
+        s.add(job)
+        s.commit()
+    finish(job.id, "failed", {"stage": stage, "need_admin": True})
+    assert admin_urls("확인이 필요한 작업이 있어요") == [url]
 
 
 def _upgrade(url: str, revision: str) -> None:
