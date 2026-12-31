@@ -4,6 +4,8 @@
   연결기가 엑셀을 받을 때 지문이 다르면(그사이 묶음·신청 정보가 바뀜) 409로 막는다.
 - payload·result에는 개인정보·통관번호를 넣지 않는다(트래킹 번호·물건 수·묶음번호만).
 - 결과를 모르는 작업(needs_check) 뒤에는 [신청하기]까지 눌렀을 수 있으므로 다시 올리지 않는다.
+  화면에서도 막지만, 마지막 문은 연결기에 주기 직전의 claim_block이다.
+- 신호가 끊겨 닫힌 뒤 늦게 온 결과는 그 사이 사람이 손대지 않았을 때만 반영한다(late_block).
 """
 
 import hashlib
@@ -15,6 +17,7 @@ from sqlalchemy.orm import Session
 from app import models, notify
 from app.agent import hold, jobs
 from app.asap import service
+from app.asap.excel import ExcelError
 
 KIND = "asap_upload"
 
@@ -49,25 +52,63 @@ def make_payload(bundle: models.Bundle, content: bytes, submit: bool) -> dict:
     }
 
 
-def latest_job(session: Session, bundle: models.Bundle) -> models.Job | None:
-    return session.scalar(
+def _jobs_of(session: Session, bundle: models.Bundle) -> list[models.Job]:
+    """이 상자의 올리기 작업, 최근 것부터. claim_block이 막아 시작하지 않은 것은 뺀다."""
+    rows = session.scalars(
         select(models.Job)
         .where(models.Job.owner_id == bundle.owner_id, models.Job.kind == KIND, models.Job.bundle_id == bundle.id)
         .order_by(models.Job.id.desc())
-        .limit(1)
-    )
+    ).all()
+    return [j for j in rows if jobs.loads(j.result).get("stage") != jobs.STAGE_BLOCKED]
+
+
+def latest_job(session: Session, bundle: models.Bundle) -> models.Job | None:
+    """화면과 막음의 기준이 되는 작업. 신청 중이거나 신청됐는지 모르는 작업이 있으면 그 뒤에 다른 작업이 있어도 그것이다."""
+    rows = _jobs_of(session, bundle)
+    return next((j for j in rows if _submits(j) and j.status in ("running", "needs_check")), rows[0] if rows else None)
 
 
 def active_job(session: Session, bundle: models.Bundle) -> models.Job | None:
-    job = latest_job(session, bundle)
-    return job if job and job.status in jobs.ACTIVE else None
+    return next((j for j in _jobs_of(session, bundle) if j.status in jobs.ACTIVE), None)
+
+
+def _submits(job: models.Job) -> bool:
+    """[신청하기]까지 누르는 작업인가(아니면 미리 채워 보기)."""
+    return bool(jobs.loads(job.payload).get("submit"))
 
 
 def unknown_submit(job: models.Job | None) -> bool:
     """[신청하기]까지 눌렀을 수 있는데 결과를 모르는 작업인가."""
-    if job is None or job.status != "needs_check":
-        return False
-    return bool(jobs.loads(job.payload).get("submit"))
+    return job is not None and job.status == "needs_check" and _submits(job)
+
+
+def _open(bundle: models.Bundle) -> bool:
+    """아직 에이셉에 신청하지 않은 상자인가."""
+    return bundle.status in ("draft", "excel_made") and not bundle.asap_request_no
+
+
+def claim_block(session: Session, job: models.Job) -> str:
+    """두 번 신청을 막는 마지막 문. 같은 상자에 끝나지 않았거나 결과를 모르는 신청이 있으면(미리 채워 보기도) 주지 않는다.
+    관리자가 [에이셉에 없음 확인]을 누르면 앞 작업이 failed가 되어 다시 열린다. 둘 다 기다리는 중이면 먼저 만든 것이 나간다."""
+    bundle = session.get(models.Bundle, job.bundle_id) if job.bundle_id is not None else None
+    if bundle is None:
+        return ""
+    if not _open(bundle):
+        return "이미 에이셉에 신청한 상자라 시작하지 않았어요."
+    others = session.scalars(
+        select(models.Job).where(
+            models.Job.kind == KIND,
+            models.Job.bundle_id == bundle.id,
+            models.Job.id != job.id,
+            models.Job.status.in_(("queued", "running", "needs_check")),
+        )
+    ).all()
+    if any(_submits(o) and (o.status != "queued" or o.id < job.id) for o in others):
+        return "같은 상자에 끝나지 않았거나 결과를 모르는 신청이 있어 시작하지 않았어요."
+    return ""
+
+
+jobs.before_claim(KIND, claim_block)
 
 
 STAGE_ADMIN_NOT_FOUND = "admin_not_found"  # 관리자가 에이셉 신청 내역에 없다고 확인함
@@ -85,10 +126,49 @@ def mark_not_in_asap(session: Session, job: models.Job, admin: models.User) -> N
     session.flush()
 
 
+def _same_as_approved(session: Session, bundle: models.Bundle, job: models.Job) -> bool:
+    """지금 엑셀이 그 작업이 승인받은 엑셀과 같은가(상자·물건·받는 사람 정보가 그대로인가)."""
+    settings = session.get(models.AsapSettings, bundle.owner_id)
+    previous = service.previous_ship_method(session, bundle.owner_id, settings, exclude_id=bundle.id)
+    try:
+        excel, _ = service.build_excel(bundle, settings, previous)
+    except ExcelError:
+        return False
+    return fingerprint(excel.content) == jobs.loads(job.payload).get("sha256")
+
+
+def late_block(session: Session, job: models.Job, status: str, result: dict) -> str:
+    """늦게 온 결과를 상자에 반영하지 않을 까닭(그 사이 사람이 손댐). 없으면 빈 글자."""
+    bundle = session.get(models.Bundle, job.bundle_id) if job.bundle_id is not None else None
+    if bundle is None:
+        return "그 사이 상자를 지웠어요."
+    if not _open(bundle):
+        return "그 사이 신청한 상자로 바뀌었어요."
+    if job.status != "needs_check":
+        why = "그 사이 관리자가 에이셉에 없다고 확인했어요."
+    elif any(j.id > job.id for j in _jobs_of(session, bundle)):
+        why = "그 사이 다시 올렸어요."
+    elif not _same_as_approved(session, bundle, job):
+        why = "그 사이 상자나 받는 사람 정보가 바뀌었어요."
+    else:
+        return ""
+    if _submits(job) and (status != "failed" or result.get("stage") == STAGE_ALREADY):
+        # 신청됐거나 됐을 수 있다: 사람이 다시 확인할 때까지 이 상자를 또 신청하지 못하게 '확인 필요'로 둔다
+        job.status = "needs_check"
+    return why
+
+
+jobs.on_late_result(KIND, late_block)
+
+PREVIEW_LOST = "미리 채워 보기가 끊겼어요. 다시 눌러 주세요"
+
+
 def handle_result(session: Session, job: models.Job, status: str, result: dict) -> None:
     """연결기 결과를 묶음에 반영한다(jobs.finish와 같은 트랜잭션)."""
-    if job.bundle_id is None:
+    if job.bundle_id is None or result.get("stage") == jobs.STAGE_BLOCKED:  # 막힌 작업은 앞 작업이 이미 알렸거나 알린다
         return
+    if result.get(jobs.LOST) and not _submits(job):
+        job.message = PREVIEW_LOST
     bundle = session.get(models.Bundle, job.bundle_id)
     if bundle is None or bundle.owner_id != job.owner_id:
         return
@@ -123,6 +203,8 @@ def result_notice(bundle: models.Bundle, job: models.Job, status: str, result: d
     if status == "done" and stage == STAGE_SUBMITTED:
         request_no = str(result.get("request_no") or "").strip()
         return "에이셉에 신청했어요", f"{name}" + (f" · 신청서 {request_no}" if request_no else "")
+    if status == "needs_check" and not _submits(job):
+        return "미리 채워 보기가 끊겼어요", f"{name}: 다시 눌러 주세요."
     if status == "needs_check":
         return "확인이 필요해요", f"{name}: 에이셉에 신청됐는지 몰라요."
     if status == "failed" and stage == STAGE_ALREADY:
@@ -158,7 +240,7 @@ def job_state(job: models.Job | None) -> dict | None:
         view = "submitted"
     elif job.status == "done" and stage == STAGE_READY:
         view = "ready"
-    elif job.status == "needs_check":
+    elif unknown_submit(job):
         view = "needs_check"
     elif job.status == "cancelled":
         view = "cancelled"
@@ -169,13 +251,13 @@ def job_state(job: models.Job | None) -> dict | None:
     elif job.status == "failed":
         view = "failed"
     else:
-        view = "needs_check"  # done인데 단계를 모름
-    payload = jobs.loads(job.payload)
+        # done인데 단계를 모르거나, 신청을 누르지 않는 미리 채워 보기가 끊김(다시 해도 된다)
+        view = "needs_check" if _submits(job) else "failed"
     return {
         "id": job.id,
         "status": job.status,
         "view": view,
-        "submit": bool(payload.get("submit")),
+        "submit": _submits(job),
         "message": job.message,
         "request_no": str(result.get("request_no") or "") if isinstance(result, dict) else "",
         # [신청하기]를 누른 뒤 기록(창 글·주소·화면 글 앞부분). 관리자에게만 보인다(routes에서 가림)

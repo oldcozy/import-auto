@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useRef, useState, type FormEvent } from "react";
 import { useIsAdmin } from "../../../components/asap/useIsAdmin";
 import { asapApi, type AsapSettings, type AsapSettingsInput } from "../../../lib/api";
 import { Working } from "../../../components/Spinner";
+import { useReload } from "../../../lib/useReload";
 
 type TextField = Exclude<keyof AsapSettingsInput, "personal_customs_no" | "auto_submit">;
 type FieldDef = {
@@ -59,14 +60,30 @@ export default function AsapSettingsPage() {
   const [done, setDone] = useState(false);
   const isAdmin = useIsAdmin(); // '자동으로 신청까지' 스위치는 관리자에게만
 
+  const loaded = useRef<Record<TextField, string> | null>(null); // 마지막으로 서버에서 받은 칸
+
+  const fieldsOf = (s: AsapSettings) =>
+    Object.fromEntries(ALL_FIELDS.map((name) => [name, s[name] ?? ""])) as Record<TextField, string>;
+
   function fill(s: AsapSettings) {
     setSaved(s);
-    setForm(Object.fromEntries(ALL_FIELDS.map((name) => [name, s[name] ?? ""])) as Record<TextField, string>);
+    loaded.current = fieldsOf(s);
+    setForm(loaded.current);
   }
 
-  useEffect(() => {
-    asapApi.settings().then(fill, (e) => setError(e instanceof Error ? e.message : "불러오지 못했어요."));
-  }, []);
+  // 다시 읽을 때 적던 칸은 덮지 않는다
+  const fetchSettings = useCallback(() => asapApi.settings(), []);
+  const { loadError, load, discard } = useReload(
+    fetchSettings,
+    (s) => {
+      const before = loaded.current;
+      const next = fieldsOf(s);
+      loaded.current = next;
+      setSaved(s);
+      setForm((now) => (!now || !before || ALL_FIELDS.every((n) => now[n] === before[n]) ? next : now));
+    },
+    "불러오지 못했어요.",
+  );
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -77,12 +94,15 @@ export default function AsapSettingsPage() {
     try {
       const input: AsapSettingsInput = { ...form };
       if (editingNo && customsNo.trim()) input.personal_customs_no = customsNo;
-      fill(await asapApi.saveSettings(input));
+      const next = await asapApi.saveSettings(input);
+      discard();
+      fill(next);
       setCustomsNo("");
       setEditingNo(false);
       setDone(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "저장하지 못했어요.");
+      await load(true); // 답만 못 받았을 수 있다
     } finally {
       setBusy(false);
     }
@@ -101,9 +121,11 @@ export default function AsapSettingsPage() {
     setDone(false);
     try {
       const next = await asapApi.saveSettings({ auto_submit: on });
+      discard();
       setSaved(next);
     } catch (e) {
       setError(e instanceof Error ? e.message : "저장하지 못했어요.");
+      await load(true);
     } finally {
       setBusy(false);
     }
@@ -138,15 +160,27 @@ export default function AsapSettingsPage() {
       </div>
       <p className="muted">에이셉에 보낼 받는 사람 정보예요. 한 번만 적어 두면 돼요.</p>
 
-      {!form && !error && <Working>불러오는 중…</Working>}
-      {!form && error && (
-        <p className="notice error" role="alert">
-          {error}
-        </p>
+      {!form && !loadError && <Working>불러오는 중…</Working>}
+      {loadError && (
+        <div className="notice error" role="alert">
+          <p>{loadError}</p>
+          <p>
+            <button type="button" className="btn small" onClick={() => void load(true)}>
+              다시 불러오기
+            </button>
+          </p>
+        </div>
       )}
 
       {form && saved && (
-        <form className="form" onSubmit={submit}>
+        <form
+          className="form"
+          onSubmit={submit}
+          onChange={() => {
+            setDone(false);
+            setError("");
+          }}
+        >
           <section className="section">
             <h2>받는 사람</h2>
             {NAME_FIELDS.map(renderField)}
@@ -228,14 +262,17 @@ export default function AsapSettingsPage() {
           </section>
           )}
 
-          {error && (
-            <p className="notice error" role="alert">
-              {error}
-            </p>
-          )}
-          {done && <p className="notice">저장했어요.</p>}
-
           <div className="sticky-actions">
+            {error && (
+              <p className="notice error" role="alert">
+                {error}
+              </p>
+            )}
+            {done && (
+              <p className="notice" role="status">
+                저장했어요.
+              </p>
+            )}
             <div className="inner">
               <button className="btn primary grow" disabled={busy}>
                 {busy ? "저장 중…" : "저장"}

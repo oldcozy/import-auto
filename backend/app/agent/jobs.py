@@ -9,6 +9,9 @@
 - running인데 연결기 신호(가져간 시각 또는 마지막 '아직 하는 중' alive_at)가 STALE_MINUTES 넘게 없으면
   needs_check로 둔다. 실패가 아니라 '결과를 모름'이다(올리기·결제처럼 다시 하면 안 되는 일이 있으므로 다시 queued로
   돌리지 않는다). 연결기는 작업하는 동안 1분마다 신호를 보내므로 작업이 길어도 묶이지 않는다(2026-12-03 고르기 시간 제한 없앰).
+- 기능 모듈은 가져가기 직전의 막음(before_claim)과 늦게 온 결과 받기(on_late_result)를 더 등록할 수 있다.
+  늦은 결과는 mark_stale이 닫은 작업(result에 LOST 표시)만, 등록한 종류만, 한 번만 받는다.
+- 찾고 나서 바꾸는 일(만들기·주기·끝내기)은 _lock으로 쓰기 잠금을 먼저 잡고 그 뒤에 다시 읽는다(2026-12-31 이슈 #45).
 - payload와 result에는 개인정보·통관번호를 넣지 않는다. 작업 코드가 필요하면 연결기 API로 따로 받는다.
 """
 
@@ -16,7 +19,7 @@ import json
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app import models
@@ -32,12 +35,34 @@ REPORT_KINDS = {
     "pdd_images": "물건 사진 가져오기",
 }
 
+LOST = "signal_lost"  # mark_stale이 닫은 작업의 result에 남기는 표시. 늦은 결과를 받으면 지운다
+STAGE_BLOCKED = "blocked"  # before_claim이 막아 연결기에 주지 않고 끝낸 작업
+
 ResultHandler = Callable[[Session, models.Job, str, dict], None]
 _handlers: dict[str, ResultHandler] = {}
+_claim_blocks: dict[str, Callable[[Session, models.Job], str]] = {}
+_late_checks: dict[str, Callable[[Session, models.Job, str, dict], str]] = {}
 
 
 def on_result(kind: str, handler: ResultHandler) -> None:
     _handlers[kind] = handler
+
+
+def before_claim(kind: str, block: Callable[[Session, models.Job], str]) -> None:
+    """연결기에 주기 직전에 부른다. 까닭을 돌려주면 주지 않고 failed(stage=blocked)로 끝낸다."""
+    _claim_blocks[kind] = block
+
+
+def on_late_result(kind: str, check: Callable[[Session, models.Job, str, dict], str]) -> None:
+    """이 종류는 신호가 끊겨 닫힌 뒤 온 결과도 받는다. check가 까닭을 돌려주면(그 사이 사람이 손댐) 반영하지 않고
+    관리자에게만 알린다. 빈 글자면 제때 온 것처럼 on_result 처리 함수로 반영한다."""
+    _late_checks[kind] = check
+
+
+def _lock(session: Session) -> None:
+    """이 트랜잭션이 끝날 때까지 다른 요청이 작업을 만들거나 바꾸지 못하게 쓰기 잠금을 먼저 잡는다. 바뀌는 값은 없다.
+    SQLite(운영)는 첫 UPDATE에서 DB 쓰기 잠금을 잡고, 다른 DB는 이 한 줄을 잠근다. 잡은 뒤에는 꼭 다시 읽는다."""
+    session.execute(text("UPDATE users SET active = active WHERE id = (SELECT MIN(id) FROM users)"))
 
 
 def known_kinds() -> list[str]:
@@ -67,6 +92,7 @@ def enqueue(
     """dedupe=True(기본): 같은 사람·kind·묶음의 진행 중 작업이 있으면 그것을 돌려준다.
     dedupe=False: 항상 새로 만든다(예: 주문서마다 따로 도는 결제 작업). 중복 방지는 부르는 쪽이 맡는다."""
     if dedupe:
+        _lock(session)  # 찾기와 넣기 사이에 다른 요청이 같은 작업을 만들지 못하게
         query = select(models.Job).where(
             models.Job.owner_id == owner.id, models.Job.kind == kind, models.Job.status.in_(ACTIVE)
         )
@@ -90,9 +116,13 @@ def enqueue(
 def mark_stale(session: Session) -> int:
     limit = now() - timedelta(minutes=STALE_MINUTES)
     last_signal = func.coalesce(models.Job.alive_at, models.Job.claimed_at)
-    stale = session.scalars(select(models.Job).where(models.Job.status == "running", last_signal < limit)).all()
+    query = select(models.Job).where(models.Job.status == "running", last_signal < limit)
+    if session.scalar(query.limit(1)) is None:
+        return 0
+    _lock(session)  # 바로 지금 온 결과를 '확인 필요'로 덮지 않게 다시 읽는다
+    stale = session.scalars(query.execution_options(populate_existing=True)).all()
     for job in stale:
-        _finish(session, job, "needs_check", {}, "연결기에서 결과가 오지 않았어요. 실제로 됐는지 확인해 주세요.")
+        _finish(session, job, "needs_check", {LOST: True}, "연결기에서 결과가 오지 않았어요. 실제로 됐는지 확인해 주세요.")
     return len(stale)
 
 
@@ -105,22 +135,31 @@ def claim(session: Session, kinds: list[str], token: str = "") -> models.Job | N
     mark_stale(session)
     if not kinds:
         return None
+    waiting = select(models.Job).where(models.Job.status == "queued", models.Job.kind.in_(kinds)).order_by(models.Job.id)
+    any_waiting = session.scalar(waiting.limit(1)) is not None
+    if any_waiting:
+        _lock(session)  # 겹쳐 온 물음(다른 주소로 다시 물음 등)이 같은 작업이나 같은 상자의 작업을 나눠 가져가지 않게
     if token:
         given = session.scalar(
             select(models.Job).where(models.Job.status == "running", models.Job.claim_token == token).limit(1)
         )
         if given is not None:
             return given
+    if not any_waiting:
+        return None  # 잠그지 않았으므로 방금 생긴 작업은 다음 물음에 준다
     from app.agent import hold  # hold가 이 모듈을 부르므로 늦게 부른다
 
     # 기다리는 작업을 모두 본다: 로그인을 기다리는 작업이 뒤의 다른 작업을 막지 않고, 기다림 표시도 제때 붙고 지워진다
     first = None
-    for job in session.scalars(
-        select(models.Job).where(models.Job.status == "queued", models.Job.kind.in_(kinds)).order_by(models.Job.id)
-    ).all():
+    for job in session.scalars(waiting.execution_options(populate_existing=True)).all():
         owner = session.get(models.User, job.owner_id)
         if owner is None or not owner.active or not owner.aside_profile:
             _finish(session, job, "failed", {}, "이 계정의 Aside 프로필이 정해지지 않아 실행하지 않았어요.")
+            continue
+        block = _claim_blocks.get(job.kind)
+        why = block(session, job) if block else ""
+        if why:
+            _finish(session, job, "failed", {"stage": STAGE_BLOCKED}, why)
             continue
         what, result, message = hold.look(session, owner, job)
         if what == hold.STOP:
@@ -145,13 +184,39 @@ def alive(session: Session, job: models.Job) -> bool:
 
 
 def finish(session: Session, job: models.Job, status: str, result: dict, message: str = "") -> bool:
-    """연결기 결과를 기록한다. 이미 끝난 작업이면 아무것도 바꾸지 않고 False."""
+    """연결기 결과를 기록한다. 이미 끝난 작업이면 아무것도 바꾸지 않고 False(신호가 끊겨 닫힌 작업은 _finish_late)."""
     if status not in RESULT_STATUSES:
         raise ValueError(status)
+    _lock(session)  # 같은 결과가 겹쳐 와도 한 번만
+    session.refresh(job)
     if job.status != "running":
-        return False
+        return _finish_late(session, job, status, result or {}, message)
     _finish(session, job, status, result, message)
     return True
+
+
+def _finish_late(session: Session, job: models.Job, status: str, result: dict, message: str) -> bool:
+    """mark_stale이 닫은 작업에 늦게 온 결과. 반영했으면 True. LOST 표시를 지우므로 두 번째부터는 아무것도 하지 않는다.
+    닫힌 뒤 관리자가 failed로 바꾼 작업도 여기로 온다(표시가 남아 있다). 그때 반영할지는 check가 정한다."""
+    check = _late_checks.get(job.kind)
+    before = loads(job.result)
+    if check is None or not before.pop(LOST, False):
+        return False
+    why = check(session, job, status, result)
+    if not why:
+        _finish(session, job, status, result, message)
+        return True
+    request_no = str(result.get("request_no") or "").strip()[:200]
+    came = " · ".join(t for t in (request_no and f"신청서 {request_no}", message or status) if t)
+    note = f"늦게 온 결과를 반영하지 않았어요. {why} 온 결과: {came}"
+    before.update(late_status=status, late_stage=result.get("stage"), **({"request_no": request_no} if request_no else {}))
+    job.result = json.dumps(before, ensure_ascii=False)
+    job.message = f"{job.message} {note}".strip()[:2000]
+    from app import notify
+
+    notify.notify_admins(session, "늦게 온 결과가 있어요", note, "/")
+    session.flush()
+    return False
 
 
 def _finish(session: Session, job: models.Job, status: str, result: dict, message: str) -> None:
@@ -168,6 +233,8 @@ def _finish(session: Session, job: models.Job, status: str, result: dict, messag
 
         # 핀둬둬 로그인·보안 확인이면 QR을 보는 화면으로(pdd_fill은 에이셉 조회만 하므로 뺀다)
         pdd_login = job.kind.startswith("pdd_") and job.kind != "pdd_fill" and (result or {}).get("stage") in ("login", "security")
+        if (result or {}).get(LOST):
+            message = job.message  # 처리 함수가 종류에 맞는 말로 바꿨을 수 있다
         notify.notify_admins(session, "확인이 필요한 작업이 있어요", (message or "")[:150] or job.kind,
                              "/pdd-login" if pdd_login else "/")
     elif status == "failed" and job.kind in REPORT_KINDS and (result or {}).get("stage") != "login_wait_expired":
@@ -191,6 +258,8 @@ def _report_failure(session: Session, job: models.Job, message: str) -> None:
 
 
 def cancel(session: Session, job: models.Job) -> bool:
+    _lock(session)  # 연결기가 막 가져간 작업을 '멈춤'으로 덮지 않게
+    session.refresh(job)
     if job.status != "queued":
         return False
     job.status = "cancelled"

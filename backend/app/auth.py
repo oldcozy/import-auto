@@ -3,17 +3,26 @@
 쿠키: "v1.<user id>.<만료>.<난수>.<서명>". 서명 키는 SESSION_SECRET과 그 계정의 비밀번호 해시로 만들므로
 비밀번호를 바꾸면 그 계정의 기존 세션이 모두 무효가 된다. 사용 중지 계정은 막는다.
 계정이 하나도 없으면 모든 API를 막고 setup_required를 알린다(python -m app.users create).
+
+로그인 시도 제한은 둘이고 따로 센다.
+- 접속 주소+아이디: 1분에 5번 틀리면 잠깐 429.
+- 아이디: 주소와 상관없이 센다. 잠그지 않고, 최근에 여러 번 틀린 아이디는 확인 전에 최대 NAME_DELAY_MAX초 기다리게 한다.
+  맞는 비밀번호도 똑같이 기다리므로 이 값이 곧 주인이 더 기다리는 가장 긴 시간이다. 길게 잡지 않는다.
+이미 로그인한 기기(쿠키)는 어느 쪽과도 상관없다.
 """
 
+import asyncio
 import hashlib
 import hmac
+import random
 import secrets
 import time
-from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from threading import Lock
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -25,8 +34,13 @@ COOKIE_NAME = "import_auto_session"
 COOKIE_VERSION = "v1"
 FAILURE_LIMIT = 5
 FAILURE_WINDOW = 60
-_failures: dict[str, deque[float]] = {}
-_failure_lock = Lock()
+NAME_FREE = 5  # 이만큼 틀릴 때까지는 기다리지 않는다
+NAME_WINDOW = 15 * 60
+NAME_DELAY_MAX = 3  # 초
+NAME_WAITING = 10  # 한 아이디로 한꺼번에 기다릴 수 있는 요청 수
+FAILURE_SLOTS = 8192
+USERNAME_MAX = 200  # 화면은 50자까지
+PASSWORD_MAX = 4096  # 계정 명령이 터미널에서 받을 수 있는 가장 긴 줄보다 길다(app/users.py에는 길이 제한이 없다)
 
 router = APIRouter(prefix="/api")
 
@@ -42,24 +56,79 @@ def client_ip(request: Request) -> str:
     return request.client.host if request.client else "-"
 
 
+class Failures:
+    """틀린 시각 기록. 열쇠를 정해진 수의 칸에 나눠 담아서 아무리 많은 열쇠가 와도 기록이 더 늘지 않고,
+    자리가 모자라 남의 기록을 지우는 일도 없다(칸이 겹치면 함께 센다). 때가 지난 기록은 지운다."""
+
+    def __init__(self, window: float, keep: int):
+        self.window, self.keep = window, keep
+        self.slots: dict[int, list[float]] = {}
+        self._swept = time.monotonic()
+        self._lock = Lock()
+
+    def _recent(self, slot: int, now: float) -> list[float]:
+        return [t for t in self.slots.get(slot, ()) if now - t <= self.window]
+
+    def count(self, key: str) -> int:
+        with self._lock:
+            return len(self._recent(slot_of(key), time.monotonic()))
+
+    def add(self, key: str) -> None:
+        with self._lock:
+            now, slot = time.monotonic(), slot_of(key)
+            self.slots[slot] = [*self._recent(slot, now), now][-self.keep :]
+            if now - self._swept > self.window:
+                self._swept = now
+                self.slots = {s: kept for s in self.slots if (kept := self._recent(s, now))}
+
+    def clear(self) -> None:
+        with self._lock:
+            self.slots.clear()
+
+
+def slot_of(key: str) -> int:
+    return hash(key) % FAILURE_SLOTS  # 글자 해시는 서버를 켤 때마다 달라진다
+
+
+_by_address = Failures(FAILURE_WINDOW, FAILURE_LIMIT)
+_by_name = Failures(NAME_WINDOW, NAME_FREE + NAME_DELAY_MAX)
+_waiting: dict[int, list[object]] = {}  # 아이디 칸마다 기다리는 요청(이벤트 루프에서만 만진다)
+# 비밀번호 확인은 무거워서 따로 둔 스레드로만 한다. 로그인이 몰려도 다른 화면이 쓰는 스레드는 그대로다
+_checkers = ThreadPoolExecutor(max_workers=4, thread_name_prefix="login")
+
+
 def reset_failures() -> None:
-    with _failure_lock:
-        _failures.clear()
+    _by_address.clear()
+    _by_name.clear()
+    _waiting.clear()
 
 
-def _check_failures(key: str) -> None:
-    with _failure_lock:
-        now = time.monotonic()
-        q = _failures.setdefault(key, deque())
-        while q and now - q[0] > FAILURE_WINDOW:
-            q.popleft()
-        if len(q) >= FAILURE_LIMIT:
-            raise HTTPException(429, "잠시 후 다시 시도해 주세요", headers={"Retry-After": str(FAILURE_WINDOW)})
+def _too_many(retry_after: int) -> HTTPException:
+    return HTTPException(429, "잠시 후 다시 시도해 주세요", headers={"Retry-After": str(retry_after)})
 
 
-def _record_failure(key: str) -> None:
-    with _failure_lock:
-        _failures.setdefault(key, deque()).append(time.monotonic())
+@asynccontextmanager
+async def _turn(username: str):
+    """최근에 여러 번 틀린 아이디면 잠깐 기다렸다가 확인하게 한다. 아직 확인 중인 요청도 틀린 것처럼 센다.
+    있는 아이디인지는 보지 않는다(기다리는 시간으로 드러나지 않게)."""
+    slot = slot_of(username)
+    line = _waiting.setdefault(slot, [])
+    delay = max(0, min(NAME_DELAY_MAX, _by_name.count(username) + len(line) - NAME_FREE + 1))
+    if len(line) >= NAME_WAITING:
+        # 먼저 온 쪽이 자리를 다 차지하지 못하게 아무나 하나를 뺀다. 빠진 요청도 제 시간을 다 기다린 뒤에 답한다
+        line.pop(random.randrange(len(line)))
+    ticket = object()
+    line.append(ticket)
+    try:
+        await asyncio.sleep(delay)
+        if ticket not in line:
+            raise _too_many(NAME_DELAY_MAX)
+        yield
+    finally:
+        if ticket in line:
+            line.remove(ticket)
+        if not line and _waiting.get(slot) is line:
+            del _waiting[slot]
 
 
 def _secret_ok() -> bool:
@@ -111,8 +180,8 @@ def require_admin(user: models.User = Depends(current_user)) -> models.User:
 
 
 class LoginIn(BaseModel):
-    username: str
-    password: str
+    username: str = Field(max_length=USERNAME_MAX)
+    password: str = Field(max_length=PASSWORD_MAX)
 
 
 def _user_out(user: models.User) -> dict:
@@ -129,21 +198,36 @@ def get_session_state(request: Request, session: Session = Depends(get_session))
     }
 
 
-@router.post("/login")
-def login(body: LoginIn, request: Request, response: Response, session: Session = Depends(get_session)) -> dict:
-    if not _secret_ok():
-        raise HTTPException(503, SECRET_MESSAGE)
+def _check_login(session: Session, username: str, password: str, address_key: str) -> models.User:
     if users.count_users(session) == 0:
         raise HTTPException(503, SETUP_MESSAGE)
-    username = body.username.strip().lower()
-    key = f"{client_ip(request)}|{username}"
-    _check_failures(key)
     user = session.scalar(select(models.User).where(models.User.username == username))
+    # 없는 아이디나 사용 중지 계정도 같은 시간이 걸리게 확인은 늘 한 번 한다
     if user is None:
-        users.dummy_verify(body.password)
-    if user is None or not user.active or not users.verify_password(body.password, user.password_hash):
-        _record_failure(key)
+        users.dummy_verify(password)
+    matched = user is not None and users.verify_password(password, user.password_hash)
+    if not matched or not user.active:
+        _by_address.add(address_key)
+        _by_name.add(username)
         raise HTTPException(401, "아이디나 비밀번호가 맞지 않아요")
+    return user
+
+
+@router.post("/login")
+async def login(
+    body: LoginIn, request: Request, response: Response, session: Session = Depends(get_session)
+) -> dict:
+    # async인 까닭: 기다리는 동안 서버 스레드를 붙잡지 않는다. DB와 비밀번호 확인은 _checkers 스레드에서 한다
+    if not _secret_ok():
+        raise HTTPException(503, SECRET_MESSAGE)
+    username = body.username.strip().lower()
+    address_key = f"{client_ip(request)}|{username}"
+    if _by_address.count(address_key) >= FAILURE_LIMIT:
+        raise _too_many(FAILURE_WINDOW)
+    async with _turn(username):
+        user = await asyncio.get_running_loop().run_in_executor(
+            _checkers, _check_login, session, username, body.password, address_key
+        )
     settings = get_settings()
     response.set_cookie(
         COOKIE_NAME,

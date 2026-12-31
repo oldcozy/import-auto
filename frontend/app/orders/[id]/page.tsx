@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useState, type MouseEvent } from "react";
+import { useReload } from "../../../lib/useReload";
 import ImageViewer from "../../../components/ImageViewer";
 import OrderForm from "../../../components/pdd/OrderForm";
 import BackToPick from "../../../components/pdd/BackToPick";
@@ -80,7 +81,6 @@ export default function EditOrderPage() {
   const params = useParams<{ id: string }>();
   const id = Number(params.id);
   const [order, setOrder] = useState<Order | null>(null);
-  const [error, setError] = useState("");
 
   useEffect(() => {
     const from = sessionStorage.getItem(FROM_LIST_KEY);
@@ -96,13 +96,13 @@ export default function EditOrderPage() {
     router.back();
   }
 
-  useEffect(() => {
-    if (!Number.isInteger(id) || id <= 0) {
-      setError("주문을 찾지 못했어요");
-      return;
-    }
-    pddApi.order(id).then(setOrder, (e) => setError(e instanceof Error ? e.message : "주문을 불러오지 못했어요."));
-  }, [id]);
+  const badId = !Number.isInteger(id) || id <= 0;
+  const fetchOrder = useCallback(
+    () => (badId ? Promise.reject(new Error("주문을 찾지 못했어요")) : pddApi.order(id)),
+    [id, badId],
+  );
+  // 고치기 칸(OrderForm)은 처음 값으로만 시작하므로 다시 읽어도 적던 것이 덮이지 않는다
+  const { loadError, load } = useReload(fetchOrder, setOrder, "주문을 불러오지 못했어요.");
 
   return (
     <main>
@@ -111,9 +111,16 @@ export default function EditOrderPage() {
       </Link>
       <h1>산 물건</h1>
       <p className="muted">산 물건을 보는 곳이에요. 영문 이름·품목이 틀리면 [고치기]에서 바꿔요.</p>
-      {error && (
+      {loadError && (
         <div className="notice error" role="alert">
-          <p>{error}</p>
+          <p>{loadError}</p>
+          {!badId && (
+            <p>
+              <button type="button" className="btn small" onClick={() => void load(true)}>
+                다시 불러오기
+              </button>
+            </p>
+          )}
           <p>
             <Link href="/orders" onClick={backToList}>
               구매 목록으로
@@ -121,7 +128,7 @@ export default function EditOrderPage() {
           </p>
         </div>
       )}
-      {!order && !error && <Working>불러오는 중…</Working>}
+      {!order && !loadError && <Working>불러오는 중…</Working>}
       {order && (
         <>
           {order.locked_reason && (
