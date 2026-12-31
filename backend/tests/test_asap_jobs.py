@@ -230,7 +230,7 @@ def test_test_upload_repl_error_is_failed(fake):
     # 시험 올리기는 [신청하기]를 누르지 않으므로 오류여도 멈춤(failed)
     body = fake.run({"history": [NOT_FOUND], "form": [{"repl_error": "Error: boom"}]})
     assert body["status"] == "failed"
-    assert body["result"]["error"] == "Error: boom"
+    assert body["result"]["error"] == "Error"
 
 
 # ---------------------------------------------------------------- 멈춤
@@ -357,7 +357,7 @@ def test_parse_wrapped_output():
 
 def test_parse_error_and_garbage():
     run = agent.AsideRun(1, json.dumps({"run": {"content": [], "error": "TypeError: x\n    at <eval>"}}), "")
-    assert asap_jobs.parse(run) == {"stage": "repl_error", "error": "TypeError: x"}
+    assert asap_jobs.parse(run) == {"stage": "repl_error", "error": "TypeError"}
     assert asap_jobs.parse(agent.AsideRun(0, "not json", "")) == {}
     assert asap_jobs.parse(agent.AsideRun(0, json.dumps({"run": {"content": [], "error": None}}), "")) == {}
 

@@ -12,6 +12,7 @@ _is_sqlite = _url.startswith("sqlite")
 engine = create_engine(
     _url,
     pool_pre_ping=True,
+    hide_parameters=True,  # DB 오류 글(서버 기록)에 저장하던 값(받는 사람, 통관번호 등)을 찍지 않는다
     connect_args={"check_same_thread": False} if _is_sqlite else {"connect_timeout": 3},
 )
 SessionLocal = sessionmaker(engine, expire_on_commit=False)
