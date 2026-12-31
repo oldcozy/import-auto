@@ -48,7 +48,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 올리는 순서와 사용자가 할 일(도메인, Cloudflare Tunnel·Access, Aside 로그인, 작업 스케줄러)은 `docs/DEPLOY.md`에 있다.
 - Docker로 프런트 3100, 백엔드 8100에서 돈다. 연결기는 호스트에서 돌린다(`scripts/install_tasks.ps1`).
 - 알림은 웹 푸시(`app/notify.py`)로 보낸다. 관리자 알림은 연결기 꺼짐, 로그인 풀림, 확인 필요다.
-- `main`에 push하면 GitHub Actions(`deploy.yml`)가 노트북에 바로 올린다. 그래서 코드 push와 `main` 합치기는 infra 메인 검토를 거친 것만 한다(2026-12-12 사용자: infra가 괜찮다면 사용자에게 다시 묻지 않음, 판단 질문도 infra 메인에). CI(`ci.yml`)는 pytest와 `npm run typecheck`를 돌린다.
+- `main`에 push하면 GitHub Actions(`deploy.yml`)가 노트북에 바로 올린다. 그래서 `main` 합치기는 아래 '합치기' 기준을 지킨다. 판단 질문은 사용자 대신 infra 메인에 한다(2026-12-12 사용자). CI(`ci.yml`)는 pytest와 `npm run typecheck`를 돌린다.
 - 노트북 인프라(deploy.sh, 감시 watchdog, 모니터링, WSL 설정)는 `D:\dev\infra` 저장소 담당이다. 여기서 고치지 말고 그쪽 세션에 부탁한다.
 - `scripts/server/run_agent.cmd`는 돌고 있는 cmd가 python이 끝난 뒤 파일을 바이트 위치로 다시 읽는다. python 줄 끝까지의 바이트 수(CRLF 기준 996)를 바꾸지 않는다(`test_pdd_jobs.py`가 지킨다). env는 cmd 창을 새로 띄울 때만 다시 읽힌다.
 
@@ -57,7 +57,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 공용 시설(배포 방식·러너·watchdog·감시·노트북 설정)은 직접 바꾸지 않고 infra 메인 세션에 요청한다.
 - 노트북 전체에 영향을 주는 일(WSL 재시작·.wslconfig·Docker 정리·큰 빌드·GPU 등)은 infra에 먼저 말하고 순서를 받는다.
 - 배포 실패·이상은 바로, 작업이 있던 날은 끝날 때 한 번 infra 메인에 세 줄로 보고한다(바뀐 것·걸린 것·부탁할 것).
-- **코드 수정은 클라우드 작업자가 한다**(2026-12-10 사용자). 메인은 배정서를 이슈로 쓰고, 작업자가 `claude/<배정 키>` 브랜치에서 PR까지 올리면 메인이 검토해 infra 메인 승인 뒤 합친다. 표준: https://github.com/oldcozy/infra/blob/main/docs/cloud-workers.md (흐름·등급과 모델·배정서 틀·작업자 규칙). 노트북·비밀값·로그인·결제·운영 폴더 일은 클라우드에 맡기지 않는다. PR CI는 GitHub 서버 러너만 쓴다.
+- **코드 수정은 클라우드 작업자가 한다**(2026-12-10 사용자). 메인은 배정서를 이슈로 쓰고, 작업자가 `claude/<배정 키>` 브랜치에서 PR까지 올리면 메인이 검토해 '합치기' 기준대로 합친다. 표준: https://github.com/oldcozy/infra/blob/main/docs/cloud-workers.md (흐름·등급과 모델·배정서 틀·작업자 규칙). 노트북·비밀값·로그인·결제·운영 폴더 일은 클라우드에 맡기지 않는다. PR CI는 GitHub 서버 러너만 쓴다.
+  - **합치기**(2026-12-31, infra `docs/how-we-run.md`). 일반 등급은 루다 메인이 검토하고 CI가 통과했으면 합친다. 핵심 등급 중 로그인·비밀번호·결제·자료 구조 바꾸기와 워크플로·배포·러너 파일은 합치기 전에 infra 메인이 읽는다.
+  - **`git worktree`는 만들지 않는다**(2026-12-31, 하위 에이전트의 `isolation: worktree`도). 돌려 볼 것은 `git archive`로 임시 폴더에 풀어 쓴다.
   - **배정은 이 저장소 GitHub 이슈로**(2026-12-11, infra fd006fc). 배정서(왜·정한 것·과거 결함 포함, 10줄 안팎·링크로)를 이슈 본문에 쓰고(제목 `[배정] <한 일>`), 클라우드 작업에는 배정 키와 "이슈 #N의 본문과 댓글을 모두 읽고 그대로 해"만 보낸다. 이슈 만들기·작업자 배정은 루다 메인이 정하고, 여러 앱에 걸친 일이나 노트북 자원이 드는 일은 infra에 먼저 알린다. 사용자에게 묻지 않는다(2026-12-14 사용자). 이슈·라벨·PR·Actions 기록은 `gh`로 본다(회사 PC도 12-14부터 로그인됨).
   - **작업자 열기**(2026-12-20 사용자, infra `1d8daa5`·`5fdfa4f`). 메인이 이슈 본문에 배정서를 쓰고(라벨은 종류 + `등급-일반`(Sonnet)·`등급-핵심`(Opus) 중 하나만), `claude --cloud`로 작업자 세션을 직접 열어 첫 지시(배정 키 + "이슈 #N의 본문과 댓글을 모두 읽고 그대로 해")를 보낸다. 손순서는 스킬 `cloud-worker`(`.claude/skills/cloud-worker/SKILL.md`, 루다는 `-Repo D:\dev\import-auto`, 이름 예 `ruda #12`). `작업자-시작`·`조사-요청` 라벨은 쓰지 않는다(12-12~12-19 라벨 루틴, 12-20 끔). 조사만 시킬 때는 배정서 "할 일"에 "코드는 고치지 말고 원인·고칠 계획을 이슈 댓글로"라고 쓰고 일반 등급 세션을 연다. 앱 메인이 꺼져 있으면 infra 메인이 대신 연다.
   - 라벨은 상황판으로만 쓴다. 작업자가 `작업-중` → `검토-대기`(메인이 검토해 합침) 또는 `작업자-질문`으로 바꾼다. 이어 맡길 때는 메인이 이슈에 `[메인]` 댓글을 쓰고 같은 세션에 짧게 지시한다(라벨을 다시 붙이지 않는다). 이 저장소는 공개라 배정서·댓글에 비밀값·개인정보를 쓰지 않는다.
@@ -97,10 +99,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 인계
 - 지금 상태, 다음 할 일, 집 PC에서 시작하는 법은 `docs/HANDOFF.md`에 있다.
-- **작업 덩어리를 마칠 때마다 HANDOFF를 최신으로**(2026-12-03 사용자, 12-10 메모리에서 옮김: 회사 PC와 집 개발 PC를 오가며 이어 한다). 마지막 보고 전에 그날 상태·한 일·남은 일을 적고 `docs(docs): ...`로 커밋해 `main`까지 push한다. 사용자가 묻기 전에 한다. 이 승인은 인계 문서만 바뀐 push에만 해당하고, 코드 push는 infra 메인 검토를 받는다. 끝낼 때 `git status -sb`가 `main...origin/main`인지 본다.
+- **작업 덩어리를 마칠 때마다 HANDOFF를 최신으로**(2026-12-03 사용자, 12-10 메모리에서 옮김: 회사 PC와 집 개발 PC를 오가며 이어 한다). 마지막 보고 전에 그날 상태·한 일·남은 일을 적고 `docs(docs): ...`로 커밋해 `main`까지 push한다. 사용자가 묻기 전에 한다. 이 승인은 인계 문서만 바뀐 push에만 해당하고, 코드는 PR로 올려 '합치기' 기준을 따른다. 끝낼 때 `git status -sb`가 `main...origin/main`인지 본다.
 - Claude 메모리는 PC마다 따로다. 두 PC에서 지킬 규칙은 메모리가 아니라 이 파일에 둔다.
 
 ## 에이전트 분담 (2026-11-27 사용자 결정, 2026-12-10 클라우드 작업자로 바꿈)
-- **메인 세션**(로컬): 사용자의 말을 받아 배정서를 쓰고, 클라우드 작업자의 PR을 검토해 infra 메인 승인 뒤 `main`에 합친다. 공통 파일·DB 표·문서를 맡는다. push도 infra 메인 승인 뒤.
+- **메인 세션**(로컬): 사용자의 말을 받아 배정서를 쓰고, 클라우드 작업자의 PR을 검토해 '합치기' 기준(위 "infra 관제")대로 `main`에 합친다. 공통 파일·DB 표·문서를 맡는다.
 - **코드 일은 클라우드 작업자**가 한다(위 "infra 관제"). 영역은 `pdd`(핀둬둬, Aside 쪽)와 `asap`(에이셉 쪽)으로 나눠 배정서 "고쳐도 되는 파일"에 적는다. 영역별 담당 파일과 규칙은 `.claude/agent-rules.md`, 옛 기능 에이전트 정의는 `.claude/agents/`에 있다.
 - 옛 Orca 작업 폴더(pdd·asap)는 2026-12-10 사용자 승인으로 지웠다. 다시 만들지 않는다.
