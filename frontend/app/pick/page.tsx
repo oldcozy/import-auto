@@ -1,12 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import CandidateRow from "../../components/pdd/CandidateRow";
 import PickOrders from "../../components/pdd/PickOrders";
 import { AgentStatus, JobStopped, WAIT_HINT } from "../../components/pdd/AgentNotice";
 import { WishResult, WishSheet } from "../../components/pdd/WishPanel";
-import { pddApi, type Candidate, type PickState } from "../../lib/api";
+import { ApiError, pddApi, type Candidate, type PickState } from "../../lib/api";
 import { estimate, krwText, spendNotices, type Choice } from "../../components/pdd/estimate";
 import { displayName } from "../../components/pdd/names";
 import Spinner, { Working } from "../../components/Spinner";
@@ -38,20 +38,36 @@ export default function PickPage() {
     }
   }, []);
 
+  // 색상·사이즈·수량 저장: 물건마다 한 번에 하나씩 보내고, 그사이 바꾼 것은 마지막 값만 이어 보낸다
+  const savedRef = useRef<Record<number, Choice>>({}); // 서버에 저장된 값
+  const nextRef = useRef<Record<number, Choice | undefined>>({}); // 아직 안 보낸 마지막 값
+  const savingRef = useRef(new Set<number>());
+
   const load = useCallback(async () => {
     try {
       const s = await pddApi.pickState();
       setState(s);
       setPrompt((p) => (p === null ? s.pick?.prompt ?? s.settings.pick_prompt : p));
       setError("");
+      return s;
     } catch (e) {
       setError(e instanceof Error ? e.message : "불러오지 못했어요.");
+      return null;
     }
   }, []);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  /** 실패를 알린다. 다른 휴대폰에서 바뀐 물건(404·409)이면 목록을 새로 읽는다 */
+  const fail = useCallback(
+    async (e: unknown, fallback: string) => {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 409)) await load();
+      setError(e instanceof Error ? e.message : fallback);
+    },
+    [load],
+  );
 
   const pick = state?.pick ?? null;
   const picking = pick?.job?.status === "queued" || pick?.job?.status === "running";
@@ -113,6 +129,43 @@ export default function PickPage() {
   // 고르기는 항상 개인용이다(2026-11-27 사용자). 150달러는 알리기만 한다(결제는 사람이 앱에서 한다)
   const notices = pick && est ? spendNotices(est) : [];
 
+  async function saveChoice(c: Candidate, choice: Choice) {
+    setChoices((old) => ({ ...old, [c.id]: choice }));
+    nextRef.current[c.id] = choice;
+    if (savingRef.current.has(c.id)) return; // 보내는 중이면 끝난 뒤에 마지막 값을 보낸다
+    savingRef.current.add(c.id);
+    savedRef.current[c.id] = { option: c.chosen_option, qty: String(c.chosen_qty || 1) };
+    // 목록을 다시 읽는 동안 바꾼 값도 여기서 이어 보낸다. 마지막 확인 뒤에는 await 없이 savingRef를 푼다
+    for (;;) {
+      try {
+        for (let next = nextRef.current[c.id]; next; next = nextRef.current[c.id]) {
+          delete nextRef.current[c.id];
+          const saved = await pddApi.patchCandidate(c.id, { chosen_option: next.option, chosen_qty: Number(next.qty) });
+          savedRef.current[c.id] = next;
+          setState(
+            (s) =>
+              s?.pick
+                ? { ...s, pick: { ...s.pick, candidates: s.pick.candidates.map((x) => (x.id === saved.id ? saved : x)) } }
+                : s,
+          );
+        }
+        if (state?.wish_job) await load(); // 찜 결과의 합계도 새 수량으로
+        if (!nextRef.current[c.id]) break;
+      } catch (e) {
+        delete nextRef.current[c.id];
+        const s = await load();
+        if (nextRef.current[c.id]) continue; // 읽는 동안 또 바꿨으면 되돌리지 않고 그 값을 보낸다
+        // 화면을 저장된 값으로 되돌린다(새로 읽히면 서버 값)
+        const now = s?.pick?.candidates.find((x) => x.id === c.id);
+        const back = now ? { option: now.chosen_option, qty: String(now.chosen_qty || 1) } : savedRef.current[c.id];
+        setChoices((old) => ({ ...old, [c.id]: back }));
+        setError(`색상·사이즈·수량을 저장하지 못했어요. ${e instanceof Error ? e.message : ""}`);
+        break;
+      }
+    }
+    savingRef.current.delete(c.id);
+  }
+
   async function startPick(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const count = Number(maxCount);
@@ -132,7 +185,7 @@ export default function PickPage() {
       }
       setEditingPrompt(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "시작하지 못했어요.");
+      await fail(e, "시작하지 못했어요.");
     } finally {
       setStarting(false);
     }
@@ -144,7 +197,7 @@ export default function PickPage() {
     try {
       setState(await pddApi.moreImages(pick.id));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "시작하지 못했어요.");
+      await fail(e, "시작하지 못했어요.");
     }
   }
 
@@ -156,7 +209,7 @@ export default function PickPage() {
       setSelected((old) => new Set([...old].filter((id) => !ids.includes(id))));
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "지우지 못했어요.");
+      await fail(e, "지우지 못했어요.");
     }
   }
 
@@ -168,7 +221,7 @@ export default function PickPage() {
       setDeleting(null);
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "지우지 못했어요.");
+      await fail(e, "지우지 못했어요.");
     }
   }
 
@@ -177,7 +230,7 @@ export default function PickPage() {
       await pddApi.patchCandidate(c.id, { status });
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "바꾸지 못했어요.");
+      await fail(e, "바꾸지 못했어요.");
     }
   }
 
@@ -187,7 +240,8 @@ export default function PickPage() {
     if (!c) return;
     // 누른 순간 새 창으로 연다(휴대폰은 '핀둬둬에서 여시겠습니까?' → 앱 상품 페이지)
     window.open(c.url, "_blank", "noopener");
-    pddApi.wishOpen(id).then(() => void load(), () => {});
+    // 실패해도(다른 휴대폰에서 바뀜 등) 목록은 새로 읽는다
+    pddApi.wishOpen(id).then(() => void load(), () => void load());
   }
 
   // [찜하러 가기]: 체크한 물건 목록 칸을 연다. 앱으로 여는 것은 목록의 [열기]로 하나씩(아무 순서나)
@@ -206,7 +260,7 @@ export default function PickPage() {
       setState(await pddApi.wishCheck(ids));
       setWishQueue(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "확인을 시작하지 못했어요.");
+      await fail(e, "확인을 시작하지 못했어요.");
     } finally {
       setSendingWish(false);
     }
@@ -424,7 +478,7 @@ export default function PickPage() {
                 checked={selected.has(c.id)}
                 choice={choices[c.id] ?? { option: "", qty: "1" }}
                 onCheck={(on) => toggle(c.id, on)}
-                onChoice={(choice) => setChoices((old) => ({ ...old, [c.id]: choice }))}
+                onChoice={(choice) => void saveChoice(c, choice)}
                 onDelete={() => void deleteMany([c.id])}
                 loadingImages={(state?.images_pending ?? []).includes(c.id)}
               />
@@ -474,7 +528,7 @@ export default function PickPage() {
 
       {pick && live.length > 0 && est && (
         <div className="sticky-actions">
-          {activeQueue && <WishSheet queue={activeQueue} candidates={live} onOpen={openInApp} />}
+          {activeQueue && <WishSheet queue={activeQueue} candidates={live} choices={choices} onOpen={openInApp} />}
           <div className="inner">
             <span>
               {chosen.length === 0 ? "살 물건을 체크해요" : `${chosen.length}개 · ¥${est.cny.toFixed(2)}`}

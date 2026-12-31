@@ -189,3 +189,73 @@ def test_delete_only_mine(ready, client):
     assert client.post("/api/picks/clear").json() == {"deleted": 0}
     with SessionLocal() as s:
         assert s.get(models.Candidate, cid).status == "new"
+
+
+# ---------------------------------------------------------------- 다시 고르기가 새 후보 없이 끝나면 되돌린다
+
+
+def statuses():
+    with SessionLocal() as s:
+        return {x.goods_id: x.status for x in s.query(models.Candidate).all()}
+
+
+def live_goods(client):
+    p = client.get("/api/picks/current").json()["pick"]
+    return [x["goods_id"] for x in p["candidates"] if x["status"] == "new"]
+
+
+def start_repick(client):
+    """1001은 사람이 빼고 1002는 지운 뒤, 1003을 남기고 다시 고른다(1004·1005는 다시 고르기가 뺀다)."""
+    c = first_pick(client)["candidates"]
+    client.patch(f"/api/picks/candidates/{c[0]['id']}", json={"status": "removed"})
+    client.delete(f"/api/candidates/{c[1]['id']}")
+    assert repick(client, [c[2]["id"]]).status_code == 201
+    return c
+
+
+@pytest.mark.parametrize(
+    "status,result",
+    [("failed", {}), ("needs_check", {}), ("done", {"candidates": []}), ("done", {"candidates": [goods(4)]})],
+)
+def test_repick_without_new_candidates_restores(ready, status, result):
+    start_repick(ready)
+    job = claim(ready)
+    url = f"/api/agent/jobs/{job['id']}/result"
+    assert ready.post(url, json={"status": status, "result": result}, headers=AGENT).status_code == 200
+    assert live_goods(ready) == ["1003", "1004", "1005"]
+    assert statuses()["1001"] == "removed" and statuses()["1002"] == "deleted"
+    # 결과가 두 번 와도 한 번만: 그 뒤에 사람이 뺀 것은 다시 살아나지 않는다
+    four = next(x for x in ready.get("/api/picks/current").json()["pick"]["candidates"] if x["goods_id"] == "1004")
+    ready.patch(f"/api/picks/candidates/{four['id']}", json={"status": "removed"})
+    ready.post(url, json={"status": status, "result": result}, headers=AGENT)
+    assert live_goods(ready) == ["1003", "1005"]
+
+
+def test_repick_cancelled_restores_once(ready):
+    start_repick(ready)
+    job_id = ready.get("/api/picks/current").json()["pick"]["job"]["id"]
+    assert ready.post(f"/api/jobs/{job_id}/cancel").status_code == 200
+    assert live_goods(ready) == ["1003", "1004", "1005"]
+    four = next(x for x in ready.get("/api/picks/current").json()["pick"]["candidates"] if x["goods_id"] == "1004")
+    ready.patch(f"/api/picks/candidates/{four['id']}", json={"status": "removed"})
+    assert live_goods(ready) == ["1003", "1005"]
+
+
+def test_repick_does_not_restore_bought(ready):
+    """다시 고르는 동안 가져오기가 산 물건으로 이은 것은 되돌리지 않는다."""
+    from app.pdd import wish
+
+    c = first_pick(ready)["candidates"]
+    ready.post("/api/picks/wish/open", json={"candidate_id": c[3]["id"]})
+    assert repick(ready, []).status_code == 201
+    with SessionLocal() as s:
+        owner = s.query(models.User).filter_by(username="mom").one()
+        o = models.Order(owner_id=owner.id, status="paid")
+        s.add(o)
+        s.flush()
+        assert wish.link_wished(s, owner.id, o, ["1004"]) == 1
+        s.commit()
+    job = claim(ready)
+    ready.post(f"/api/agent/jobs/{job['id']}/result", json={"status": "failed", "result": {}}, headers=AGENT)
+    assert live_goods(ready) == ["1001", "1002", "1003", "1005"]
+    assert statuses()["1004"] == "ordered"

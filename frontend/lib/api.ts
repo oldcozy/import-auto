@@ -7,12 +7,21 @@ export class ApiError extends Error {
   }
 }
 
+const OFFLINE = "연결이 끊겼어요. 잠시 뒤 다시 해 주세요.";
+
+/** 끊기면 브라우저의 영어 오류("Failed to fetch") 대신 우리말로. status 0 */
+function online<T>(promise: Promise<T>): Promise<T> {
+  return promise.catch(() => {
+    throw new ApiError(OFFLINE, 0);
+  });
+}
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  const response = await fetch(path, { ...init, headers, credentials: "same-origin", cache: "no-store" });
+  const response = await online(fetch(path, { ...init, headers, credentials: "same-origin", cache: "no-store" }));
   if (response.status === 401 && typeof window !== "undefined" && !path.startsWith("/api/login")) {
     window.location.replace(`/login?next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
   }
@@ -29,12 +38,12 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   }
   if (response.status === 204) return undefined as T;
   const type = response.headers.get("Content-Type") ?? "";
-  return (type.includes("application/json") ? response.json() : response.blob()) as Promise<T>;
+  return online(type.includes("application/json") ? response.json() : response.blob()) as Promise<T>;
 }
 
 /** 파일 받기(엑셀 등). 서버가 준 파일 이름을 쓴다. */
 export async function download(path: string, init: RequestInit = {}, fallbackName = "download") {
-  const response = await fetch(path, { ...init, credentials: "same-origin", cache: "no-store" });
+  const response = await online(fetch(path, { ...init, credentials: "same-origin", cache: "no-store" }));
   if (!response.ok) {
     let message = "파일을 만들지 못했어요.";
     try {
@@ -48,7 +57,7 @@ export async function download(path: string, init: RequestInit = {}, fallbackNam
   const disposition = response.headers.get("Content-Disposition") ?? "";
   const match = /filename\*=UTF-8''([^;]+)|filename="?([^";]+)"?/i.exec(disposition);
   const name = match ? decodeURIComponent(match[1] ?? match[2]) : fallbackName;
-  const url = URL.createObjectURL(await response.blob());
+  const url = URL.createObjectURL(await online(response.blob()));
   const a = document.createElement("a");
   a.href = url;
   a.download = name;

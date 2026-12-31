@@ -221,3 +221,23 @@ def test_wish_url_follows_logged_in_home(monkeypatch, tmp_path):
     monkeypatch.delenv("PDD_HOME")
     monkeypatch.setenv("PDD_HOME", "")
     assert pdd_jobs._home("https://evil.example.com") == pdd_jobs.DEFAULT_HOME
+
+
+def test_wish_summary_drops_bought_and_follows_qty(ready, sent):
+    """찜 확인 뒤에 산 것은 합계에서 빠지고, 바꾼 수량은 합계·150달러 안내에 들어간다."""
+    cands = picked(ready, [goods(1), goods(2)])
+    ids = [c["id"] for c in cands]
+    wish_check(ready, ids, [wl(1, "20"), wl(2, "30")])
+    ready.patch(f"/api/picks/candidates/{ids[1]}", json={"chosen_qty": 50})
+    r = ready.get("/api/picks/current").json()["wish_job"]["result"]
+    assert (r["wished"], r["total_cny"], r["over_limit"]) == (2, "1520.00", True)
+    with SessionLocal() as s:
+        c = s.get(models.Candidate, ids[1])
+        c.status = "ordered"
+        s.commit()
+    r = ready.get("/api/picks/current").json()["wish_job"]["result"]
+    assert (r["checked"], r["wished"], r["total_cny"], r["over_limit"]) == (1, 1, "20.00", False)
+    with SessionLocal() as s:
+        s.get(models.Candidate, ids[0]).status = "ordered"
+        s.commit()
+    assert ready.get("/api/picks/current").json()["wish_job"]["result"]["wished"] == 0

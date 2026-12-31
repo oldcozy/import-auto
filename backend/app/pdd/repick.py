@@ -5,6 +5,7 @@
   - 체크한 후보(keep)는 남기고, 체크하지 않은 new 후보는 removed로 바꾼다(되살리기 가능).
   - 새 pdd_pick은 (최대 개수 - 남긴 수)만큼 고른다. 이미 본 상품(내 후보 전부: 남김·뺌·지움·주문됨, 최근 결제한 상품)의
     goods_id를 payload exclude_goods_ids로 넘기고, 결과에서도 서버가 거른다.
+  - 실패·확인 필요·취소로 끝나거나 새 후보가 없으면 이번에 뺀 후보를 되돌린다.
   - 목록은 하나: 남긴 후보를 새 고르기로 옮긴다(id가 앞이라 위에 보인다).
 삭제
 - DELETE /api/candidates/{id}, POST /api/candidates/delete {ids}, POST /api/picks/clear
@@ -86,12 +87,14 @@ def repick(body: RepickIn, user: models.User = Depends(current_user), session: S
     if new_count < 1:
         raise HTTPException(400, "남긴 물건이 최대 개수만큼이에요. 최대 개수를 늘리거나 체크를 줄여 주세요.")
 
-    # 체크하지 않은 new 후보는 뺀다(되살리기 가능)
+    # 체크하지 않은 new 후보는 뺀다(되살리기 가능). 새로 고른 것 없이 끝나면 pick.restore_repicked가 되돌린다
+    removed_ids: list[int] = []
     for c in session.scalars(
         select(models.Candidate).where(models.Candidate.owner_id == user.id, models.Candidate.status == "new")
     ):
         if c.id not in keep_ids:
             c.status = "removed"
+            removed_ids.append(c.id)
     exclude = exclude_goods_ids(session, user)
 
     settings = pick.get_settings(session, user)
@@ -111,6 +114,7 @@ def repick(body: RepickIn, user: models.User = Depends(current_user), session: S
             "prompt": prompt,
             "max_count": new_count,
             "exclude_goods_ids": exclude,
+            pick.REPICK_REMOVED: removed_ids,
         },
     )
     new_pick.job_id = job.id

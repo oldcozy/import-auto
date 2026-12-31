@@ -19,7 +19,7 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app import models
@@ -192,7 +192,23 @@ def latest_wish(session: Session, user: models.User) -> dict:
         .order_by(models.Job.id.desc())
         .limit(1)
     )
-    return {"wish_job": common.job_view(jobs.job_out(job), user) if job else None}
+    if job is None:
+        return {"wish_job": None}
+    out = jobs.job_out(job)
+    if job.status == "done" and out["result"].get("stage") == "wish_checked":
+        # 산 것·뺀 것·지운 것은 안내와 합계에서 빼고, 수량은 지금 값으로 다시 센다
+        ids = jobs.loads(job.payload).get("candidate_ids") or []
+        cands = session.scalars(
+            select(models.Candidate)
+            .where(
+                models.Candidate.owner_id == user.id,
+                models.Candidate.id.in_(ids),
+                models.Candidate.status == "new",
+            )
+            .order_by(models.Candidate.id)
+        ).all()
+        out["result"] = {**out["result"], **summary_of(cands)}
+    return {"wish_job": common.job_view(out, user)}
 
 
 pick.state_extras.append(latest_wish)
@@ -207,10 +223,21 @@ def link_wished(session: Session, owner_id: int, order: models.Order, goods_ids:
     wanted = {g for g in goods_ids if g}
     if not wanted or order.id is None:
         return 0
+    # 다시 고르는 동안 잠깐 빠진 후보도 산 것이면 잇는다(고르기가 실패해도 다시 목록에 나오지 않게)
+    repicking: set[int] = set()
+    for payload in session.scalars(
+        select(models.Job.payload).where(
+            models.Job.owner_id == owner_id, models.Job.kind == pick.PICK_KIND, models.Job.status.in_(jobs.ACTIVE)
+        )
+    ):
+        repicking.update(jobs.loads(payload).get(pick.REPICK_REMOVED, []))
     rows = session.scalars(
         select(models.Candidate).where(
             models.Candidate.owner_id == owner_id,
-            models.Candidate.status == "new",
+            or_(
+                models.Candidate.status == "new",
+                and_(models.Candidate.status == "removed", models.Candidate.id.in_(repicking)),
+            ),
             models.Candidate.order_id.is_(None),
             models.Candidate.wish_status.in_(("wished", "opened")),
             models.Candidate.goods_id.in_(wanted),
