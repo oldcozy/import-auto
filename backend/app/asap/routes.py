@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session, selectinload
 from app import models
 from app.agent import hold, jobs
 from app.agent.routes import agent_state, require_agent
-from app import notify
+from app import notify, told
 from app.asap import match, service, status, todo, upload
 from app.asap.excel import ExcelError
 from app.asap.rules import SHIP_INCHEON, SHIP_METHODS, SHIP_PYEONGTAEK, Purpose, check_personal_customs_no
@@ -296,7 +296,6 @@ def _upload_block(
     return ""
 
 
-_told: dict[str, float] = {}
 TELL_ADMIN_HOURS = 12
 
 
@@ -305,9 +304,10 @@ def _tell_admins_once(session: Session, key: str, title: str, body: str) -> None
     import time
 
     now = time.time()
-    if now - _told.get(key, 0) < TELL_ADMIN_HOURS * 3600:
+    last = told.at(key)
+    if last is not None and now - last < TELL_ADMIN_HOURS * 3600:
         return
-    _told[key] = now
+    told.mark(key, now)
     notify.notify_admins(session, title, body, "/")
 
 
