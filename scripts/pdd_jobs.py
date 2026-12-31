@@ -426,7 +426,7 @@ async function tell(base, gate) {
   const { pick, ...seen } = await look(gate);
   const line = { ...base, ...seen };
   say(line);
-  if (!pick) return line;
+  if (!pick || P.image === false) return line;
   const image = await within(15000, shoot(pick), "");
   if (image) say({ stage: "qr_image", size: image.length, image });
   say(line);
@@ -507,8 +507,9 @@ def _look_script(body: str, **params) -> str:
     return head + _LOOK_JS + body
 
 
-def check_script(needle: str = "") -> str:
-    return _look_script(_CHECK_JS, hosts=list(PDD_HOSTS), needle=needle)
+def check_script(needle: str = "", image: bool = True) -> str:
+    """image=False면 QR 그림 없이 상태만 읽는다."""
+    return _look_script(_CHECK_JS, hosts=list(PDD_HOSTS), needle=needle, image=image)
 
 
 class QrRelay:
@@ -595,15 +596,18 @@ def wait_for_check(ctx, check_text: str = "", job: dict | None = None) -> dict:
     if relay:
         relay.tell("loading")
     pause = min(CHECK_FIRST_S, CHECK_POLL_S)
+    with_image = True
     while True:
         time.sleep(pause)
         pause = CHECK_POLL_S
         try:
-            out = screen_output(ctx.aside_repl(check_script(needle), timeout_s=60), "check")
+            out = screen_output(ctx.aside_repl(check_script(needle, with_image), timeout_s=60), "check")
         except Exception:  # 읽기 실패(시간 초과 등)는 '모름'으로 센다
             out = {}
         state = out.get("state")
         last = {"state": state if state in ("clear", "blocked", "no_tab") else "error"}
+        # 그림이 커서 출력이 통째로 사라졌을 수 있다. 못 읽었으면 바로 다음은 상태만 읽고, 읽히면 그다음부터 다시 그림도 읽는다
+        with_image = last["state"] != "error"
         if isinstance(out.get("path"), str) and out["path"]:
             last["path"] = out["path"][:60]
         if last["state"] == "clear":

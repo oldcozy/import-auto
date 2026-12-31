@@ -641,7 +641,7 @@ const page = {
   evaluate: async (fn, arg) => eval(`(${fn})`)(arg),
   locator: () => ({ innerText: async () => tab.text }),
   waitForLoadState: async () => {},
-  screenshot: async () => Buffer.from(tab.shot || "png"),
+  screenshot: async () => Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), Buffer.from(tab.shot || "")]),
   getByText: (text) => {
     const all = tab.els.filter((e) => e.text === text);
     return {
@@ -753,7 +753,7 @@ def look(monkeypatch, view: dict) -> dict:
 def test_what_the_screen_is(monkeypatch, text, els, kind, expired):
     out = look(monkeypatch, tab(text, *els))
     assert (out["state"], out["kind"], out["expired"]) == ("blocked", kind, expired)
-    image = base64.b64encode(SHOT.encode()).decode() if kind == "qr" and not expired else None
+    image = b64(PNG + SHOT.encode()) if kind == "qr" and not expired else None
     assert out.get("image") == image
 
 
@@ -838,7 +838,7 @@ def test_cut_image_does_not_end_waiting(monkeypatch, cut):
     assert out["state"] == "blocked" and out["path"] == "/psnl_verification.html"
     assert clock[0] >= pdd_jobs.CHECK_WAIT_S
     images = [b["image"] for b in ctx.api.sent if b.get("image")]
-    assert images == ([base64.b64encode(SHOT.encode()).decode()] if cut == "온전함" else [])  # 깨진 그림은 보내지 않는다
+    assert images == ([b64(PNG + SHOT.encode())] if cut == "온전함" else [])  # 깨진 그림은 보내지 않는다
 
 
 @needs_node
@@ -848,6 +848,74 @@ def test_cut_image_keeps_what_was_seen(monkeypatch, cut):
     Browser(monkeypatch, page_view := tab("扫码登录", QR), cut=CUTS[cut])
     out = pdd_jobs.qr_look(context())
     assert (out["state"], out["kind"], out["target"]) == ("blocked", "qr", page_view["targetId"]) and "image" not in out
+
+
+@needs_node
+@pytest.mark.parametrize("lost", ["", "timeout"])
+def test_waiting_goes_on_when_image_loses_whole_output(monkeypatch, lost):
+    """그림이 너무 커서 출력이 통째로 사라져도, 다음에는 상태만 읽어 10분을 다 기다린다."""
+    clock = fake_clock(monkeypatch)
+    ctx = context()
+    reads = []
+
+    def cut(text):
+        reads.append("qr_image" in text)
+        if reads[-1] and lost:
+            raise subprocess.TimeoutExpired(["aside"], 60)
+        return "" if reads[-1] else text
+
+    Browser(monkeypatch, tab("安全验证 扫码", QR, url=CHECK), cut=cut)
+    pdd_jobs.wait_for_check(ctx, "", {"id": 1})
+    assert clock[0] >= pdd_jobs.CHECK_WAIT_S
+    assert reads[:6] == [True, False, True, False, True, False]  # 실패한 바로 다음만 그림 없이
+    assert "unknown" in [b["state"] for b in ctx.api.sent]       # 그림을 끝내 못 보내면 노트북에서 보라고 알린다
+
+
+@needs_node
+def test_image_is_sent_again_after_one_lost_read(monkeypatch):
+    fake_clock(monkeypatch)
+    monkeypatch.setattr(pdd_jobs, "CHECK_WAIT_S", 90)
+    ctx = context()
+    reads = []
+    Browser(monkeypatch, tab("安全验证 扫码", QR, url=CHECK),
+            cut=lambda text: reads.append("qr_image" in text) or ("" if len(reads) == 1 else text))
+    pdd_jobs.wait_for_check(ctx, "", {"id": 1})
+    assert reads[:4] == [True, False, True, True]
+    assert [b["state"] for b in ctx.api.sent][:2] == ["loading", "qr"] and "image" in ctx.api.sent[1]
+
+
+@needs_node
+def test_three_lost_reads_still_end_waiting(monkeypatch):
+    """그림 없이 읽어도 안 되면 전처럼 세 번 만에 그만둔다."""
+    fake_clock(monkeypatch)
+    browser = Browser(monkeypatch, tab("安全验证 扫码", QR, url=CHECK), cut=lambda text: "")
+    assert pdd_jobs.wait_for_check(context(), "", {"id": 1})["state"] == "error"
+    assert browser.steps.count("check") == pdd_jobs.CHECK_MISSES
+
+
+@needs_node
+def test_used_up_refresh_reaches_admin_screen(admin, monkeypatch):
+    """새로 고침을 다 쓴 상태가 연결기 → 서버 → 관리자 화면 API까지 간다. 사람이 새로 고치면 새 QR이 보이고 풀린다."""
+    fake_clock(monkeypatch)
+    monkeypatch.setattr(pdd_jobs, "CHECK_WAIT_S", 150)
+    job_id = add_job("pdd_pick", "running")
+    ctx = context()
+    ctx.api = ServerApi(admin)
+    shown = []
+
+    def scene(step):
+        if step == "check":
+            view = admin.get("/api/pdd-login").json()
+            shown.append((view["state"], view["by_hand"]))
+        if len(shown) > 6:
+            return tab("安全验证 扫码", QR, url=CHECK)
+        return tab("安全验证 二维码已失效", QR, el("a", text="点击刷新"), url=CHECK)
+
+    browser = Browser(monkeypatch, scene)
+    pdd_jobs.wait_for_check(ctx, "", {"id": job_id})
+    assert len(browser.clicks) == 3
+    assert shown[:5] == [("loading", False), ("expired", False), ("expired", False), ("expired", False), ("expired", True)]
+    assert shown[7] == ("qr", False)
 
 
 def test_cut_json_still_gives_state():
