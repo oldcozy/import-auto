@@ -343,20 +343,6 @@ def _mark_edited(order: models.Order, before: dict, old_items: list) -> None:
             item.ai_filled = "[]"
 
 
-@router.post("/orders/{order_id}/confirm-ai")
-def confirm_ai(order_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
-    """[확인했어요]: AI가 채운 칸을 사람이 확인했다. 그 칸은 사람이 고친 칸처럼 다룬다(가져오기가 덮어쓰지 않음)."""
-    order = _get_own(session, user, order_id)
-    for item in order.items:
-        ai = _load_list(item.ai_filled)
-        if ai:
-            item.edited_fields = _dump_list(_load_list(item.edited_fields) + ai)
-            item.ai_filled = "[]"
-    session.commit()
-    session.expire_all()
-    return _order_out(_get_own(session, user, order_id))
-
-
 @router.put("/orders/{order_id}")
 def update_order(
     order_id: int,

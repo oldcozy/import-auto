@@ -8,7 +8,7 @@ import pytest
 from app import models
 from app.agent import routes as agent_routes
 from app.db import SessionLocal
-from tests.conftest import login, make_user
+from tests.conftest import make_user
 from tests.test_pdd_pick import AGENT, set_profile
 
 
@@ -252,7 +252,7 @@ def test_other_account_orders_untouched(ready, client):
         assert theirs.tracking_no == ""
 
 
-# ---------------------------------------------------------------- 사람이 고치기·확인
+# ---------------------------------------------------------------- 사람이 고치기
 
 
 def test_editing_ai_field_confirms_it(ready):
@@ -271,27 +271,6 @@ def test_editing_ai_field_confirms_it(ready):
         it = s.get(models.Order, o["id"]).items[0]
         assert "name_en" in json.loads(it.edited_fields)
         assert "hs_no" not in json.loads(it.edited_fields)
-
-
-def test_confirm_ai_api_still_works(ready):
-    # 화면의 [확인했어요]는 없앴다(2026-11-29 사용자: 자동으로 채운 칸은 따로 확인하지 않음). API는 남아 있다.
-    job = start_and_claim(ready)
-    send_orders(ready, job, [pdd_order()])
-    order_id = orders(ready)["261127-000000000000001"]["id"]
-    got = ready.post(f"/api/orders/{order_id}/confirm-ai").json()
-    assert got["needs_review"] is False and got["items"][0]["ai_filled"] == []
-    with SessionLocal() as s:
-        assert json.loads(s.get(models.Order, order_id).items[0].edited_fields) == ["hs_no", "name_en"]
-
-
-def test_confirm_ai_other_account_404(ready, client):
-    job = start_and_claim(ready)
-    send_orders(ready, job, [pdd_order()])
-    order_id = orders(ready)["261127-000000000000001"]["id"]
-    make_user("me")
-    client.cookies.clear()
-    login(client, "me")
-    assert client.post(f"/api/orders/{order_id}/confirm-ai").status_code == 404
 
 
 def test_manual_order_source(ready):
