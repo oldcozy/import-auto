@@ -21,6 +21,13 @@ from app import models
 from app.config import get_settings
 
 logger = logging.getLogger("app")
+# 보낸 결과 한 줄(수만). 운영의 uvicorn은 "app" 기록을 경고부터 보이므로 이 기록만 INFO 출력 자리를 따로 둔다
+sent_logger = logging.getLogger("app.push")
+sent_logger.setLevel(logging.INFO)
+if not sent_logger.handlers:
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(levelname)s [%(name)s] %(message)s"))
+    sent_logger.addHandler(_handler)
 _sent_for_tests: list[dict] = []  # 테스트에서 보낸 알림을 확인하려고 남긴다(키가 없을 때만)
 
 
@@ -49,8 +56,8 @@ def _send_one(sub: models.PushSubscription, payload: dict) -> str:
             return "gone"
         logger.warning("알림을 보내지 못했어요(%s)", status)
         return "error"
-    except Exception:  # 네트워크 등
-        logger.warning("알림을 보내지 못했어요", exc_info=True)
+    except Exception as e:  # 네트워크 등. 오류 글에는 기기 주소가 들어 있을 수 있어 종류만 남긴다
+        logger.warning("알림을 보내지 못했어요(%s)", type(e).__name__)
         return "error"
 
 
@@ -62,15 +69,16 @@ def notify(session: Session, user: models.User | int, title: str, body: str = ""
         _sent_for_tests.append({"user_id": user_id, **payload})
         return 0
     subs = session.scalars(select(models.PushSubscription).where(models.PushSubscription.user_id == user_id)).all()
-    sent = 0
+    counts = {"ok": 0, "gone": 0, "error": 0}
     for sub in subs:
         result = _send_one(sub, payload)
-        if result == "ok":
-            sent += 1
-        elif result == "gone":
+        counts[result] += 1
+        if result == "gone":
             session.delete(sub)
     session.flush()
-    return sent
+    if subs:
+        sent_logger.info("알림 보냄: 기기 %d, 성공 %d, 만료 %d, 실패 %d", len(subs), counts["ok"], counts["gone"], counts["error"])
+    return counts["ok"]
 
 
 def notify_admins(session: Session, title: str, body: str = "", url: str = "/") -> int:

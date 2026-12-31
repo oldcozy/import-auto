@@ -695,8 +695,8 @@ def handle_import_result(session: Session, job: models.Job, status: str, result:
     합치기는 receive_import에서 이미 했다."""
     auto = hold.is_auto(job)
     if status != "done":
-        if auto and result.get("need_admin"):
-            return  # 저절로 돈 일이 로그인·보안 확인에 걸리면 어머니가 할 일이 없다(관리자 알림은 jobs가 보냄)
+        if auto:
+            return  # 저절로 돈 일은 어머니가 할 일이 없다(실패·확인 필요의 관리자 알림은 jobs가 보냄)
         stopped(session, job, status, result, "가져오기", "/orders?filter=all")
         return
     mark_no_tracking(session, job)

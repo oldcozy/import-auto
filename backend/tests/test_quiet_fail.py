@@ -236,6 +236,66 @@ def test_upload_failure_mom_plain_admin_raw(ready, notes, result):
     assert "시험 원문" in son["body"]
 
 
+# ---------------------------------------------------------------- 3-1. 가져오기: 누구에게 알림이 가는가 (이슈 #69)
+
+MOM_STOPPED = "가져오기가 멈췄어요"
+CHECK_TITLE = "확인이 필요한 작업이 있어요"
+# (결과, 상태, 사람이 눌렀을 때 주인 알림, 저절로/사람 관리자 알림)
+IMPORT_CASES = {
+    "failed": ({"stage": "repl_error"}, "failed", MOM_STOPPED, "산 물건 가져오기에 실패했어요", MOM_STOPPED),
+    "needs_check": ({}, "needs_check", "가져오기 확인이 필요해요", CHECK_TITLE, CHECK_TITLE),
+    "login": ({"stage": "login", "need_admin": True}, "failed", MOM_STOPPED, CHECK_TITLE, CHECK_TITLE),
+    "signal_lost": (None, "needs_check", "가져오기 확인이 필요해요", CHECK_TITLE, CHECK_TITLE),
+}
+
+
+def end_import(client, is_auto: bool, result: dict | None, status_: str, owner: str = "mom") -> None:
+    """result=None이면 신호가 끊겨 mark_stale이 닫는다."""
+    job_id = add("pdd_import", username=owner, payload=hold.auto_mark(is_auto))
+    assert claim(client, kinds=["pdd_import"])["id"] == job_id
+    if result is None:
+        with SessionLocal() as s:
+            s.get(models.Job, job_id).claimed_at -= timedelta(minutes=jobs.STALE_MINUTES + 1)
+            s.commit()
+            assert jobs.mark_stale(s) == 1
+            s.commit()
+    else:
+        send(client, job_id, result, status_)
+
+
+@pytest.mark.parametrize("case", IMPORT_CASES)
+@pytest.mark.parametrize("is_auto", [True, False])
+def test_who_hears_of_a_stopped_import(client, user, notes, is_auto, case):
+    from tests.test_pdd_pick import set_profile
+
+    set_profile("mom")
+    result, status_, mom, auto_admin, person_admin = IMPORT_CASES[case]
+    end_import(client, is_auto, result, status_)
+    assert [n["title"] for n in who("mom", notes)] == ([] if is_auto else [mom])
+    assert [n["title"] for n in who("son", notes)] == [auto_admin if is_auto else person_admin]
+
+
+@pytest.mark.parametrize("case", IMPORT_CASES)
+def test_admins_own_auto_import_tells_once(client, notes, case):
+    from tests.test_pdd_pick import set_profile
+
+    set_profile("son")
+    result, status_, _, admin, _ = IMPORT_CASES[case]
+    end_import(client, True, result, status_, owner="son")
+    assert [n["title"] for n in who("son", notes)] == [admin]
+
+
+def test_failed_auto_import_goes_to_admin_once_a_day(client, user, notes):
+    from tests.test_pdd_pick import set_profile
+
+    set_profile("mom")
+    for _ in range(2):
+        end_import(client, True, {"stage": "repl_error"}, "failed")
+    assert len(who("son", notes)) == 1 and who("mom", notes) == []
+    end_import(client, False, {"stage": "repl_error"}, "failed")  # 사람이 누른 것은 지금처럼 매번
+    assert len(who("son", notes)) == 2 and len(who("mom", notes)) == 1
+
+
 # ---------------------------------------------------------------- 4. 마지막 확인
 
 
