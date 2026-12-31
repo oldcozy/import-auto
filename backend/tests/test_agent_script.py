@@ -196,3 +196,107 @@ def test_run_agent_cmd_sets_pid_file_and_stops_on_superseded():
     cmd = (SCRIPT.parent / "server" / "run_agent.cmd").read_text(encoding="utf-8")
     assert r"set AGENT_PID_FILE=%ProgramData%\infra-deploy\ruda-agent.pid" in cmd
     assert "if %errorlevel%==3 (" in cmd and "exit /b 0" in cmd
+
+
+# 시간이 넘은 Aside 세션 멈추기. 가짜 aside는 부른 인자를 calls.jsonl에 적고, 지시문(JSON)대로 출력하고 끝낸다
+STOP_ASIDE = """
+import json, sys, time
+from pathlib import Path
+with Path(__file__).with_name("calls.jsonl").open("a", encoding="utf-8") as f:
+    f.write(json.dumps(sys.argv[1:]) + "\\n")
+if sys.argv[1] == "session":
+    sys.exit(int(Path(__file__).with_name("stop_code").read_text()))
+plan = json.loads(sys.stdin.read() if sys.argv[1] == "repl" else sys.argv[-1])
+sys.stdout.write(plan.get("out", ""))
+sys.stderr.write(plan.get("err", ""))
+sys.stdout.flush()
+sys.stderr.flush()
+time.sleep(plan.get("sleep", 0))
+sys.exit(plan.get("code", 0))
+"""
+
+TIMED_OUT = json.dumps({"session": {"id": "sess-123"}, "outcome": "timed_out", "answer": "비밀 답"})
+
+
+@pytest.fixture
+def stop_aside(tmp_path):
+    path = tmp_path / "stop_aside.py"
+    path.write_text(STOP_ASIDE, encoding="utf-8")
+    (tmp_path / "stop_code").write_text("0")
+
+    def calls():
+        lines = (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()
+        return [argv for argv in map(json.loads, lines) if argv[0] == "session"]
+
+    ctx = agent.Context(FakeApi(), job(), tmp_path, f"{sys.executable} {path}")
+    return ctx, calls, tmp_path
+
+
+@pytest.mark.parametrize("stop_code, word", [(0, "멈췄어요"), (1, "멈추지 못했어요")])
+def test_aside_timed_out_stops_that_session_once(stop_aside, capsys, stop_code, word):
+    ctx, calls, tmp = stop_aside
+    (tmp / "stop_code").write_text(str(stop_code))
+    run = ctx.aside_exec(json.dumps({"out": TIMED_OUT, "code": 1}), timeout="5m")
+    assert (run.code, run.stdout) == (1, TIMED_OUT)  # 멈추기가 실패해도 결과는 그대로
+    assert calls() == [["session", "stop", "sess-123"]]
+    out = capsys.readouterr().out
+    assert f"{word}: sess-123" in out and "비밀 답" not in out
+
+
+@pytest.mark.parametrize("error", [OSError("없음"), agent.subprocess.TimeoutExpired("aside", 20)])
+def test_stop_error_keeps_the_result(stop_aside, monkeypatch, error):
+    ctx, _, _ = stop_aside
+    real = agent.subprocess.run
+
+    def run(cmd, **kwargs):
+        if "session" in cmd:
+            assert kwargs["timeout"] == agent.STOP_TIMEOUT_S
+            raise error
+        return real(cmd, **kwargs)
+
+    monkeypatch.setattr(agent.subprocess, "run", run)
+    assert ctx.aside_exec(json.dumps({"out": TIMED_OUT, "code": 1})).stdout == TIMED_OUT
+
+
+@pytest.mark.parametrize(
+    "err, stopped",
+    [
+        ("Session ID: sess-123\n지시문\n", [["session", "stop", "sess-123"]]),
+        ("session: sess-123\nsession: sess-123\n", [["session", "stop", "sess-123"]]),
+        ("", []),
+        ("opened session sess-123 for you\n", []),  # 모르는 모양
+        ("session: sess-123\nsession: sess-999\n", []),  # 어느 것인지 모름
+        ("session id: --all\n", []),
+    ],
+)
+def test_our_timeout_stops_only_a_clearly_named_session(stop_aside, monkeypatch, capsys, err, stopped):
+    ctx, calls, tmp = stop_aside
+    real = agent.subprocess.run
+
+    def run(cmd, **kwargs):
+        if "exec" in cmd:
+            kwargs["timeout"] = 3  # 실제 제한(분)을 기다리지 않게
+        return real(cmd, **kwargs)
+
+    monkeypatch.setattr(agent.subprocess, "run", run)
+    with pytest.raises(agent.subprocess.TimeoutExpired):
+        ctx.aside_exec(json.dumps({"err": err, "sleep": 30}))
+    assert calls() == stopped
+    assert "지시문" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "outcome, code, timeout",
+    [("completed", 0, "5m"), ("error", 1, "5m"), ("timed_out", 1, None)],
+)
+def test_no_stop_for_other_outcomes(stop_aside, outcome, code, timeout):
+    ctx, calls, _ = stop_aside
+    out = json.dumps({"session": {"id": "sess-123"}, "outcome": outcome})
+    ctx.aside_exec(json.dumps({"out": out, "code": code}), timeout=timeout)
+    assert calls() == []
+
+
+def test_repl_never_stops_a_session(stop_aside):
+    ctx, calls, _ = stop_aside
+    ctx.aside_repl(json.dumps({"out": TIMED_OUT, "code": 1}))
+    assert calls() == []
