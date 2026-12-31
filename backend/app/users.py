@@ -2,6 +2,7 @@
 
     python -m app.users create --username mom --display-name 엄마 [--admin]
     python -m app.users passwd --username mom
+    python -m app.users rename --username <옛 아이디> --new-username <새 아이디> [--display-name <이름>]
 
 비밀번호는 명령이 직접 묻는다(명령줄·로그에 남기지 않는다).
 """
@@ -14,6 +15,7 @@ import secrets
 import sys
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app import models
@@ -21,6 +23,8 @@ from app import models
 _N, _R, _P = 2**14, 8, 1
 _DUMMY_HASH: str | None = None
 MIN_PASSWORD = 1  # 길이 제한 없음(2026-11-29 사용자), 빈 값만 막는다
+NAME_MAX = 50  # DB 칸(models.User)과 로그인 화면 입력칸의 길이. auth.USERNAME_MAX(서버가 받는 길이)보다 짧다
+TAKEN = "이미 있는 아이디예요"
 
 
 def hash_password(password: str) -> str:
@@ -58,14 +62,24 @@ def count_users(session: Session) -> int:
     return session.scalar(select(func.count()).select_from(models.User)) or 0
 
 
-def create_user(session: Session, username: str, password: str, display_name: str = "", is_admin: bool = False):
+def clean_username(username: str) -> str:
+    """저장하고 찾을 때 쓰는 모양. 로그인(auth.login)도 똑같이 다듬는다."""
     username = username.strip().lower()
     if not username:
         raise ValueError("아이디가 비어 있어요")
+    return username
+
+
+def _find(session: Session, username: str) -> models.User | None:
+    return session.scalar(select(models.User).where(models.User.username == username))
+
+
+def create_user(session: Session, username: str, password: str, display_name: str = "", is_admin: bool = False):
+    username = clean_username(username)
     if len(password) < MIN_PASSWORD:
         raise ValueError("비밀번호를 적어 주세요")
-    if session.scalar(select(models.User).where(models.User.username == username)):
-        raise ValueError("이미 있는 아이디예요")
+    if _find(session, username):
+        raise ValueError(TAKEN)
     user = models.User(
         username=username,
         display_name=display_name or username,
@@ -74,6 +88,33 @@ def create_user(session: Session, username: str, password: str, display_name: st
     )
     session.add(user)
     session.commit()
+    return user
+
+
+def rename_user(session: Session, username: str, new_username: str, display_name: str = "") -> models.User:
+    """아이디만 바꾼다. 쿠키와 주문·알림 기기는 users.id로 이어져 그대로다. 안 되면 ValueError(아무것도 안 바뀜)."""
+    old, new, display_name = clean_username(username), clean_username(new_username), display_name.strip()
+    user = _find(session, old)
+    if not user:
+        raise ValueError("그런 아이디가 없어요")
+    if new == old:
+        raise ValueError("지금과 같은 아이디예요")
+    if len(new) > NAME_MAX:
+        raise ValueError(f"아이디가 너무 길어요({NAME_MAX}자까지)")
+    if len(display_name) > NAME_MAX:
+        raise ValueError(f"표시 이름이 너무 길어요({NAME_MAX}자까지)")
+    if _find(session, new):  # 사용 중지 계정도 센다
+        raise ValueError(TAKEN)
+    if display_name:
+        user.display_name = display_name
+    elif user.display_name == old:  # 만들 때 이름을 안 적은 계정. 두면 옛 아이디가 화면과 알림에 남는다
+        user.display_name = new
+    user.username = new
+    try:
+        session.commit()
+    except IntegrityError as e:  # 확인한 뒤 저장하기 전에 같은 아이디가 생김
+        session.rollback()
+        raise ValueError(TAKEN) from e
     return user
 
 
@@ -98,6 +139,10 @@ def main(argv: list[str] | None = None) -> None:
     prof = sub.add_parser("set-profile", help="이 계정의 Aside 브라우저 프로필 id(aside host profiles로 확인)")
     prof.add_argument("--username", required=True)
     prof.add_argument("--profile", required=True, help="빈 값이면 지운다")
+    rename = sub.add_parser("rename", help="있는 계정의 아이디만 바꾼다(주문·비밀번호·로그인한 기기는 그대로)")
+    rename.add_argument("--username", required=True, help="지금 아이디")
+    rename.add_argument("--new-username", required=True, help="새 아이디")
+    rename.add_argument("--display-name", default="", help="안 적으면 그대로 둔다(옛 아이디와 같으면 새 아이디로)")
     args = parser.parse_args(argv)
 
     init_db()
@@ -108,6 +153,13 @@ def main(argv: list[str] | None = None) -> None:
             except ValueError as e:
                 raise SystemExit(str(e)) from e
             print(f"만들었어요: {user.username}")
+        elif args.cmd == "rename":
+            try:
+                rename_user(session, args.username, args.new_username, args.display_name)
+            except ValueError as e:
+                raise SystemExit(str(e)) from e
+            # 아이디는 찍지 않는다(화면·기록에 남지 않게)
+            print("아이디를 바꿨어요. 다음 로그인부터 새 아이디를 쓰세요. 이미 로그인한 기기는 그대로예요")
         elif args.cmd == "set-profile":
             user = session.scalar(select(models.User).where(models.User.username == args.username.strip().lower()))
             if not user:
