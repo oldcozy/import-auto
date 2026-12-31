@@ -135,30 +135,35 @@ export default function PickPage() {
     if (savingRef.current.has(c.id)) return; // 보내는 중이면 끝난 뒤에 마지막 값을 보낸다
     savingRef.current.add(c.id);
     savedRef.current[c.id] = { option: c.chosen_option, qty: String(c.chosen_qty || 1) };
-    try {
-      for (let next = nextRef.current[c.id]; next; next = nextRef.current[c.id]) {
+    // 목록을 다시 읽는 동안 바꾼 값도 여기서 이어 보낸다. 마지막 확인 뒤에는 await 없이 savingRef를 푼다
+    for (;;) {
+      try {
+        for (let next = nextRef.current[c.id]; next; next = nextRef.current[c.id]) {
+          delete nextRef.current[c.id];
+          const saved = await pddApi.patchCandidate(c.id, { chosen_option: next.option, chosen_qty: Number(next.qty) });
+          savedRef.current[c.id] = next;
+          setState(
+            (s) =>
+              s?.pick
+                ? { ...s, pick: { ...s.pick, candidates: s.pick.candidates.map((x) => (x.id === saved.id ? saved : x)) } }
+                : s,
+          );
+        }
+        if (state?.wish_job) await load(); // 찜 결과의 합계도 새 수량으로
+        if (!nextRef.current[c.id]) break;
+      } catch (e) {
         delete nextRef.current[c.id];
-        const saved = await pddApi.patchCandidate(c.id, { chosen_option: next.option, chosen_qty: Number(next.qty) });
-        savedRef.current[c.id] = next;
-        setState(
-          (s) =>
-            s?.pick
-              ? { ...s, pick: { ...s.pick, candidates: s.pick.candidates.map((x) => (x.id === saved.id ? saved : x)) } }
-              : s,
-        );
+        const s = await load();
+        if (nextRef.current[c.id]) continue; // 읽는 동안 또 바꿨으면 되돌리지 않고 그 값을 보낸다
+        // 화면을 저장된 값으로 되돌린다(새로 읽히면 서버 값)
+        const now = s?.pick?.candidates.find((x) => x.id === c.id);
+        const back = now ? { option: now.chosen_option, qty: String(now.chosen_qty || 1) } : savedRef.current[c.id];
+        setChoices((old) => ({ ...old, [c.id]: back }));
+        setError(`색상·사이즈·수량을 저장하지 못했어요. ${e instanceof Error ? e.message : ""}`);
+        break;
       }
-      if (state?.wish_job) await load(); // 찜 결과의 합계도 새 수량으로
-    } catch (e) {
-      delete nextRef.current[c.id];
-      // 화면을 저장된 값으로 되돌린다(새로 읽히면 서버 값)
-      const s = await load();
-      const now = s?.pick?.candidates.find((x) => x.id === c.id);
-      const back = now ? { option: now.chosen_option, qty: String(now.chosen_qty || 1) } : savedRef.current[c.id];
-      setChoices((old) => ({ ...old, [c.id]: back }));
-      setError(`색상·사이즈·수량을 저장하지 못했어요. ${e instanceof Error ? e.message : ""}`);
-    } finally {
-      savingRef.current.delete(c.id);
     }
+    savingRef.current.delete(c.id);
   }
 
   async function startPick(event: FormEvent<HTMLFormElement>) {
