@@ -13,6 +13,7 @@ from app.asap import status
 from app.db import SessionLocal
 from tests.conftest import login, make_user
 from tests.test_asap_bundles import FAKE_CUSTOMS_NO, RECIPIENT, add, make_order, new_bundle, setup_settings
+from tests.test_asap_jobs import fake  # noqa: F401  (fake는 fixture)
 from tests.test_asap_upload import AGENT, set_profile
 
 GR = "GR0000000001"
@@ -208,7 +209,7 @@ def test_not_found_and_foreign_bundles_ignored(shipping):
         job["id"],
         {"stage": "read", "bundles": [{"bundle_id": b["id"], "found": False}, {"bundle_id": other["id"], "found": True, "state_text": "출고완료"}]},
     )
-    assert bundle_row(b["id"]).status == "applied" and bundle_row(b["id"]).asap_synced_at is not None
+    assert bundle_row(b["id"]).status == "applied" and bundle_row(b["id"]).asap_synced_at is None  # 마지막으로 보인 시각
     assert bundle_row(other["id"]).status == "draft"
 
 
@@ -613,3 +614,130 @@ def test_weighing_flag_only_while_asap_weighs(shipping):
     client.post("/api/shipments/refresh")
     send(client, claim_status(client)["id"], read(b["id"], state_text="결제대기", fee_text="27,450KRW"))
     assert card()["status"] == "payment_wait" and card()["weighing"] is False
+
+
+# ---------------------------------------------------------------- 못 찾은 상자(이슈 #39)
+
+
+def set_bundle(bundle_id: int, **kw) -> None:
+    with SessionLocal() as s:
+        row = s.get(models.Bundle, bundle_id)
+        for key, value in kw.items():
+            setattr(row, key, value)
+        s.commit()
+
+
+def run_read(client, result: dict, status_: str = "done") -> None:
+    assert client.post("/api/shipments/refresh").status_code == 200
+    send(client, claim_status(client)["id"], result, status_)
+
+
+def missing_alerts() -> list[str]:
+    return [n["body"] for n in notify._sent_for_tests if n["title"] == "에이셉 신청 내역에서 안 보이는 상자가 있어요"]
+
+
+@pytest.fixture
+def admin_shipping(shipping):
+    make_user("boss", is_admin=True)
+    client, b = shipping
+    set_bundle(b["id"], asap_request_no=GR, asap_synced_at=datetime.now() - timedelta(days=3))
+    notify._sent_for_tests.clear()
+    return client, b
+
+
+def test_payload_expects_listed_only_for_recent_request_no(admin_shipping):
+    client, b = admin_shipping
+    with SessionLocal() as s:
+        row = s.get(models.Bundle, b["id"])
+        today = datetime.now().date()
+        assert status.expect_listed(row, today)
+        assert not status.should_be_listed(row, today + timedelta(days=400))  # 검색 기간 밖일 수 있다
+        row.orders[0].pdd_order_no = "200101-000000000000001"  # 주문일이 오래됨: 신청일도 오래됐을 수 있다
+        assert not status.expect_listed(row, today)
+        row.orders[0].pdd_order_no = "SAMPLE-0001"
+        row.asap_request_no = ""
+        assert not status.expect_listed(row, today)
+    client.post("/api/shipments/refresh")
+    assert claim_status(client)["payload"]["bundles"][0]["expect_listed"] is True
+
+
+def refresh_and_read(client, fake, bundle_id: int) -> dict:
+    """서버가 만든 작업을 가짜 연결기가 '못 찾음'으로 읽고 결과를 서버에 돌려준다."""
+    assert client.post("/api/shipments/refresh").status_code == 200
+    job = claim_status(client)
+    body = fake.run({"status": [read(bundle_id, found=False)]}, job={**job, "id": 9})
+    send(client, job["id"], body["result"], body["status"], body["message"])
+    return client.get("/api/shipments").json()["status_job"]
+
+
+@pytest.mark.parametrize("days, wanted", [(0, "failed"), (1, "failed"), (7, "failed"), (8, "done")])
+def test_only_box_missing_fails_for_a_week_then_done(admin_shipping, fake, days, wanted):
+    client, b = admin_shipping
+    set_bundle(b["id"], asap_synced_at=datetime.now() - timedelta(days=days))
+    assert refresh_and_read(client, fake, b["id"])["status"] == wanted
+
+
+@pytest.mark.parametrize("days, told", [
+    (0, False), (1, True), (2, True), (3, True), (4, False), (7, False), (8, False),
+    (9, False), (10, True), (11, False), (17, True), (24, True),
+])
+def test_missing_box_alert_days(admin_shipping, days, told):
+    client, b = admin_shipping
+    set_bundle(b["id"], asap_synced_at=datetime.now() - timedelta(days=days))
+    run_read(client, read(b["id"], found=False))
+    assert bool(missing_alerts()) is told
+
+
+def test_missing_box_alert_counts_each_box(admin_shipping):
+    client, b = admin_shipping
+    run_read(client, read(b["id"], found=False))
+    other = applied_bundle(client, pdd_order_no="SAMPLE-0002")
+    set_bundle(other["id"], asap_request_no="GR0000000002", asap_synced_at=datetime.now() - timedelta(days=2))
+    both = {"stage": "read", "bundles": [{"bundle_id": i, "found": False} for i in (b["id"], other["id"])]}
+    run_read(client, both)
+    assert len(missing_alerts()) == 2  # 같은 날이라도 아직 안 알린 상자는 알린다
+    assert bundle_row(other["id"]).bundle_no in missing_alerts()[1]
+    assert bundle_row(b["id"]).bundle_no not in missing_alerts()[1]
+
+
+def test_gr_missing_still_tells_about_given_up_box(admin_shipping):
+    client, b = admin_shipping
+    set_bundle(b["id"], asap_synced_at=datetime.now() - timedelta(days=10))
+    run_read(client, {"stage": "gr_missing", "bundles": [{"bundle_id": b["id"], "found": False}]}, "failed")
+    assert len(missing_alerts()) == 1 and "10일째" in missing_alerts()[0]
+
+
+def test_missing_box_tells_admin_once_a_day_with_days(admin_shipping):
+    client, b = admin_shipping
+    seen = bundle_row(b["id"]).asap_synced_at
+    run_read(client, read(b["id"], found=False))
+    run_read(client, read(b["id"], found=False))
+    assert len(missing_alerts()) == 1
+    row = bundle_row(b["id"])
+    assert row.bundle_no in missing_alerts()[0] and "3일째" in missing_alerts()[0]
+    assert row.asap_synced_at == seen and row.status == "applied"
+    assert len(notify._sent_for_tests) == 1  # 어머니에게는 알리지 않는다
+
+
+@pytest.mark.parametrize("change", [{"asap_request_no": ""}, {"asap_synced_at": None, "applied_at": datetime.now()}])
+def test_missing_box_quiet_when_normal_or_just_applied(admin_shipping, change):
+    client, b = admin_shipping
+    set_bundle(b["id"], **change)
+    run_read(client, read(b["id"], found=False))
+    assert missing_alerts() == []
+
+
+def test_gr_missing_failure_tells_admin_and_keeps_found_boxes(admin_shipping):
+    client, b = admin_shipping
+    other = applied_bundle(client, pdd_order_no="SAMPLE-0002")
+    notify._sent_for_tests.clear()
+    result = {"stage": "gr_missing", "bundles": [
+        {"bundle_id": b["id"], "found": False},
+        {"bundle_id": other["id"], "found": True, "state_text": "입고완료"},
+    ]}
+    seen = bundle_row(b["id"]).asap_synced_at
+    run_read(client, result, "failed")
+    assert bundle_row(other["id"]).status == "arrived"
+    assert bundle_row(b["id"]).asap_synced_at == seen and bundle_row(b["id"]).status == "applied"
+    assert sent_titles().count("배송 상태 확인에 실패했어요") == 1
+    assert missing_alerts() == []
