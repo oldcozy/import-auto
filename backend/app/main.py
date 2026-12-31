@@ -13,6 +13,7 @@ from app.agent.routes import check_offline
 from app.db import SessionLocal, init_db
 from app.push_routes import router as push_router
 from app.pdd.routes import router as pdd_router
+from app.request_guard import RequestGuard
 
 
 WATCH_SECONDS = 60
@@ -50,6 +51,7 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="import-auto", lifespan=lifespan)
+app.add_middleware(RequestGuard)
 app.include_router(auth.router)
 app.include_router(agent_router)
 app.include_router(qr_login_router)
