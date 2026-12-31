@@ -389,9 +389,7 @@ router.include_router(_pick_orders.router)
 from app.pdd import imports as _imports  # noqa: E402
 
 router.include_router(_imports.router)
-from app.pdd import todo as _todo  # noqa: E402  (불러올 때 처음 화면 할 일을 등록한다)
-
-router.include_router(_todo.router)
+from app.pdd import todo as _todo  # noqa: E402,F401  (불러올 때 처음 화면 할 일을 등록한다)
 from app.pdd import images as _images  # noqa: E402
 
 router.include_router(_images.router)
