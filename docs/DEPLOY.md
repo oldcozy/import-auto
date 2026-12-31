@@ -60,6 +60,10 @@ wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app
 wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app.users set-profile --username son --profile <Aside 프로필 id>
 wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app.users set-profile --username mom --profile <Aside 프로필 id>
 ```
+- 있는 계정의 아이디만 바꾸기(주문·비밀번호·Aside 프로필·이미 로그인한 기기는 그대로다. 표시 이름도 바꾸려면 `--display-name <이름>`을 더한다):
+```
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app.users rename --username <옛 아이디> --new-username <새 아이디>
+```
 - 잘못 지운 주문 되돌리기(앞의 명령으로 주문번호를 보고, 뒤의 명령으로 되돌린다):
 ```
 wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app.orders deleted --username mom
