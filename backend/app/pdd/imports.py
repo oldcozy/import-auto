@@ -34,7 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app import models, schedule
-from app.agent import jobs
+from app.agent import hold, jobs, login_check
 from app.agent.routes import agent_state, require_agent
 from app.auth import current_user
 from app.db import get_session
@@ -177,6 +177,7 @@ def _open_orders(session: Session, owner_id: int | None = None) -> list[models.O
 
 def auto_import(session: Session) -> list[int]:
     """정해진 시각에 부른다. 배송이 안 끝난 결제 주문(운송장 없음 포함)이 있는 계정만 pdd_import를 줄 세운다.
+    핀둬둬 로그인이 풀린 것을 아는 계정은 이번 회차를 조용히 건너뛴다(이슈 #35).
     읽는 범위는 사람이 누를 때와 같다(import_payload). 프로필이 없는 계정은 건너뛰고, 이미 진행 중이면 새로 만들지 않는다.
     줄 세운 계정 id를 돌려준다."""
     queued = []
@@ -186,6 +187,8 @@ def auto_import(session: Session) -> list[int]:
             continue
         active = latest_job(session, user)
         if active is not None and active.status in jobs.ACTIVE:
+            continue
+        if login_check.lost(session, user, "pdd") is not None:
             continue
         jobs.enqueue(session, user, KIND, import_payload(session, user, auto=True))
         queued.append(owner_id)
@@ -295,6 +298,8 @@ def start_import(user: models.User = Depends(current_user), session: Session = D
             session.commit()
             raise HTTPException(400, common.PROFILE_MISSING_SENT)
         jobs.enqueue(session, user, KIND, import_payload(session, user))
+    else:
+        hold.by_person(active)
     session.commit()
     return import_state(session, user)
 
@@ -584,7 +589,10 @@ def next_page(session: Session, job: models.Job, result: dict, totals: dict) -> 
 def handle_import_result(session: Session, job: models.Job, status: str, result: dict) -> None:
     """한 묶음(작업)이 끝나면 이어 읽기를 줄 세우고, 마지막 묶음에서만 알림·찾기·영문 이름·품목 채우기를 한다.
     합치기는 receive_import에서 이미 했다."""
+    auto = hold.is_auto(job)
     if status != "done":
+        if auto and result.get("need_admin"):
+            return  # 저절로 돈 일이 로그인·보안 확인에 걸리면 어머니가 할 일이 없다(관리자 알림은 jobs가 보냄)
         stopped(session, job, status, result, "가져오기", "/orders?filter=all")
         return
     mark_no_tracking(session, job)
@@ -596,7 +604,6 @@ def handle_import_result(session: Session, job: models.Job, status: str, result:
     # 화면(ImportPanel)이 여러 묶음을 합친 수를 보이게 결과에 남긴다
     job.result = json.dumps({**result, "totals": totals, "pages": payload.get("page") or 1}, ensure_ascii=False)
     created, tracking = totals["created"], totals["tracking_new"]
-    auto = bool(payload.get("auto"))
     if tracking:
         common.tell(session, job.owner_id, f"트래킹 넘버 {tracking}건이 들어왔어요", f"새 주문 {created}건도 함께 가져왔어요."
                     if created else "구매 목록에서 볼 수 있어요.", "/orders?filter=all")
@@ -610,9 +617,13 @@ def handle_import_result(session: Session, job: models.Job, status: str, result:
             # 이미 에이셉에 신청한 주문일 수 있다. 찾기는 asap_match(asap 담당)가 하고, 진행 중이면 그것을 쓴다.
             # 이번 묶음의 새 주문 수(totals)와 상관없이 본다: 앞 묶음에서 들어왔거나 중간에 다시 시작해 totals가 0이어도
             # 찾아보지 않은 주문이 남지 않게(2026-11-29 실제: 마지막 묶음 created 0으로 24건이 남음).
-            jobs.enqueue(session, owner, common.ASAP_MATCH_KIND, {})
+            match_job = jobs.enqueue(session, owner, common.ASAP_MATCH_KIND, hold.auto_mark(auto))
+            if not auto:
+                hold.by_person(match_job)
         # 찾기 뒤에 돈다(연결기는 오래된 작업부터 하나씩 한다). 채울 물건은 작업을 시작할 때 고른다(못 찾은 주문만).
-        fill.enqueue_if_needed(session, owner)
+        fill_job = fill.enqueue_if_needed(session, owner, hold.auto_mark(auto))
+        if not auto:
+            hold.by_person(fill_job)
     if tracking and ready_to_bundle(session, job.owner_id):
         # asap match.py의 같은 알림과 같은 말(docs/ui-guide.md 화면 말)
         common.tell(session, job.owner_id, "상자에 모아 보낼까요?", "산 물건에 트래킹 넘버가 다 들어왔어요.", "/bundles")

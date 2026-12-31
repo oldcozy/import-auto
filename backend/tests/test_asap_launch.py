@@ -77,7 +77,7 @@ def test_notify_stopped_and_needs_check(ready):
     send(client, claim(client)["id"], "needs_check", {"stage": "clicked"}, "결과를 몰라요")
     notes = sent_to("mom")
     assert [n["title"] for n in notes] == ["에이셉 올리기가 멈췄어요", "확인이 필요해요"]
-    assert "칸이 달라요" in notes[0]["body"]
+    assert "칸이 달라요" not in notes[0]["body"] and "잠시 멈췄어요" in notes[0]["body"]  # 원문은 관리자에게만
     no_personal_info(notes)
 
 

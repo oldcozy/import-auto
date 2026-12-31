@@ -174,6 +174,9 @@ export default function ShipmentsPage() {
 
   const jobStatus = data?.status_job?.status;
   const checking = jobStatus === "queued" || jobStatus === "running";
+  // '마지막 확인'은 마지막으로 성공한 시각만 보인다
+  const lastSuccess = (data?.status_job as { last_success_at?: string | null } | null | undefined)?.last_success_at ?? null;
+  const failed = jobStatus === "failed" || jobStatus === "needs_check";
   useEffect(() => {
     if (!checking) return;
     const timer = setInterval(load, 5000);
@@ -221,7 +224,13 @@ export default function ShipmentsPage() {
         </button>
       </div>
       <p className="muted">에이셉에 신청한 물건이 우리 집에 올 때까지 어디쯤 왔는지 보여 줘요.</p>
-      {data?.status_job?.finished_at && <p className="muted">마지막 확인 {timeOf(data.status_job.finished_at)}</p>}
+      {failed ? (
+        <p className="notice warn" role="status">
+          이번에는 확인하지 못했어요.{lastSuccess && ` 아래는 ${timeOf(lastSuccess)} 기준이에요.`}
+        </p>
+      ) : (
+        lastSuccess && <p className="muted">마지막 확인 {timeOf(lastSuccess)}</p>
+      )}
 
       {checking && data?.status_job?.login_wait && (
         <div className="notice warn" role="status">

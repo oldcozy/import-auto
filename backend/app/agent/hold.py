@@ -7,6 +7,8 @@ jobs.claim이 기다리는 작업마다 look()을 불러 시작할지 정한다.
   누른 것을 거절할 때는 로그인 확인을 바로 한 번 줄 세운다(refuse).
   사람이 로그인된 뒤 다시 누른다.
 - 로그인을 기다린 지 MAX_WAIT이 넘으면 로그인돼도 시작하지 않고 끝낸다.
+- 저절로 도는 일(payload.auto: 하루 3번 가져오기·상태 읽기와 거기서 이어지는 일)은 기다리지 않는다. 풀린 것을 알면
+  알림 없이 취소하고 다음 회차에 맡긴다(이슈 #35). 사람이 같은 일을 누르면 by_person이 표시를 지워 기다리게 한다.
 - 로그인 확인과 핀둬둬 QR 로그인은 두 목록 어디에도 없으므로 붙잡지 않는다(붙잡으면 로그인된 것을 알 길이 없다).
 
 기다리는 작업은 status가 queued 그대로다([취소], 같은 종류 하나만, status.txt의 '진행 중' 수가 예전과 같다).
@@ -39,7 +41,26 @@ STAGE_EXPIRED = "login_wait_expired"
 STAGE_ASK_AGAIN = "login_ask_again"
 EXPIRED_MESSAGE = "오래 기다려서 시작하지 않았어요. 필요하면 다시 눌러 주세요"
 
-START, WAIT, STOP = "start", "wait", "stop"
+STAGE_SKIPPED = "login_skipped"
+
+START, WAIT, STOP, SKIP = "start", "wait", "stop", "skip"
+
+
+def is_auto(job: models.Job) -> bool:
+    """정해진 시각에 저절로 만든 일(이나 거기서 이어진 일)인가."""
+    return jobs.loads(job.payload).get("auto") is True
+
+
+def auto_mark(auto: bool) -> dict:
+    """payload에 더할 표시."""
+    return {"auto": True} if auto else {}
+
+
+def by_person(job: models.Job | None) -> models.Job | None:
+    """사람이 누른 일이 이미 줄에 있는 저절로 도는 일과 합쳐지면, 사람이 누른 것으로 바꾼다."""
+    if job is not None and job.status in jobs.ACTIVE and is_auto(job):
+        job.payload = json.dumps({**jobs.loads(job.payload), "auto": False}, ensure_ascii=False)
+    return job
 
 
 def wait_message(service: str) -> str:
@@ -83,7 +104,7 @@ def _waited_since(session: Session, job: models.Job, lost: models.Job) -> dateti
 
 
 def look(session: Session, owner: models.User, job: models.Job) -> tuple[str, dict, str]:
-    """기다리는 작업 하나를 어떻게 할지 (START / WAIT / STOP, 끝낼 때의 result, 끝낼 때의 message)."""
+    """기다리는 작업 하나를 어떻게 할지 (START / WAIT / STOP / SKIP(여기서 취소함), 끝낼 때의 result, 끝낼 때의 message)."""
     if job.kind in ASK_AGAIN:
         message = ask_again_message(session, owner, job.kind)
         return (STOP, {"stage": STAGE_ASK_AGAIN}, message) if message else (START, {}, "")
@@ -91,6 +112,10 @@ def look(session: Session, owner: models.User, job: models.Job) -> tuple[str, di
         return START, {}, ""
     service = KINDS[job.kind]
     lost = login_check.lost(session, owner, service)
+    if lost is not None and is_auto(job):
+        jobs.cancel(session, job)
+        job.result, job.message = json.dumps({"stage": STAGE_SKIPPED, "service": service}), ""
+        return SKIP, {}, ""
     mark = jobs.loads(job.result)
     waited = mark.get("stage") == STAGE_WAIT
     if lost is None and not waited:

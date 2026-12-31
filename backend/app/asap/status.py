@@ -12,10 +12,10 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, object_session
 
 from app import models, notify, schedule
-from app.agent import hold, jobs
+from app.agent import hold, jobs, login_check
 from app.asap.service import approx_krw, box_name, order_goods_cny
 
 KIND = "asap_status"
@@ -119,24 +119,26 @@ def make_payload(bundles: list[models.Bundle]) -> dict:
     }
 
 
-def enqueue_for(session: Session, user: models.User) -> models.Job | None:
-    """그 사람의 따라갈 묶음이 있으면 상태 읽기 작업을 하나 줄 세운다(진행 중이면 그것)."""
+def enqueue_for(session: Session, user: models.User, auto: bool = False) -> models.Job | None:
+    """그 사람의 따라갈 묶음이 있으면 상태 읽기 작업을 하나 줄 세운다(진행 중이면 그것). auto: 저절로 돈 일."""
     bundles = tracked_bundles(session, user.id)
     if not bundles:
         return None
-    return jobs.enqueue(session, user, KIND, make_payload(bundles))
+    job = jobs.enqueue(session, user, KIND, {**make_payload(bundles), **hold.auto_mark(auto)})
+    return job if auto else hold.by_person(job)
 
 
 def run_scheduled(session: Session) -> None:
     """하루 3번: Aside 프로필이 있는 계정마다, 따라갈 묶음이 있으면 상태 읽기를,
-    확인 안 한 주문이 있으면 이미 신청한 주문 찾기(asap_match)를 줄 세운다(둘 다 중복 방지)."""
+    확인 안 한 주문이 있으면 이미 신청한 주문 찾기(asap_match)를 줄 세운다(둘 다 중복 방지).
+    에이셉 로그인이 풀린 것을 아는 계정은 이번 회차를 조용히 건너뛴다(이슈 #35)."""
     from app.asap import match
 
     users = session.scalars(select(models.User).where(models.User.active.is_(True))).all()
     for user in users:
-        if user.aside_profile:
-            enqueue_for(session, user)
-            match.enqueue_if_needed(session, user)
+        if user.aside_profile and login_check.lost(session, user, "asap") is None:
+            enqueue_for(session, user, auto=True)
+            match.enqueue_if_needed(session, user, auto=True)
 
 
 schedule.register(KIND, TIMES, run_scheduled)
@@ -578,7 +580,18 @@ def job_view(job: models.Job | None) -> dict | None:
         "login_wait": job.status == "queued" and data["result"].get("stage") == hold.STAGE_WAIT,
         "created_at": data["created_at"],
         "finished_at": data["finished_at"],
+        "last_success_at": _iso(_last_success(job)),
     }
+
+
+def _last_success(job: models.Job) -> datetime | None:
+    """같은 사람·같은 종류 작업이 마지막으로 성공한 시각('마지막 확인')."""
+    return object_session(job).scalar(
+        select(models.Job.finished_at)
+        .where(models.Job.owner_id == job.owner_id, models.Job.kind == job.kind, models.Job.status == "done")
+        .order_by(models.Job.finished_at.desc())
+        .limit(1)
+    )
 
 
 # ---------------------------------------------------------------- 처음 화면 할 일
