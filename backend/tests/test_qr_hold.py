@@ -89,6 +89,8 @@ def mcp(tmp_path, monkeypatch):
     procs, real_popen, real_repl = [], subprocess.Popen, agent.AsideMcp.repl
 
     def popen(*a, **k):
+        if a[0][0] == "taskkill":  # Windows에서 안 끝나는 세션을 끄는 것(agent.AsideMcp._kill)
+            return real_popen(*a, **k)
         assert all(p.poll() is not None for p in procs)  # 앞의 세션을 닫은 뒤에 새로 켠다
         procs.append(real_popen(*a, **k))
         return procs[-1]
