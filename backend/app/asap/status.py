@@ -27,7 +27,8 @@ ORDER = ["applied", "arrived", "payment_wait", "shipping_paid", "shipped", "rece
 STORAGE_FREE_DAYS = 30  # 결제 요청 뒤 이 기간이 지나면 보관료가 붙는다
 RECEIVE_CHECK_DAYS = 7  # 출고 뒤 이만큼 지나면 '받았나요?'를 묻는다
 LISTED_DAYS = 365  # 연결기가 신청 내역을 찾는 기간(scripts/asap_jobs.py SEARCH_DAYS_BACK_YEARS)
-MISSING_TOLD = "missing_told"  # 안 보이는 상자를 관리자에게 알린 작업의 result 표시
+GIVE_UP_DAYS = 7  # 이보다 오래 안 보인 상자는 '다 못 찾음(gr_missing)'을 가리는 데서 뺀다(취소·삭제한 신청서)
+MISSING_TOLD = "missing_told"  # 안 보이는 상자를 관리자에게 알린 작업의 result 표시(알린 상자 id 목록)
 
 # 에이셉 단계 글 → 묶음 상태. 위에서부터 먼저 맞는 것(늦은 단계부터).
 # 실제 글은 첫 실제 확인 때 메인이 맞춘다(docs/asap/README.md '지난 신청서에서 확인한 것': 출고완료 등).
@@ -103,8 +104,8 @@ def tracked_bundles(session: Session, owner_id: int) -> list[models.Bundle]:
     )
 
 
-def expect_listed(bundle: models.Bundle, today: date) -> bool:
-    """에이셉 신청 내역에 꼭 보여야 하는 상자인가: 신청서 번호가 있고, 검색 기간 안에 신청한 것이 확실하다.
+def should_be_listed(bundle: models.Bundle, today: date) -> bool:
+    """에이셉 신청 내역에 보여야 하는 상자인가(안 보이면 관리자에게 알린다): 신청서 번호가 있고, 검색 기간 안에 신청한 것이 확실하다.
     받은 상자는 TRACKED가 아니라 찾지 않는다. 운송장으로만 찾는 상자는 아직 신청 내역에 없을 수 있다.
     에이셉의 신청일은 남기지 않으므로(에이셉에서 찾은 상자는 applied_at도 없다), 신청보다 늦을 수 없는 주문일까지
     넣어 가장 이른 날로 본다. 그날이 검색 기간 안이면 신청일도 기간 안이다."""
@@ -114,6 +115,18 @@ def expect_listed(bundle: models.Bundle, today: date) -> bool:
     days += [t.date() for t in (bundle.created_at, bundle.applied_at, bundle.shipped_at) if t]
     known = [d for d in days if d]
     return bool(known) and min(known) >= today - timedelta(days=LISTED_DAYS)
+
+
+def days_unseen(bundle: models.Bundle, today: date) -> int:
+    """마지막으로 보인 지(한 번도 안 보였으면 신청한 지) 며칠인가."""
+    seen = bundle.asap_synced_at or bundle.applied_at or bundle.created_at
+    return (today - seen.date()).days if seen else 0
+
+
+def expect_listed(bundle: models.Bundle, today: date) -> bool:
+    """연결기가 '하나도 못 찾으면 실패'를 가릴 때 세는 상자인가. 오래 안 보인 상자는 뺀다:
+    에이셉에서 취소·삭제한 신청서 하나 때문에 날마다 실패하지 않게."""
+    return should_be_listed(bundle, today) and days_unseen(bundle, today) <= GIVE_UP_DAYS
 
 
 def make_payload(bundles: list[models.Bundle]) -> dict:
@@ -417,45 +430,48 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
         if bundle is None or bundle.owner_id != job.owner_id or bundle.status not in TRACKED:
             continue
         read = clean_read(raw)
-        if not read["found"] and expect_listed(bundle, now.date()):
+        if not read["found"] and should_be_listed(bundle, now.date()):
             missing.append(bundle)
         new = apply_read(session, bundle, read, now)
         if new:
             title, body = change_notice(bundle, new, now)
             if title:
                 notify.notify(session, job.owner_id, title, body, "/shipments")
-    if status == "done":  # 모두 못 찾은 것은 jobs가 실패로 알린다
-        tell_missing(session, job, missing, now)
+    if status != "done":  # 가리는 데 센 상자는 jobs의 실패 알림이 맡고, 뺀 상자만 여기서 알린다
+        counted = {b.get("bundle_id") for b in payload.get("bundles") or [] if b.get("expect_listed")}
+        missing = [b for b in missing if b.id not in counted]
+    tell_missing(session, job, missing, now)
+
+
+def missing_day(days: int) -> bool:
+    """알리는 날: 1·2·3일째, 그 뒤로는 7일마다(10·17·24…)."""
+    return days in (1, 2, 3) or (days > 3 and (days - 3) % 7 == 0)
 
 
 def tell_missing(session: Session, job: models.Job, bundles: list[models.Bundle], now: datetime) -> None:
-    """꼭 보여야 하는 상자가 하루 넘게 안 보이면 관리자에게 알린다(계정마다 하루 한 번, 상자 상태는 그대로)."""
-    waiting = []
-    for b in bundles:
-        seen = b.asap_synced_at or b.applied_at or b.created_at
-        days = (now.date() - seen.date()).days if seen else 0
-        if days >= 1:
-            waiting.append(f"{b.bundle_no} {days}일째")
-    if not waiting:
+    """안 보이는 상자를 관리자에게 알린다(상자마다 알리는 날에 한 번, 상자 상태는 그대로)."""
+    due = [(b, days_unseen(b, now.date())) for b in bundles]
+    due = [(b, days) for b, days in due if missing_day(days)]
+    if not due:
         return
     today = now.replace(hour=0, minute=0, second=0)
-    told = session.scalar(
-        select(models.Job.id)
-        .where(
+    results = session.scalars(
+        select(models.Job.result).where(
             models.Job.owner_id == job.owner_id,
             models.Job.kind == KIND,
             models.Job.finished_at >= today,
             models.Job.result.contains(f'"{MISSING_TOLD}"'),
         )
-        .limit(1)
-    )
-    if told is not None:
+    ).all()
+    told = {i for r in results for i in jobs.loads(r).get(MISSING_TOLD) or []}
+    due = [(b, days) for b, days in due if b.id not in told]
+    if not due:
         return
     owner = session.get(models.User, job.owner_id)
     who = f"{owner.display_name or owner.username} 계정: " if owner else ""
-    body = f"{who}{', '.join(waiting)}"
+    body = who + ", ".join(f"{b.bundle_no} {days}일째" for b, days in due)
     notify.notify_admins(session, "에이셉 신청 내역에서 안 보이는 상자가 있어요", body[:150], "/")
-    job.result = json.dumps({**jobs.loads(job.result), MISSING_TOLD: True}, ensure_ascii=False)
+    job.result = json.dumps({**jobs.loads(job.result), MISSING_TOLD: [b.id for b, _ in due]}, ensure_ascii=False)
 
 
 jobs.on_result(KIND, handle_result)
