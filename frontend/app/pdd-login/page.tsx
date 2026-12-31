@@ -335,7 +335,7 @@ export default function PddLoginPage() {
                 <div className="qr-note" role="status">
                   {savedNow ? (
                     <p>
-                      저장했어요. <strong>1분 안에</strong> 핀둬둬 앱에서 골라 주세요
+                      저장했어요. <strong>바로</strong> 핀둬둬 앱에서 골라 주세요
                     </p>
                   ) : gone && !settling ? (
                     <p className="over">시간이 지났어요. 새 그림을 다시 저장해 주세요</p>
