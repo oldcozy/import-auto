@@ -224,3 +224,28 @@ def test_agent_and_watchdog_pass(client, user):
     r = client.post("/api/agent/jobs/claim", json={"kinds": ["pdd_pick"]}, headers=AGENT)
     assert r.status_code == 200
     assert client.get("/api/agent/status.txt", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
+
+
+# ---------------------------------------------------------------- 관리자용 설정
+
+
+def test_pick_settings_are_saved_by_admin_only(logged_in):
+    assert logged_in.put("/api/pdd/settings", json={"pick_criteria": "후기 많은 곳"}).status_code == 403
+    assert logged_in.get("/api/pdd/settings").json()["pick_criteria"] == ""
+    make_user("son", is_admin=True)
+    login(logged_in, "son")
+    r = logged_in.put("/api/pdd/settings", json={"pick_criteria": "후기 많은 곳"})
+    assert r.status_code == 200 and r.json()["pick_criteria"] == "후기 많은 곳"
+
+
+def test_only_admin_turns_on_auto_submit(logged_in, user, db):
+    r = logged_in.put("/api/asap/settings", json={"auto_submit": True, "phone": "010-0000-0000"})
+    assert r.status_code == 403
+    saved = logged_in.get("/api/asap/settings").json()
+    assert saved["auto_submit"] is False and saved["phone"] == ""
+    # 신청 정보 저장과 끄기는 주인도 된다
+    assert logged_in.put("/api/asap/settings", json={"phone": "010-0000-0000"}).status_code == 200
+    db.get(models.AsapSettings, user.id).auto_submit = True
+    db.commit()
+    r = logged_in.put("/api/asap/settings", json={"auto_submit": False})
+    assert r.status_code == 200 and r.json()["auto_submit"] is False

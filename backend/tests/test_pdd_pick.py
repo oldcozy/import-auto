@@ -35,6 +35,12 @@ def set_profile(username: str = "mom", profile: str = "p-mom") -> None:
         session.commit()
 
 
+def make_admin(username: str = "mom") -> None:
+    with SessionLocal() as session:
+        session.query(models.User).filter_by(username=username).one().is_admin = True
+        session.commit()
+
+
 @pytest.fixture
 def ready(logged_in):
     """Aside 프로필이 있고 연결기가 켜진 상태."""
@@ -60,6 +66,7 @@ def run_job(client, status: str, result: dict, kinds=("pdd_pick",)) -> dict:
 
 def test_settings_have_no_auto_pay_switch(logged_in):
     """Aside 결제 스위치는 없다(2026-12-02에 뺌). 옛 화면이 auto_pay를 보내도 켜지지 않는다(DB 칸은 남아 있음)."""
+    make_admin()  # 설정 저장은 관리자만
     s = logged_in.get("/api/pdd/settings").json()
     assert set(s) == {"pick_prompt", "pick_criteria", "default_pick_criteria"} and s["pick_prompt"] == ""
     r = logged_in.put("/api/pdd/settings", json={"auto_pay": True, "confirm_auto_pay": True})
@@ -189,6 +196,7 @@ def test_goods_url_takes_pinduoduo_domain_too():
 
 
 def test_pick_criteria_edit_and_reset(ready):
+    make_admin()  # 설정 저장은 관리자만
     s = ready.get("/api/pdd/settings").json()
     assert s["pick_criteria"] == "" and "판매점" in s["default_pick_criteria"]
     r = ready.put("/api/pdd/settings", json={"pick_criteria": "  후기 많은 곳만  "})
