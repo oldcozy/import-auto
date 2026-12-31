@@ -274,3 +274,21 @@ class PushSubscription(Base):
     auth: Mapped[str] = mapped_column(String(100))
     user_agent: Mapped[str] = mapped_column(String(300), default="")
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+
+class BundleHelpLog(Base):
+    """관리자가 남의 상자를 연 것과 누른 것(app/asap/helplog.py). 이름·주소·통관번호는 넣지 않는다.
+
+    상자나 계정이 지워져도 기록은 남아야 하므로 외래 키를 걸지 않고 번호만 적는다.
+    """
+
+    __tablename__ = "bundle_help_logs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column()  # 서버 시각
+    last_at: Mapped[datetime] = mapped_column()  # 연 것(open)을 마지막으로 이어 본 시각. 누른 것은 at과 같다
+    admin_id: Mapped[int] = mapped_column()
+    owner_id: Mapped[int] = mapped_column()  # 상자 주인
+    bundle_id: Mapped[int] = mapped_column(index=True)
+    bundle_no: Mapped[str] = mapped_column(String(30))  # 지운 상자의 번호(id)는 다시 쓰일 수 있어 함께 적는다
+    action: Mapped[str] = mapped_column(String(20))  # open / excel / applied / not_in_asap

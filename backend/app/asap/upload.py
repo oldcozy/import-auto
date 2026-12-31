@@ -82,6 +82,37 @@ def unknown_submit(job: models.Job | None) -> bool:
     return job is not None and job.status == "needs_check" and _submits(job)
 
 
+HELP_UNKNOWN = "unknown"  # 신청됐는지 모름: 관리자가 에이셉 신청 내역을 봐야 풀린다
+HELP_STUCK = "stuck"  # 올리기가 멈춤: 주인이 다시 누르거나 관리자가 엑셀로 올린다
+STUCK_VIEWS = ("needs_check", "failed", "rejected", "already_applied")
+
+
+def help_needed(session: Session, bundle: models.Bundle) -> str:
+    """관리자가 풀어 줄 일이 있는 상자인가. 마지막 올리기 작업으로 정한다. 없으면 빈 글자."""
+    if not _open(bundle) or bundle.purpose != "personal":
+        return ""
+    latest = latest_job(session, bundle)
+    if unknown_submit(latest):
+        return HELP_UNKNOWN
+    state = job_state(latest)
+    return HELP_STUCK if state is not None and state["view"] in STUCK_VIEWS else ""
+
+
+def can_help(session: Session, owner: models.User, bundle: models.Bundle) -> bool:
+    """관리자가 남의 상자에서 [에이셉에 올렸어요]와 엑셀 받기를 할 수 있는가: 올리기가 막힌 상자만.
+    작업이 멈춘 것 말고도, 작업을 만들 수 없는 때(프로필 없음·에이셉 로그인 풀림)와 연결기가 꺼진 때가 든다."""
+    if not _open(bundle) or bundle.purpose != "personal" or active_job(session, bundle):
+        return False
+    from app.agent.routes import agent_state  # routes가 login_check를 부르므로 늦게 부른다(hold.refuse와 같다)
+
+    return bool(
+        help_needed(session, bundle)
+        or not owner.aside_profile
+        or hold.ask_again_message(session, owner, KIND)
+        or not agent_state()["online"]
+    )
+
+
 def _open(bundle: models.Bundle) -> bool:
     """아직 에이셉에 신청하지 않은 상자인가."""
     return bundle.status in ("draft", "excel_made") and not bundle.asap_request_no
@@ -185,17 +216,21 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
             settings.last_ship_method = bundle.ship_method
     # 시험 올리기(ready), 이미 신청됨, 실패, 확인 필요는 묶음 상태를 바꾸지 않는다.
     # ready면 앱에서 [에이셉에 신청하기]로, 나머지는 신청 내역을 보고 [에이셉에 올렸어요]로 사람이 이어 간다.
-    title, body = result_notice(bundle, job, status, result)
+    owner = session.get(models.User, bundle.owner_id)
+    title, body = result_notice(bundle, job, status, result, for_admin=bool(owner and owner.is_admin))
     if status == "failed" and result.get("stage") not in (STAGE_ALREADY, hold.STAGE_ASK_AGAIN) and not result.get("need_admin"):
         # 작업 원문은 관리자에게만. need_admin이면 공용 jobs가 이미 보낸다
-        notify.notify_admins(session, "에이셉 올리기가 멈췄어요", f"{service.box_name(bundle)}: {job.message}"[:150], "/")
+        notify.notify_admins(session, "에이셉 올리기가 멈췄어요", f"{service.box_name(bundle)}: {job.message}"[:150], f"/bundles/{bundle.id}")
     if title:
         # 알림 글에는 묶음번호·신청서 번호만 넣는다(개인정보·통관번호 없음)
         notify.notify(session, job.owner_id, title, body, f"/bundles/{bundle.id}")
 
 
-def result_notice(bundle: models.Bundle, job: models.Job, status: str, result: dict) -> tuple[str, str]:
-    """올리기 결과 알림(제목, 내용). 보낼 것이 없으면 ("", "")."""
+def result_notice(
+    bundle: models.Bundle, job: models.Job, status: str, result: dict, for_admin: bool = False
+) -> tuple[str, str]:
+    """상자 주인에게 보낼 올리기 결과 알림(제목, 내용). 보낼 것이 없으면 ("", "").
+    for_admin: 주인이 관리자라 신청됐는지를 스스로 확인해야 한다."""
     stage = result.get("stage")
     name = service.box_name(bundle)
     if status == "done" and stage == STAGE_READY:
@@ -205,6 +240,8 @@ def result_notice(bundle: models.Bundle, job: models.Job, status: str, result: d
         return "에이셉에 신청했어요", f"{name}" + (f" · 신청서 {request_no}" if request_no else "")
     if status == "needs_check" and not _submits(job):
         return "미리 채워 보기가 끊겼어요", f"{name}: 다시 눌러 주세요."
+    if status == "needs_check" and not for_admin:
+        return "에이셉에 신청됐는지 확인하고 있어요", f"{name}: 다시 누르지 마세요."
     if status == "needs_check":
         return "확인이 필요해요", f"{name}: 에이셉에 신청됐는지 몰라요."
     if status == "failed" and stage == STAGE_ALREADY:

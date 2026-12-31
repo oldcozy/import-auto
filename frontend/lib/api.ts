@@ -540,6 +540,8 @@ export type BundleOrder = {
 
 export type BundleSummary = {
   id: number;
+  /** 목록에서만: 에이셉에 신청됐는지 확인하는 중 */
+  checking?: boolean;
   /** 묶음번호(261129-1). 관리자에게만 보인다 */
   bundle_no: string;
   /** 화면 이름: '11월 29일 상자 · 물건 5개' */
@@ -558,6 +560,9 @@ export type BundleSummary = {
   created_at: string | null;
 };
 
+/** 관리자가 보는 다른 사람 상자 한 줄. help: 신청됐는지 모름 / 올리기가 멈춤 / 막힌 것 없음 */
+export type OtherBundle = BundleSummary & { owner_name: string; help: "unknown" | "stuck" | "" };
+
 export type BundleCheck = {
   errors: string[];
   warnings: string[];
@@ -569,6 +574,11 @@ export type BundleCheck = {
 export type AvailableOrder = BundleOrder & { blocked: string };
 
 export type BundleDetail = BundleSummary & {
+  /** 내 상자인가. 관리자가 연 남의 상자면 false */
+  mine: boolean;
+  owner_name: string;
+  /** 남의 상자에서 관리자가 지금 [에이셉에 올렸어요]·엑셀 받기를 할 수 있는가 */
+  can_help: boolean;
   orders: BundleOrder[];
   available_orders: AvailableOrder[];
   effective_ship_method: number;
@@ -748,6 +758,8 @@ export const asapApi = {
   saveSettings: (input: AsapSettingsInput) =>
     request<AsapSettings>("/api/asap/settings", { method: "PUT", body: JSON.stringify(input) }),
   bundles: () => request<BundleSummary[]>("/api/bundles"),
+  /** 관리자만: 다른 사람의 아직 신청 안 한 상자(확인이 필요한 것부터) */
+  otherBundles: () => request<OtherBundle[]>("/api/bundles/others"),
   /** 상자에 넣을 수 있는(아직 안 보낸) 개인용 결제 주문·물건 수 */
   available: () =>
     request<{ order_count: number; item_count: number; is_admin: boolean; settings_missing: boolean }>(
