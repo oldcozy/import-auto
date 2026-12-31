@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import ImportPanel from "../../components/pdd/ImportPanel";
 import { displayName, wonText } from "../../components/pdd/names";
+import { useReload } from "../../lib/useReload";
 import { PURPOSE_LABEL, pddApi, type ImportState, type Order, type OrderCounts, type OrderFilter } from "../../lib/api";
 import { Working } from "../../components/Spinner";
 
@@ -114,7 +115,6 @@ function Orders() {
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
 
-  const [reload, setReload] = useState(0);
   const [isAdmin, setIsAdmin] = useState(false);
 
   // 처음 화면 할 일·알림에서 /orders?filter=missing 처럼 들어오면 그 거르기로 연다.
@@ -127,33 +127,39 @@ function Orders() {
     seenWanted.current = wanted;
     if (wanted && FILTERS.some((f) => f.key === wanted)) {
       restore.current = null;
+      setError("");
       setOrders(null);
       setFilterKey(wanted as FilterKey);
     }
   }, [wanted]);
-  const refresh = useCallback(() => setReload((n) => n + 1), []);
   // ImportPanel이 상태를 읽을 때마다 부른다. 바뀌지 않는 함수여야 ImportPanel이 다시 읽기를 반복하지 않는다
   const handleImportState = useCallback((s: ImportState) => {
     setIsAdmin(s.is_admin);
     setImportReady(true);
   }, []);
 
+  // 다시 읽을 때는 지금 보이는 개수만큼 읽어서 [더 보기]로 펼친 목록이 줄지 않게 한다
+  const shownCount = useRef(0);
   useEffect(() => {
-    let alive = true;
-    setError("");
+    shownCount.current = orders?.length ?? 0;
+  }, [orders]);
+  // 거르기 단추 건수(서버가 한 번에 준다)도 같이 읽는다
+  const fetchView = useCallback(() => {
     const filter = FILTERS.find((f) => f.key === filterKey)?.filter ?? {};
-    fetchOrders(filter, restore.current?.count ?? PAGE_SIZE).then(
-      ({ list, hasMore }) => {
-        if (!alive) return;
-        setOrders(list);
-        setHasMore(hasMore);
-      },
-      (e) => alive && setError(e instanceof Error ? e.message : "목록을 불러오지 못했어요."),
-    );
-    return () => {
-      alive = false;
-    };
-  }, [filterKey, reload]);
+    const count = restore.current?.count ?? Math.max(shownCount.current, PAGE_SIZE);
+    return Promise.all([fetchOrders(filter, count), pddApi.orderCounts().catch(() => null)]);
+  }, [filterKey]);
+  const { loadError, load, discard } = useReload(
+    fetchView,
+    ([{ list, hasMore }, counts]) => {
+      setOrders(list);
+      setHasMore(hasMore);
+      setCounts(counts);
+    },
+    "목록을 불러오지 못했어요.",
+    () => setError(""),
+  );
+  const refresh = useCallback(() => void load(true), [load]);
 
   async function loadMore() {
     if (!orders) return;
@@ -162,6 +168,7 @@ function Orders() {
     try {
       const filter = FILTERS.find((f) => f.key === filterKey)?.filter ?? {};
       const more = await pddApi.orders({ ...filter, limit: PAGE_SIZE, offset: orders.length });
+      discard();
       const seen = new Set(orders.map((o) => o.id));
       setOrders([...orders, ...more.filter((o) => !seen.has(o.id))]);
       setHasMore(more.length === PAGE_SIZE);
@@ -171,11 +178,6 @@ function Orders() {
       setLoadingMore(false);
     }
   }
-
-  // 거르기 단추 건수(서버가 한 번에 준다)
-  useEffect(() => {
-    pddApi.orderCounts().then(setCounts, () => setCounts(null));
-  }, [reload]);
 
   // 목록 위의 것(건수 단추·가져오기 칸)까지 그려진 뒤에 보던 위치로 옮긴다. 줄었으면 브라우저가 끝에서 멈춘다
   useEffect(() => {
@@ -187,6 +189,7 @@ function Orders() {
 
   function selectFilter(key: FilterKey) {
     restore.current = null;
+    setError("");
     setOrders(null);
     setFilterKey(key);
   }
@@ -252,7 +255,17 @@ function Orders() {
           <p>{error}</p>
         </div>
       )}
-      {orders === null && !error && <Working>불러오는 중…</Working>}
+      {loadError && (
+        <div className="notice error" role="alert">
+          <p>{loadError}</p>
+          <p>
+            <button type="button" className="btn small" onClick={() => void load(true)}>
+              다시 불러오기
+            </button>
+          </p>
+        </div>
+      )}
+      {orders === null && !loadError && <Working>불러오는 중…</Working>}
       {orders?.length === 0 && <p className="muted">{EMPTY_TEXT[filterKey]}</p>}
 
       <div className="stack">

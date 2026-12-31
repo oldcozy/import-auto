@@ -6,6 +6,7 @@
 
 import Link from "next/link";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { useReload } from "../../lib/useReload";
 import ArrivalItems, { arrivalSummary } from "../../components/asap/ArrivalItems";
 import Steps from "../../components/asap/Steps";
 import { BUNDLE_STATUS_LABEL, shipmentApi, type Shipment, type ShipmentList } from "../../lib/api";
@@ -167,10 +168,8 @@ export default function ShipmentsPage() {
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false); // [지금 확인하기]를 보내는 중
 
-  const load = useCallback(() => {
-    shipmentApi.list().then(setData, (e) => setError(e instanceof Error ? e.message : "불러오지 못했어요."));
-  }, []);
-  useEffect(load, [load]);
+  const fetchList = useCallback(() => shipmentApi.list(), []);
+  const { loadError, load, discard } = useReload(fetchList, setData, "불러오지 못했어요.", () => setError(""));
 
   const jobStatus = data?.status_job?.status;
   const checking = jobStatus === "queued" || jobStatus === "running";
@@ -179,7 +178,7 @@ export default function ShipmentsPage() {
   const failed = jobStatus === "failed" || jobStatus === "needs_check";
   useEffect(() => {
     if (!checking) return;
-    const timer = setInterval(load, 5000);
+    const timer = setInterval(() => void load(), 5000);
     return () => clearInterval(timer);
   }, [checking, load]);
 
@@ -187,9 +186,12 @@ export default function ShipmentsPage() {
     setBusy(true);
     setError("");
     try {
-      setData(await action());
+      const next = await action();
+      discard();
+      setData(next);
     } catch (e) {
       setError(e instanceof Error ? e.message : fallback);
+      await load(true); // 답만 못 받았으면 바뀐 모습이 보인다
     } finally {
       setBusy(false);
     }
@@ -251,7 +253,18 @@ export default function ShipmentsPage() {
         </p>
       )}
 
-      {!data && !error && <Working>불러오는 중…</Working>}
+      {loadError && (
+        <div className="notice error" role="alert">
+          <p>{loadError}</p>
+          <p>
+            <button type="button" className="btn small" onClick={() => void load(true)}>
+              다시 불러오기
+            </button>
+          </p>
+        </div>
+      )}
+
+      {!data && !loadError && <Working>불러오는 중…</Working>}
       {data && data.active.length === 0 && (
         <p className="muted">
           오는 중인 물건이 없어요. <Link href="/bundles">배송신청</Link>에서 상자를 신청해요.

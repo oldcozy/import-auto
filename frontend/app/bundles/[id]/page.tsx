@@ -11,6 +11,7 @@ import ArrivalItems, { arrivalSummary } from "../../../components/asap/ArrivalIt
 import OrderPicker from "../../../components/asap/OrderPicker";
 import Steps from "../../../components/asap/Steps";
 import {
+  ApiError,
   asapApi,
   PURPOSE_LABEL,
   SHIP_PORTS,
@@ -21,6 +22,7 @@ import {
   type UploadJob,
 } from "../../../lib/api";
 import { Working } from "../../../components/Spinner";
+import { useReload } from "../../../lib/useReload";
 
 /** 한 번에 넣을 수 있는 주문 수(서버 OrderIds 한도) */
 const ADD_LIMIT = 200;
@@ -158,11 +160,8 @@ export default function BundleDetailPage() {
   const [busy, setBusy] = useState(false);
   const [picked, setPicked] = useState<number[]>([]);
 
-  const load = useCallback(() => {
-    asapApi.bundle(id).then(setBundle, (e) => setError(message(e, "상자를 불러오지 못했어요.")));
-  }, [id]);
-
-  useEffect(load, [load]);
+  const fetchBundle = useCallback(() => asapApi.bundle(id), [id]);
+  const { loadError, load, discard } = useReload(fetchBundle, setBundle, "상자를 불러오지 못했어요.", () => setError(""));
 
   // 새로 불러온 뒤 없어졌거나 못 보내게 된 주문은 체크에서 뺀다
   useEffect(() => {
@@ -175,7 +174,7 @@ export default function BundleDetailPage() {
   const uploadView = bundle?.upload?.view;
   useEffect(() => {
     if (uploadView !== "waiting" && uploadView !== "running") return;
-    const timer = setInterval(load, 5000);
+    const timer = setInterval(() => void load(), 5000);
     return () => clearInterval(timer);
   }, [uploadView, load]);
 
@@ -184,9 +183,13 @@ export default function BundleDetailPage() {
     setError("");
     try {
       const next = await action();
-      if (next) setBundle(next);
+      if (next) {
+        discard();
+        setBundle(next);
+      }
     } catch (e) {
       setError(message(e, fallback));
+      await load(true); // 답만 못 받았으면 바뀐 모습이 보인다(다시 누르지는 않는다)
     } finally {
       setBusy(false);
     }
@@ -199,10 +202,15 @@ export default function BundleDetailPage() {
           ‹ 배송신청
         </Link>
         <h1>상자</h1>
-        {error ? (
-          <p className="notice error" role="alert">
-            {error}
-          </p>
+        {loadError ? (
+          <div className="notice error" role="alert">
+            <p>{loadError}</p>
+            <p>
+              <button type="button" className="btn small" onClick={() => void load(true)}>
+                다시 불러오기
+              </button>
+            </p>
+          </div>
         ) : (
           <Working>불러오는 중…</Working>
         )}
@@ -217,20 +225,15 @@ export default function BundleDetailPage() {
   const canSubmit = editable && uploadView === "ready" && bundle.submit_block === "";
   const uploadBlock = bundle.upload_block || reason;
 
-  // 서버는 한 번에 200건까지 받는다. 중간에 실패하면 다시 불러와 남은 것만 체크해 둔다
+  // 서버는 한 번에 200건까지 받는다. 중간에 실패하면 run이 다시 불러와 남은 것만 체크해 둔다
   const addPicked = () =>
     run(async () => {
-      try {
-        let next: BundleDetail | undefined;
-        for (let i = 0; i < picked.length; i += ADD_LIMIT) {
-          next = await asapApi.addOrders(id, picked.slice(i, i + ADD_LIMIT));
-        }
-        setPicked([]);
-        return next;
-      } catch (e) {
-        load();
-        throw e;
+      let next: BundleDetail | undefined;
+      for (let i = 0; i < picked.length; i += ADD_LIMIT) {
+        next = await asapApi.addOrders(id, picked.slice(i, i + ADD_LIMIT));
       }
+      setPicked([]);
+      return next;
     }, "주문을 넣지 못했어요.");
 
   const downloadExcel = () =>
@@ -283,7 +286,16 @@ export default function BundleDetailPage() {
   const remove = () =>
     run(async () => {
       if (!window.confirm("이 상자를 지울까요? 들어 있던 주문은 구매 목록에 그대로 남아요.")) return;
-      await asapApi.deleteBundle(id);
+      try {
+        await asapApi.deleteBundle(id);
+      } catch (e) {
+        // 답만 못 받았거나 이미 지운 상자면 목록으로
+        const gone = await asapApi.bundle(id).then(
+          () => false,
+          (x) => x instanceof ApiError && x.status === 404,
+        );
+        if (!gone) throw e;
+      }
       router.replace("/bundles");
     }, "상자를 지우지 못했어요.");
 
@@ -348,6 +360,16 @@ export default function BundleDetailPage() {
         물건 {bundle.item_count}개 · <strong>약 {bundle.approx_krw}원</strong>
       </p>
 
+      {loadError && (
+        <div className="notice error" role="alert">
+          <p>{loadError}</p>
+          <p>
+            <button type="button" className="btn small" onClick={() => void load(true)}>
+              다시 불러오기
+            </button>
+          </p>
+        </div>
+      )}
       {error && (
         <div className="notice error" role="alert">
           {error.split("\n").map((line, i) => (
