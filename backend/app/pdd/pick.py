@@ -270,6 +270,30 @@ def save_candidates(session: Session, pick: models.PickRequest, job: models.Job,
     return len(kept), dropped
 
 
+# [다시 고르기]가 뺀 후보 id. 작업 payload에 두고, 새로 고른 것 없이 끝나면 되돌린다.
+REPICK_REMOVED = "repick_removed_ids"
+
+
+def restore_repicked(session: Session, job: models.Job, pick: models.PickRequest) -> int:
+    """이번 다시 고르기가 뺀 후보를 목록에 되돌린다(지운 것·산 것은 상태가 달라 빠진다). 한 번만 한다."""
+    payload = jobs.loads(job.payload)
+    ids = payload.pop(REPICK_REMOVED, None)
+    if not ids:
+        return 0
+    job.payload = json.dumps(payload, ensure_ascii=False)
+    rows = session.scalars(
+        select(models.Candidate).where(
+            models.Candidate.owner_id == job.owner_id,
+            models.Candidate.id.in_(ids),
+            models.Candidate.status == "removed",
+        )
+    ).all()
+    for c in rows:
+        c.status = "new"
+        c.pick_id = pick.id  # 화면은 마지막 고르기만 보인다
+    return len(rows)
+
+
 def handle_pick_result(session: Session, job: models.Job, status: str, result: dict) -> None:
     pick = session.scalar(select(models.PickRequest).where(models.PickRequest.job_id == job.id))
     if pick is None or pick.owner_id != job.owner_id:
@@ -284,6 +308,7 @@ def handle_pick_result(session: Session, job: models.Job, status: str, result: d
             job.result = json.dumps({**rest, "kept": kept, "dropped": dropped}, ensure_ascii=False)
             if kept:
                 job.message = f"{job.message} 그 전에 고른 {kept}개는 목록에 남겼어요."[:2000]
+        restore_repicked(session, job, pick)
         stopped(session, job, status, result, "고르기", "/pick", kept)
         return
     kept, dropped = save_candidates(session, pick, job, result.get("candidates"))
@@ -292,7 +317,9 @@ def handle_pick_result(session: Session, job: models.Job, status: str, result: d
     if kept:
         common.tell(session, job.owner_id, "고르기가 끝났어요", f"후보 {kept}개를 골랐어요. 살 것을 체크하고 앱에서 찜해요.", "/pick")
     else:
-        common.tell(session, job.owner_id, "고르기가 끝났어요", "조건에 맞는 물건을 찾지 못했어요.", "/pick")
+        back = restore_repicked(session, job, pick)
+        body = "조건에 맞는 물건을 찾지 못했어요." + (" 전에 고른 물건은 그대로 뒀어요." if back else "")
+        common.tell(session, job.owner_id, "고르기가 끝났어요", body, "/pick")
 
 
 jobs.on_result(PICK_KIND, handle_pick_result)
@@ -583,6 +610,13 @@ def current_pick(user: models.User = Depends(current_user), session: Session = D
         .order_by(models.PickRequest.id.desc())
         .limit(1)
     )
+    if pick_id:
+        # 취소는 결과 처리 함수를 부르지 않는다. 화면을 읽을 때 되돌린다
+        latest = session.get(models.PickRequest, pick_id)
+        job = session.get(models.Job, latest.job_id) if latest.job_id else None
+        if job and job.status == "cancelled" and restore_repicked(session, job, latest):
+            session.commit()
+            session.expire_all()
     result = state(session, user, _own_pick(session, user, pick_id) if pick_id else None)
     session.commit()
     return result
