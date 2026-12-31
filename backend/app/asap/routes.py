@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app import models
-from app.agent import jobs
+from app.agent import hold, jobs
 from app.agent.routes import agent_state, require_agent
 from app import notify
 from app.asap import match, service, status, todo, upload
@@ -502,6 +502,14 @@ def _excel_error(problems: list[str]) -> JSONResponse:
 # ---------------------------------------------------------------- 에이셉에 자동으로 올리기(Aside)
 
 
+def _require_login(session: Session, user: models.User) -> None:
+    """에이셉 로그인이 풀린 것을 알면 올리기·신청을 줄 세우지 않고 알린다(app/agent/hold.py)."""
+    message = hold.refuse(session, user, upload.KIND)
+    if message:
+        session.commit()  # 줄 세운 로그인 확인을 남긴다
+        raise HTTPException(400, message)
+
+
 @router.post("/bundles/{bundle_id}/upload")
 def approve_upload(
     bundle_id: int, user: models.User = Depends(current_user), session: Session = Depends(get_session)
@@ -518,6 +526,7 @@ def approve_upload(
     block = _upload_block(session, user, bundle, check, latest)
     if block:
         raise HTTPException(400, block)
+    _require_login(session, user)
     previous = service.previous_ship_method(session, user.id, settings, exclude_id=bundle.id)
     try:
         result, method = service.build_excel(bundle, settings, previous)
@@ -617,6 +626,7 @@ def approve_submit(
     block = _submit_block(user, bundle, settings, latest, session)
     if block:
         raise HTTPException(400, block)
+    _require_login(session, user)
     assert latest is not None
     payload = {**jobs.loads(latest.payload), "submit": True, "tested_job_id": latest.id}
     jobs.enqueue(session, user, upload.KIND, payload, bundle_id=bundle.id)

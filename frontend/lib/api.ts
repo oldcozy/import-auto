@@ -355,6 +355,9 @@ export type AgentJob = {
   admin_detail?: string;
 };
 
+/** 로그인이 풀려 시작하지 않고 기다리는 작업(status는 queued)의 result. 로그인되면 저절로 시작한다 */
+export type LoginWait = { stage: "login_wait"; service: "pdd" | "asap"; since: string };
+
 /** PC(연결기)·자동 도우미 상태를 어머니 말로(비었으면 문제 없음). 관리자에게는 기술 설명(admin_detail)을 더한다 */
 export type AgentNotice = { agent_notice: string; admin_detail?: string; is_admin: boolean };
 
@@ -692,7 +695,15 @@ export type Shipment = {
 export type ShipmentList = {
   active: Shipment[];
   received: Shipment[];
-  status_job: { id: number; status: string; message: string; created_at: string | null; finished_at: string | null } | null;
+  status_job: {
+    id: number;
+    status: string;
+    message: string;
+    /** 에이셉 로그인이 풀려 시작하지 않고 기다리는 중 */
+    login_wait: boolean;
+    created_at: string | null;
+    finished_at: string | null;
+  } | null;
   check_times: string[];
   agent_online: boolean;
   has_aside_profile: boolean;

@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import models, notify, schedule
-from app.agent import jobs
+from app.agent import hold, jobs
 from app.asap.service import approx_krw, box_name, order_goods_cny
 
 KIND = "asap_status"
@@ -575,6 +575,7 @@ def job_view(job: models.Job | None) -> dict | None:
         "id": job.id,
         "status": job.status,
         "message": job.message,
+        "login_wait": job.status == "queued" and data["result"].get("stage") == hold.STAGE_WAIT,
         "created_at": data["created_at"],
         "finished_at": data["finished_at"],
     }

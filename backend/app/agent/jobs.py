@@ -91,6 +91,7 @@ def mark_stale(session: Session) -> int:
 
 def claim(session: Session, kinds: list[str], token: str = "") -> models.Job | None:
     """가장 오래된 queued 작업 하나를 running으로 바꿔 준다. Aside 프로필이 없는 계정의 작업은 실패로 끝낸다.
+    로그인이 풀린 것을 아는 사이트의 작업은 주지 않고 줄에 두거나 끝낸다(hold.py).
 
     token: 연결기가 보낸 표. 같은 표로 이미 준 running 작업이 있으면 그것을 다시 준다. 대답이 오는 길에 끊겨
     연결기가 같은 표로 다시 물은 경우다(2026-12-03 작업 82: 서버는 줬는데 연결기는 못 받아 60분 묶임)."""
@@ -103,24 +104,28 @@ def claim(session: Session, kinds: list[str], token: str = "") -> models.Job | N
         )
         if given is not None:
             return given
-    while True:
-        job = session.scalar(
-            select(models.Job)
-            .where(models.Job.status == "queued", models.Job.kind.in_(kinds))
-            .order_by(models.Job.id)
-            .limit(1)
-        )
-        if job is None:
-            return None
+    from app.agent import hold  # hold가 이 모듈을 부르므로 늦게 부른다
+
+    # 기다리는 작업을 모두 본다: 로그인을 기다리는 작업이 뒤의 다른 작업을 막지 않고, 기다림 표시도 제때 붙고 지워진다
+    first = None
+    for job in session.scalars(
+        select(models.Job).where(models.Job.status == "queued", models.Job.kind.in_(kinds)).order_by(models.Job.id)
+    ).all():
         owner = session.get(models.User, job.owner_id)
         if owner is None or not owner.active or not owner.aside_profile:
             _finish(session, job, "failed", {}, "이 계정의 Aside 프로필이 정해지지 않아 실행하지 않았어요.")
             continue
-        job.status = "running"
-        job.claimed_at = now()
-        job.claim_token = token
-        session.flush()
-        return job
+        what, result, message = hold.look(session, owner, job)
+        if what == hold.STOP:
+            _finish(session, job, "failed", result, message)
+        elif what == hold.START and first is None:
+            first = job
+    if first is not None:
+        first.status = "running"
+        first.claimed_at = now()
+        first.claim_token = token
+    session.flush()
+    return first
 
 
 def alive(session: Session, job: models.Job) -> bool:
