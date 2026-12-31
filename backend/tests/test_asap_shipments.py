@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from app import models, notify, schedule
+from app import models, notify, schedule, told
 from app.asap import status
 from app.db import SessionLocal
 from tests.conftest import login, make_user
@@ -22,6 +22,7 @@ GR = "GR0000000001"
 @pytest.fixture(autouse=True)
 def clear_sent():
     notify._sent_for_tests.clear()
+    told.reset_for_tests()  # '한 번만' 기록이 다음 시험으로 넘어가지 않게(상자 id가 다시 1부터다)
     yield
 
 
@@ -136,7 +137,7 @@ def test_arrival_then_payment_then_shipped(shipping):
     assert row.status == "arrived" and row.arrived_at is not None and row.asap_state == "입고완료"
     assert json.loads(row.photos_json) == ["https://asap-china.com/data/p1.jpg"]
     assert sent_titles() == ["중국 창고에 도착했어요"]
-    assert notify._sent_for_tests[0]["url"] == "/shipments"
+    assert notify._sent_for_tests[0]["url"] == f"/shipments#box-{b['id']}"
 
     client.post("/api/shipments/refresh")
     send(client, claim_status(client)["id"], read(b["id"], state_text="결제대기", fee_text="27,450KRW"))
@@ -280,12 +281,13 @@ def test_todo_photos_fee_and_receive(shipping):
     client.post("/api/shipments/refresh")
     send(client, claim_status(client)["id"], read(b["id"], state_text="입고완료"))
     [photo] = [i for i in todo(client) if "사진" in i["title"]]
-    assert photo["level"] == "action" and photo["url"] == "/shipments"
+    assert photo["level"] == "action" and photo["url"] == f"/shipments#box-{b['id']}"
 
     client.post("/api/shipments/refresh")
     send(client, claim_status(client)["id"], read(b["id"], state_text="결제대기", fee_text="27,450KRW"))
     [fee] = [i for i in todo(client) if "배송비" in i["title"]]
     assert fee["level"] == "action" and "27,450KRW" in fee["detail"]
+    assert fee["url"] == f"/shipments#box-{b['id']}"
 
     _ship(client, b)
     [coming] = [i for i in todo(client) if "오는 중인 상자 1개" in i["title"]]
@@ -296,7 +298,7 @@ def test_todo_photos_fee_and_receive(shipping):
     [ask] = [i for i in todo(client) if "받았는지 확인할 상자 1개" in i["title"]]
     assert ask["level"] == "action" and ask["url"] == "/shipments"
     client.post(f"/api/shipments/{b['id']}/received")
-    assert not any(i["url"] == "/shipments" for i in todo(client))
+    assert not any(i["url"].startswith("/shipments") for i in todo(client))
 
 
 def test_status_rules():
@@ -741,3 +743,31 @@ def test_gr_missing_failure_tells_admin_and_keeps_found_boxes(admin_shipping):
     assert bundle_row(b["id"]).asap_synced_at == seen and bundle_row(b["id"]).status == "applied"
     assert sent_titles().count("배송 상태 확인에 실패했어요") == 1
     assert missing_alerts() == []
+
+
+# ---------------------------------------------------------------- 모르는 단계 글(관리자에게만)
+
+
+def test_unknown_stage_told_to_admins_once(shipping):
+    client, b = shipping
+    make_user("boss", is_admin=True)
+    with SessionLocal() as s:
+        boss = s.query(models.User).filter_by(username="boss").one().id
+
+    def check(text: str) -> None:
+        client.post("/api/shipments/refresh")
+        send(client, claim_status(client)["id"], read(b["id"], state_text=text))
+
+    check("")  # 빈 글은 알리지 않는다
+    check("입고대기")  # 아는 글
+    assert notify._sent_for_tests == []
+    check("신청취소")
+    [n] = notify._sent_for_tests
+    assert n["user_id"] == boss and n["url"] == f"/shipments#box-{b['id']}"
+    assert "상자 · 물건" in n["body"] and n["body"].endswith(": 신청취소")
+    assert bundle_row(b["id"]).status == "applied"  # 상태는 그대로
+    check("신청취소")  # 같은 글은 한 번만
+    assert len(notify._sent_for_tests) == 1
+    check("반송 P000000000000 010-0000-0000\n" + "가" * 100)  # 다른 글은 알리되 번호는 지우고 자른다
+    body = notify._sent_for_tests[1]["body"]
+    assert "0000" not in body and "\n" not in body and len(body) < 80

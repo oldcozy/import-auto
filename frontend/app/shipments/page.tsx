@@ -5,7 +5,7 @@
 // 상태는 자동 도우미가 에이셉 신청 내역을 읽기만 해서 하루 3번 가져온다. 배송비 결제는 사람이 에이셉에서 한다.
 
 import Link from "next/link";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useReload } from "../../lib/useReload";
 import ArrivalItems, { arrivalSummary } from "../../components/asap/ArrivalItems";
 import Steps from "../../components/asap/Steps";
@@ -80,7 +80,7 @@ function ShipmentCard({
   onReceived: (id: number) => void;
 }) {
   return (
-    <div className="card">
+    <div id={`box-${s.id}`} className="card">
       <ShipmentHead
         s={s}
         badge={
@@ -182,6 +182,27 @@ export default function ShipmentsPage() {
     return () => clearInterval(timer);
   }, [checking, load]);
 
+  // 홈 카드·알림의 '#box-12'로 그 상자를 보여 준다. 자료가 온 뒤 한 번만 옮겨서, 저절로 다시 불러올 때는 가만히 둔다.
+  const [arrivals, setArrivals] = useState(0); // 화면을 띄운 채 알림을 또 누른 횟수
+  const movedFor = useRef(-1);
+  useEffect(() => {
+    const onHash = () => void load(true).then(() => setArrivals((n) => n + 1));
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [load]);
+  useEffect(() => {
+    if (!data || movedFor.current === arrivals) return;
+    movedFor.current = arrivals;
+    const id = /^#(box-\d+)$/.exec(window.location.hash)?.[1];
+    if (!id) return;
+    // 주소에서 표시를 지운다: 같은 알림을 다시 눌러도 hashchange가 나서 또 옮긴다
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    const card = document.getElementById(id);
+    if (!card) return window.scrollTo(0, 0);
+    card.closest("details")?.setAttribute("open", "");
+    card.scrollIntoView({ block: "start" });
+  }, [data, arrivals]);
+
   async function run(action: () => Promise<ShipmentList>, fallback: string) {
     setBusy(true);
     setError("");
@@ -281,7 +302,7 @@ export default function ShipmentsPage() {
             <summary>받은 것 {data.received.length}개</summary>
             <div className="stack">
               {data.received.map((s) => (
-                <div key={s.id} className="card">
+                <div key={s.id} id={`box-${s.id}`} className="card">
                   <ShipmentHead s={s} badge={<span className="badge ok">집에 받음</span>} isAdmin={data.is_admin} />
                   {(s.shipped_at || s.received_at || s.shipping_fee_text) && (
                     <span className="card-sub">

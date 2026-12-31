@@ -85,6 +85,7 @@ code { font-size: 0.85em; overflow-wrap: anywhere; }
   border-radius: var(--radius); padding: 16px;
 }
 .card-sub { display: block; color: var(--muted); font-size: 0.92rem; margin-top: 4px; }
+.card[id^="box-"] { scroll-margin-top: calc(var(--tap) + 24px); } /* 옮겨 온 상자 카드가 위 막대에 안 가리게 */
 .link-card { text-decoration: none; }
 .stack { display: flex; flex-direction: column; gap: 12px; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
