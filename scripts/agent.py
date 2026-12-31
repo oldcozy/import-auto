@@ -236,17 +236,43 @@ def load_handlers() -> dict:
     return handlers
 
 
-def error_detail(e: Exception) -> str:
-    """관리자가 볼 오류 한 줄: 종류, 글, 난 곳(파일:줄). 실행한 명령(지시문이 통째로 든다)은 넣지 않는다."""
+def _error_text(e: BaseException) -> str:
+    """오류에서 남겨도 되는 글. 명령(지시문)과 화면 출력, 값이 섞일 수 있는 글(ValueError·KeyError 등)은 버린다."""
     if isinstance(e, subprocess.TimeoutExpired):
-        text = f"{e.timeout:.0f}초 안에 안 끝남"
-    elif isinstance(e, subprocess.CalledProcessError):
-        text = f"끝 코드 {e.returncode}"
-    else:
-        text = str(e)
+        return f"{e.timeout:.0f}초 안에 안 끝남"
+    if isinstance(e, subprocess.CalledProcessError):
+        return f"끝 코드 {e.returncode}"
+    if isinstance(e, (OSError, RuntimeError, TypeError, AttributeError)):
+        return str(e)
+    return ""
+
+
+def error_detail(e: Exception) -> str:
+    """관리자가 볼 오류 한 줄: 종류, 글(_error_text), 난 곳(파일:줄)."""
+    text = _error_text(e)
     frames = traceback.extract_tb(e.__traceback__)
     where = f" @ {Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else ""
-    return f"{type(e).__name__}: {text}"[:300] + where
+    return (f"{type(e).__name__}: {text}" if text else type(e).__name__)[:300] + where
+
+
+def safe_traceback(e: BaseException) -> str:
+    """기록에 남길 traceback. 파이썬 기본 traceback은 오류 글에 실행한 명령(지시문이 통째로 든다)을 찍어 쓰지 않는다.
+    난 곳(파일:줄 함수)과 종류, _error_text만 남긴다. 원인이 된 오류도 이어서 적는다."""
+    parts, seen = [], set()
+    error: BaseException | None = e
+    while error is not None and id(error) not in seen:
+        seen.add(id(error))
+        lines = [f"  {Path(f.filename).name}:{f.lineno} {f.name}" for f in traceback.extract_tb(error.__traceback__)]
+        text = _error_text(error)[:300]
+        lines.append(f"{type(error).__name__}: {text}" if text else type(error).__name__)
+        parts.append("\n".join(lines))
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+    return "\n이 오류의 원인:\n".join(parts)
+
+
+def log_uncaught(_type, error: BaseException, _tb=None) -> None:
+    """잡지 않은 오류(sys.excepthook). agent.log에는 stderr도 들어간다."""
+    log(f"연결기 오류:\n{safe_traceback(error)}")
 
 
 ALIVE_SECONDS = 60
@@ -284,7 +310,7 @@ def run_job(api: Api, job: dict, handlers: dict, aside_bin: str) -> Outcome:
             outcome = handler(job, ctx)
         except Exception as e:  # 작업 코드 오류: 실제로 됐는지 모르므로 확인 필요
             # 원인을 노트북에 들어가지 않고 볼 수 있게 기록과 결과(admin_detail)에 남긴다(2026-12-02 검토)
-            log(f"작업 {job['id']} 오류: {traceback.format_exc()}")
+            log(f"작업 {job['id']} 오류: {safe_traceback(e)}")
             return Outcome(
                 "needs_check",
                 f"작업 중 오류가 나서 멈췄어요({type(e).__name__}). 실제로 됐는지 확인해 주세요.",
@@ -436,4 +462,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.excepthook = log_uncaught
+    threading.excepthook = lambda args: log_uncaught(args.exc_type, args.exc_value or args.exc_type())
     sys.exit(main())
