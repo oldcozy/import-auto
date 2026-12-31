@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import CandidateRow from "../../components/pdd/CandidateRow";
-import PickOrders from "../../components/pdd/PickOrders";
 import { AgentStatus, JobStopped, WAIT_HINT } from "../../components/pdd/AgentNotice";
 import { WishResult, WishSheet } from "../../components/pdd/WishPanel";
 import { ApiError, pddApi, type Candidate, type PickState } from "../../lib/api";
@@ -404,7 +403,11 @@ export default function PickPage() {
       {state && <WishResult state={state} candidates={live} onBought={load} />}
 
       {pick && (pick.orders?.length ?? 0) > 0 && (
-        <PickOrders orders={pick.orders ?? []} isAdmin={state?.is_admin ?? false} onChanged={() => void load()} />
+        <section className="section">
+          <Link href="/orders?filter=all" className="card link-card">
+            산 물건은 구매 목록에 있어요
+          </Link>
+        </section>
       )}
 
       {pick && live.length > 0 && (

@@ -167,10 +167,9 @@ ORDER_FILTERS = ("all", "tracking", "missing", "unbundled", "applied", "received
 
 
 def todo(client):
-    items = client.get("/api/pdd/todo").json()["items"]
-    home = [i for i in client.get("/api/home").json()["items"] if i["source"] == "pdd"]
-    assert sorted(i["title"] for i in home) == sorted(i["title"] for i in items)  # 모듈을 불러올 때 등록됨
-    return items
+    """홈에 모인 할 일 중 pdd 몫(모듈을 불러올 때 등록된다)."""
+    items = client.get("/api/home").json()["items"]
+    return [{k: v for k, v in i.items() if k != "source"} for i in items if i["source"] == "pdd"]
 
 
 def test_todo_items(ready, sent):
@@ -228,7 +227,7 @@ def test_todo_other_account_empty(ready, client, sent):
     make_user("me")
     client.cookies.clear()
     login(client, "me")
-    assert client.get("/api/pdd/todo").json()["items"] == []
+    assert todo(client) == []
 
 
 # ---------------------------------------------------------------- 후보 사진 여러 장

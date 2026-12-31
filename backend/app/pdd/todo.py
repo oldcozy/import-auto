@@ -11,18 +11,13 @@
 화면 말은 어머니 말로 쓴다(docs/ui-guide.md 화면 말: 자동 도우미, 트래킹 넘버, 상자, 영문 이름·품목). 개인정보는 넣지 않는다.
 """
 
-from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app import models, push_routes
 from app.agent import jobs
-from app.auth import current_user
-from app.db import get_session
 from app.pdd import fill
 from app.pdd.pick import CART_KIND, PICK_KIND
-
-router = APIRouter()
 
 IMPORT_KIND = "pdd_import"
 
@@ -119,8 +114,3 @@ def pdd_todo(session: Session, user: models.User) -> list[dict]:
 
 
 push_routes.register_todo("pdd", pdd_todo)
-
-
-@router.get("/pdd/todo")
-def get_todo(user: models.User = Depends(current_user), session: Session = Depends(get_session)) -> dict:
-    return {"items": pdd_todo(session, user)}
