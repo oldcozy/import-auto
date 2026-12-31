@@ -66,8 +66,15 @@ export async function download(path: string, init: RequestInit = {}, fallbackNam
   return response;
 }
 
+/** 로그인 뒤 돌아갈 주소. 브라우저가 실제로 갈 주소로 풀어 보고 이 앱 안일 때만 쓴다(proxy.ts와 같은 기준). */
 export function returnDestination(next: string | null): string {
-  if (!next || !next.startsWith("/") || next.startsWith("//") || next.startsWith("/login")) return "/";
+  if (!next || !next.startsWith("/")) return "/";
+  try {
+    const url = new URL(next, window.location.href);
+    if (url.origin !== window.location.origin || url.pathname.startsWith("/login")) return "/";
+  } catch {
+    return "/";
+  }
   return next;
 }
 

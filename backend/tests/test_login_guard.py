@@ -249,3 +249,33 @@ def test_only_admin_turns_on_auto_submit(logged_in, user, db):
     db.commit()
     r = logged_in.put("/api/asap/settings", json={"auto_submit": False})
     assert r.status_code == 200 and r.json()["auto_submit"] is False
+
+
+# ---------------------------------------------------------------- 로그인 뒤 돌아갈 주소(화면 코드)
+
+NODE = shutil.which("node")
+if not NODE and os.environ.get("CI"):
+    raise RuntimeError("CI에는 Node가 있어야 해요(이 시험이 조용히 빠지지 않게)")
+API_TS = Path(__file__).resolve().parents[2] / "frontend" / "lib" / "api.ts"
+
+
+@pytest.mark.skipif(not NODE, reason="Node가 없어요")
+def test_return_destination_stays_in_app():
+    source = API_TS.read_text(encoding="utf-8")
+    found = re.search(r"export function returnDestination\(next: string \| null\): string (\{.*?\n\})", source, re.S)
+    assert found
+    keep = ["/", "/orders", "/orders?tab=1&q=a%20b", "/pick#c-3", "/bundles/3?next=//x#top", "/orders?u=https://example.org/"]
+    home = [
+        None, "", "orders", "https://example.org/", "//example.org", "/\\example.org", "/\t/example.org", "/\n\\example.org",
+        "\\\\example.org", "/login", "/login?next=/orders", "/./login", "javascript:alert(1)",
+    ]
+    script = f"""
+      const window = {{ location: new URL("https://app.example.test/login?next=x") }};
+      function returnDestination(next) {found.group(1)}
+      const go = (next) => [returnDestination(next), new URL(returnDestination(next), window.location.href).origin];
+      console.log(JSON.stringify({json.dumps(keep + home)}.map(go)));
+    """
+    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert out.returncode == 0, out.stderr
+    results = json.loads(out.stdout)
+    assert results == [[k, HERE] for k in keep] + [["/", HERE]] * len(home)
