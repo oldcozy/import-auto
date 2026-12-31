@@ -33,7 +33,10 @@ REPORT_KINDS = {
     "asap_match": "신청한 주문 찾기",
     "pdd_fill": "영문 이름·품목 채우기",
     "pdd_images": "물건 사진 가져오기",
+    "pdd_import": "산 물건 가져오기",
 }
+# REPORT_KINDS 중 저절로 돈 것만 여기서 알리는 작업. 사람이 누른 것은 결과 처리가 주인과 관리자에게 알린다
+AUTO_ONLY_REPORT = {"pdd_import"}
 
 LOST = "signal_lost"  # mark_stale이 닫은 작업의 result에 남기는 표시. 늦은 결과를 받으면 지운다
 STAGE_BLOCKED = "blocked"  # before_claim이 막아 연결기에 주지 않고 끝낸 작업
@@ -244,7 +247,8 @@ def _finish(session: Session, job: models.Job, status: str, result: dict, messag
             message = job.message  # 처리 함수가 종류에 맞는 말로 바꿨을 수 있다
         notify.notify_admins(session, "확인이 필요한 작업이 있어요", (message or "")[:150] or job.kind,
                              "/pdd-login" if pdd_login else _box_url(session, job))
-    elif status == "failed" and job.kind in REPORT_KINDS and (result or {}).get("stage") != "login_wait_expired":
+    elif (status == "failed" and job.kind in REPORT_KINDS and (result or {}).get("stage") != "login_wait_expired"
+          and (job.kind not in AUTO_ONLY_REPORT or loads(job.payload).get("auto") is True)):
         _report_failure(session, job, message)
     session.flush()
 
