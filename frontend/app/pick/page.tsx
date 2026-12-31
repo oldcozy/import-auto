@@ -6,7 +6,7 @@ import CandidateRow from "../../components/pdd/CandidateRow";
 import PickOrders from "../../components/pdd/PickOrders";
 import { AgentStatus, JobStopped, WAIT_HINT } from "../../components/pdd/AgentNotice";
 import { WishResult, WishSheet } from "../../components/pdd/WishPanel";
-import { pddApi, type Candidate, type PickState } from "../../lib/api";
+import { ApiError, pddApi, type Candidate, type PickState } from "../../lib/api";
 import { estimate, krwText, spendNotices, type Choice } from "../../components/pdd/estimate";
 import { displayName } from "../../components/pdd/names";
 import Spinner, { Working } from "../../components/Spinner";
@@ -59,6 +59,15 @@ export default function PickPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  /** 실패를 알린다. 다른 휴대폰에서 바뀐 물건(404·409)이면 목록을 새로 읽는다 */
+  const fail = useCallback(
+    async (e: unknown, fallback: string) => {
+      if (e instanceof ApiError && (e.status === 404 || e.status === 409)) await load();
+      setError(e instanceof Error ? e.message : fallback);
+    },
+    [load],
+  );
 
   const pick = state?.pick ?? null;
   const picking = pick?.job?.status === "queued" || pick?.job?.status === "running";
@@ -171,7 +180,7 @@ export default function PickPage() {
       }
       setEditingPrompt(false);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "시작하지 못했어요.");
+      await fail(e, "시작하지 못했어요.");
     } finally {
       setStarting(false);
     }
@@ -183,7 +192,7 @@ export default function PickPage() {
     try {
       setState(await pddApi.moreImages(pick.id));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "시작하지 못했어요.");
+      await fail(e, "시작하지 못했어요.");
     }
   }
 
@@ -195,7 +204,7 @@ export default function PickPage() {
       setSelected((old) => new Set([...old].filter((id) => !ids.includes(id))));
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "지우지 못했어요.");
+      await fail(e, "지우지 못했어요.");
     }
   }
 
@@ -207,7 +216,7 @@ export default function PickPage() {
       setDeleting(null);
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "지우지 못했어요.");
+      await fail(e, "지우지 못했어요.");
     }
   }
 
@@ -216,7 +225,7 @@ export default function PickPage() {
       await pddApi.patchCandidate(c.id, { status });
       await load();
     } catch (e) {
-      setError(e instanceof Error ? e.message : "바꾸지 못했어요.");
+      await fail(e, "바꾸지 못했어요.");
     }
   }
 
@@ -226,7 +235,8 @@ export default function PickPage() {
     if (!c) return;
     // 누른 순간 새 창으로 연다(휴대폰은 '핀둬둬에서 여시겠습니까?' → 앱 상품 페이지)
     window.open(c.url, "_blank", "noopener");
-    pddApi.wishOpen(id).then(() => void load(), () => {});
+    // 실패해도(다른 휴대폰에서 바뀜 등) 목록은 새로 읽는다
+    pddApi.wishOpen(id).then(() => void load(), () => void load());
   }
 
   // [찜하러 가기]: 체크한 물건 목록 칸을 연다. 앱으로 여는 것은 목록의 [열기]로 하나씩(아무 순서나)
@@ -245,7 +255,7 @@ export default function PickPage() {
       setState(await pddApi.wishCheck(ids));
       setWishQueue(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "확인을 시작하지 못했어요.");
+      await fail(e, "확인을 시작하지 못했어요.");
     } finally {
       setSendingWish(false);
     }
