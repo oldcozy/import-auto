@@ -296,7 +296,7 @@ def test_error_in_job_closes_session(monkeypatch):
     late.start()
     began = time.monotonic()
 
-    def broken(*a):
+    def broken(*a, **k):
         looks.append(1)
         if len(looks) > 1:
             raise KeyboardInterrupt
@@ -444,16 +444,29 @@ def phone(client, user, monkeypatch):
     return Phone()
 
 
-def test_same_qr_keeps_number_and_time_until_the_end(phone):
-    """420초 동안 그림은 한 번만 보내고 번호는 그대로다. 남은 시간은 끊기거나 늘지 않고 끝낼 시각까지 줄어든다."""
+def test_same_qr_keeps_number_and_time_only_goes_down(phone, client):
+    """같은 QR을 다시 받아도, [QR 보기]를 다시 눌러도 55초에서 줄기만 한다. 지나면 그림을 내주지 않고 새 그림을 기다린다."""
     lefts, take = [], 0
-    while phone.clock[0] < pdd_jobs.QR_LOGIN_S - 5:
+    while phone.clock[0] < 3 + qr_login.IMAGE_SECONDS - 3:
         take += 1
         view = phone.show(BLANK if take % 3 == 2 else qr(1, take, wrong=take % 3))
-        assert (view["state"], view["image_no"], view["image_left"]) == ("qr", 1, view["left"])
+        assert (view["state"], view["image_no"]) == ("qr", 1) and phone.image() == 200
         lefts.append(view["image_left"])
-    assert lefts[0] > 400 and all(a - b in (2, 3, 4) for a, b in zip(lefts, lefts[1:])) and lefts[-1] < 6
+    assert lefts[0] == qr_login.IMAGE_SECONDS == 55 and all(a - b == 3 for a, b in zip(lefts, lefts[1:])) and lefts[-1] <= 4
     assert sum("image" in b for b in phone.sent) == 1 and {b["state"] for b in phone.sent} == {"qr"}
+    for _ in range(5):
+        client.post("/api/pdd-login")
+        view = phone.show(qr(1, take))
+        assert (view["state"], view["image_id"], view["image_left"]) == ("qr", "", 0) and phone.image() == 404
+    view = phone.show(qr(2))
+    assert (view["image_no"], view["image_left"]) == (2, 55) and phone.image() == 200
+
+
+def test_picture_time_is_not_longer_than_the_job(phone):
+    """작업이 20초 뒤에 끝나면 새 그림도 20초만 쓸 수 있다."""
+    phone.clock[0] = pdd_jobs.QR_LOGIN_S - 23
+    view = phone.show(qr(1))
+    assert view["image_left"] == view["left"] == 20
 
 
 def test_other_qr_gets_new_number(phone):
@@ -468,22 +481,23 @@ def test_same_number_when_server_asks_again(phone):
     assert phone.show(qr(1, 2))["image_no"] == 1 and phone.image() == 200
 
 
-def test_picture_goes_away_when_news_stops(phone, client):
-    """소식이 끊기면 180초 안에 지운다. 사람이 다시 누르면 같은 번호로 다시 받는다."""
-    for take in range(100):
-        phone.show(qr(1, take))
+def test_waiting_for_new_picture_ends_when_news_stops(phone, client):
+    """소식이 끊겨도 그림은 55초에 지운다. 새 그림을 기다린다고 하는 것도 끝이 있고, 사람이 다시 누르면 다시 기다린다."""
+    phone.show(qr(1))
     phone.clock[0] += qr_login.IMAGE_SECONDS - 1
     assert phone.image() == 200
     phone.clock[0] += 2
-    assert phone.image() == 404 and phone.view()["state"] == "expired"
-    client.post("/api/pdd-login")
-    assert phone.show(qr(1, 200))["image_no"] == 1 and phone.image() == 200
+    assert phone.image() == 404 and phone.view()["state"] == "qr"
+    phone.clock[0] += qr_login.NEWS_SECONDS
+    assert phone.view()["state"] == "expired"
+    assert client.post("/api/pdd-login").json()["state"] == "qr" and phone.image() == 404
+    assert phone.show(qr(2))["image_no"] == 2 and phone.image() == 200
 
 
 def test_long_blank_is_not_counted_as_alive(phone):
     """하얗게만 찍히는 것이 1분을 넘으면 살아 있다고 하지 않는다. '못 찾았다'고도 하지 않는다."""
     phone.show(qr(1))
-    while phone.clock[0] < 3 + pdd_jobs.QR_UNSURE_S + qr_login.IMAGE_SECONDS + 5:
+    while phone.clock[0] < 3 + pdd_jobs.QR_UNSURE_S + qr_login.NEWS_SECONDS + 5:
         assert phone.show(BLANK)["state"] in ("qr", "expired")
     assert phone.image() == 404 and {b["state"] for b in phone.sent} == {"qr"} and len(phone.sent) <= 21
 
