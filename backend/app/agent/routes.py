@@ -193,7 +193,9 @@ def waiting(job_id: int, body: WaitingIn, session: Session = Depends(get_session
     if first:
         from app import notify
 
-        notify.notify_admins(session, "확인이 필요한 작업이 있어요", job.message[:150], "/")
+        # 핀둬둬 확인은 QR을 휴대폰에서 보는 화면(app/agent/qr_login.py)으로 보낸다
+        url = "/pdd-login" if job.kind.startswith("pdd_") else "/"
+        notify.notify_admins(session, "확인이 필요한 작업이 있어요", job.message[:150], url)
     session.commit()
     _last_seen["working"] = time.time()
     return {"ok": True, "status": job.status}

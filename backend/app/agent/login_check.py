@@ -98,6 +98,10 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
     from app import notify
 
     label = LABELS[_service(job.kind)]
+    if job.kind == SERVICES["pdd"]:  # QR을 휴대폰에서 보고 승인하는 화면(app/agent/qr_login.py)으로 보낸다
+        title = "핀둬둬 로그인이 풀렸어요" if state == "login" else "핀둬둬에 보안 확인이 나왔어요"
+        notify.notify_admins(session, title, "눌러서 [QR 보기]를 하고 핀둬둬 앱으로 찍어 주세요", "/pdd-login")
+        return
     if state == "login":
         notify.notify_admins(session, f"{label} 로그인이 풀렸어요", "서버 노트북 Aside 브라우저에서 다시 로그인해 주세요", "/")
     else:

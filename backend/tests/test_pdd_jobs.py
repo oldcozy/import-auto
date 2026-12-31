@@ -652,14 +652,16 @@ def test_results_record_host_used(aside):
 def test_no_pay_handler():
     assert "pdd_pay" not in pdd_jobs.HANDLERS
     assert sorted(pdd_jobs.HANDLERS) == ["pdd_cart_import", "pdd_fill", "pdd_images", "pdd_import", "pdd_login_check", "pdd_pick",
-                                         "pdd_wish_check"]
+                                         "pdd_qr_login", "pdd_wish_check"]
     for name in ("run_pay", "pay_script", "read_script", "_start_pay", "_PAY_JS", "_COMMON_JS", "OPEN_PROMPT"):
         assert not hasattr(pdd_jobs, name), name
 
 
 def test_script_has_no_click_or_pay_start_call():
     source = (SCRIPTS / "pdd_jobs.py").read_text(encoding="utf-8")
-    assert ".click(" not in source and "/api/agent/pdd/pay" not in source
+    # 누르는 코드는 만료된 QR의 새로 고침(_REFRESH_JS) 하나뿐이다
+    assert source.count(".click(") == 1 and pdd_jobs._REFRESH_JS.count(".click(") == 1
+    assert "/api/agent/pdd/pay" not in source
     assert "markPayButtons" not in source and "data-pay" not in source
 
 

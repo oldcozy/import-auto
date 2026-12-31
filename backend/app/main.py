@@ -6,6 +6,7 @@ from fastapi import FastAPI
 
 from app import auth, schedule
 from app.config import get_settings
+from app.agent.qr_login import router as qr_login_router
 from app.agent.routes import router as agent_router
 from app.asap.routes import router as asap_router
 from app.agent.routes import check_offline
@@ -40,6 +41,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="import-auto", lifespan=lifespan)
 app.include_router(auth.router)
 app.include_router(agent_router)
+app.include_router(qr_login_router)
 app.include_router(push_router)
 app.include_router(pdd_router)
 app.include_router(asap_router)
