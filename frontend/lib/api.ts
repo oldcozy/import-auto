@@ -258,6 +258,32 @@ export const pddApi = {
   pddSettings: () => request<PddSettings>("/api/pdd/settings"),
   savePddSettings: (body: PddSettingsInput) =>
     request<PddSettings>("/api/pdd/settings", { method: "PUT", body: JSON.stringify(body) }),
+
+  // 핀둬둬 로그인 QR(관리자, /pdd-login). QR은 서버 메모리에만 있고 화면도 저장해 두지 않는다
+  qrLogin: () => request<QrLoginState>("/api/pdd-login"),
+  startQrLogin: () => request<QrLoginState>("/api/pdd-login", { method: "POST" }),
+  qrLoginImage: () => request<Blob>("/api/pdd-login/image"),
+};
+
+export type QrLoginState = {
+  state: "idle" | "loading" | "qr" | "expired" | "ok" | "manual" | "failed";
+  /** 화면에 보인 것: qr / sms / puzzle / password / unknown */
+  seen: string;
+  /** 새 QR이 올 때마다 커진다 */
+  image_no: number;
+  /** 이 QR이 화면에서 지워질 때까지, 기다리기가 끝날 때까지(초) */
+  image_left: number;
+  left: number;
+  /** 앞 작업이 끝나기를 기다리는 중 */
+  queued: boolean;
+  /** 고르기가 QR 확인을 기다리는 중(확인되면 이어서 고른다) */
+  for_pick: boolean;
+  /** 만료됐는데 자동으로 새로 고칠 수 없어 노트북에서 직접 해야 함 */
+  by_hand: boolean;
+  /** 로그인된 뒤 다시 시작한 일(가져오기·찜 확인·고르기) */
+  resumed: string;
+  message: string;
+  agent_online: boolean;
 };
 
 export type PddSettings = {

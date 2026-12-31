@@ -14,6 +14,7 @@ import json
 import sys
 import urllib.error as urllib_error
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -207,7 +208,8 @@ def test_security_stop_waits_then_resumes_when_human_clears(aside):
 def _fake_clock(monkeypatch, check_cost=0):
     """기다리기용 가짜 시계: 쉬면(sleep) 그만큼, 확인 한 번에 check_cost초 흐른다."""
     clock = [0.0]
-    monkeypatch.setattr(pdd_jobs.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    # time.sleep을 통째로 바꾸면 subprocess가 안에서 쉬는 것까지 가짜 시계에 더해져, 바쁠 때 시험이 흔들린다. pdd_jobs의 것만 바꾼다
+    monkeypatch.setattr(pdd_jobs, "time", SimpleNamespace(sleep=lambda s: clock.__setitem__(0, clock[0] + s)))
     real_repl = agent.Context.aside_repl
 
     def slow_repl(self, code, timeout_s=120):
@@ -650,14 +652,16 @@ def test_results_record_host_used(aside):
 def test_no_pay_handler():
     assert "pdd_pay" not in pdd_jobs.HANDLERS
     assert sorted(pdd_jobs.HANDLERS) == ["pdd_cart_import", "pdd_fill", "pdd_images", "pdd_import", "pdd_login_check", "pdd_pick",
-                                         "pdd_wish_check"]
+                                         "pdd_qr_login", "pdd_wish_check"]
     for name in ("run_pay", "pay_script", "read_script", "_start_pay", "_PAY_JS", "_COMMON_JS", "OPEN_PROMPT"):
         assert not hasattr(pdd_jobs, name), name
 
 
 def test_script_has_no_click_or_pay_start_call():
     source = (SCRIPTS / "pdd_jobs.py").read_text(encoding="utf-8")
-    assert ".click(" not in source and "/api/agent/pdd/pay" not in source
+    # 누르는 코드는 만료된 QR의 새로 고침(_REFRESH_JS) 하나뿐이다
+    assert source.count(".click(") == 1 and pdd_jobs._REFRESH_JS.count(".click(") == 1
+    assert "/api/agent/pdd/pay" not in source
     assert "markPayButtons" not in source and "data-pay" not in source
 
 

@@ -1,0 +1,358 @@
+"""핀둬둬 로그인 QR을 관리자 휴대폰에서 보고 승인하기(공용, 2026-12-31).
+
+핀둬둬 로그인이 풀리거나 QR 확인이 나오면, 연결기가 노트북 화면의 QR만 찍어 여기로 보내고 관리자가 /pdd-login에서 본다.
+본인이 핀둬둬 앱으로 승인하는 정식 로그인이다. 문자 인증·퍼즐은 여기서 하지 않고 '노트북에서 직접'이라고만 알린다.
+
+관리자
+- GET  /api/pdd-login         → 지금 상태(state: idle / loading / qr / expired / ok / manual / failed)와 남은 시간
+- GET  /api/pdd-login/image   → QR 그림(보일 것이 없으면 404)
+- POST /api/pdd-login         → [QR 보기]: pdd_qr_login 작업을 줄 세운다. 고르기가 QR을 기다리는 중이면 그 QR을 다시 받는다
+연결기(scripts/pdd_jobs.py QrRelay)
+- POST /api/agent/pdd-login/{job_id} {state, expired, by_hand, left, image} → {ok, resend}
+  진행 중(running)인 pdd_qr_login·pdd_pick 작업만 받는다. resend=true면 그림을 다시 보내 달라는 뜻
+
+QR 다루기(로그인 권한과 같다)
+- 이 프로세스의 메모리(_slot)에만 둔다. 서버 프로세스는 하나다. DB·파일·작업 결과·기록에 넣지 않는다.
+- 로그인됨·만료 표시·작업 끝남이면 바로, 아무 소식이 없어도 IMAGE_SECONDS 뒤에는 지운다.
+- 모든 응답은 Cache-Control: no-store.
+"""
+
+import base64
+import binascii
+import json
+import threading
+import time
+from dataclasses import dataclass
+from datetime import timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app import models, notify
+from app.agent import jobs, login_check
+from app.agent.routes import agent_state, require_agent
+from app.auth import require_admin
+from app.db import get_session
+from app.pdd import imports, pick, wish
+
+KIND = "pdd_qr_login"
+WATCHED = (KIND, pick.PICK_KIND)  # QR을 보낼 수 있는 작업(고르기는 QR 확인을 기다리는 동안)
+PAGE = "/pdd-login"
+IMAGE_SECONDS = 180
+IMAGE_MAX = 300 * 1024
+SHOW_RESULT_MINUTES = 10  # 끝난 작업의 결과를 화면에 보이는 시간
+MANUAL = {"sms": "문자 인증", "puzzle": "퍼즐 맞추기", "password": "비밀번호", "unknown": ""}  # 사람이 노트북에서 할 것
+SEEN = ("qr", *MANUAL)
+STATES = (*SEEN, "loading", "checking", "ok", "closed")
+NO_STORE = {"Cache-Control": "no-store"}
+
+
+def _no_store(response: Response) -> None:
+    response.headers.update(NO_STORE)
+
+
+router = APIRouter(prefix="/api", dependencies=[Depends(_no_store)])
+
+
+# ---------------------------------------------------------------- 메모리에 든 QR
+
+
+@dataclass
+class Slot:
+    job_id: int
+    state: str = "loading"
+    expired: bool = False
+    by_hand: bool = False   # 만료됐는데 연결기가 새로 고칠 수 없다(3번을 다 썼거나 단추를 못 찾음)
+    image: bytes = b""
+    media_type: str = ""
+    image_no: int = 0       # 새 그림이 올 때마다 1씩(화면이 새 그림인지 아는 값)
+    image_until: float = 0
+    until: float = 0        # 연결기가 기다리는 끝 시각
+    resend: bool = False    # 그림을 다시 달라고 함(지운 뒤 QR이 다시 보임, 사람이 [QR 보기]를 다시 누름)
+    told: bool = False
+
+    def __repr__(self) -> str:  # 기록에 그림이 섞이지 않게
+        return f"Slot(job_id={self.job_id}, state={self.state!r}, image_no={self.image_no})"
+
+
+_slot: Slot | None = None
+_lock = threading.Lock()  # 화면·연결기 요청과 지우는 타이머가 다른 스레드에서 온다
+
+
+def _now() -> float:
+    """남은 시간을 재는 시계(테스트에서 바꿔 끼운다)."""
+    return time.monotonic()
+
+
+def clear() -> None:
+    """자리를 비운다. 타이머가 자리를 붙들고 있어도 그림은 바로 사라지게 먼저 지운다."""
+    global _slot
+    with _lock:
+        if _slot is not None:
+            _slot.image = b""
+        _slot = None
+
+
+def _wipe(slot: Slot, image_no: int) -> None:
+    """IMAGE_SECONDS가 지난 그림을 지운다(타이머). 그새 새 그림이 왔으면 그대로 둔다."""
+    with _lock:
+        if slot.image_no == image_no:
+            slot.image = b""
+
+
+def _live(session: Session) -> Slot | None:
+    """진행 중인 작업의 QR 자리. 작업이 끝났으면 지우고 None, 시간이 지난 그림은 지운다."""
+    slot = _slot
+    if slot is None:
+        return None
+    job = session.get(models.Job, slot.job_id)
+    if job is None or job.status != "running":
+        clear()
+        return None
+    if slot.image and _now() >= slot.image_until:
+        _wipe(slot, slot.image_no)
+    return slot
+
+
+# ---------------------------------------------------------------- 연결기
+
+
+class ReportIn(BaseModel):
+    state: str = Field(max_length=20)
+    expired: bool = False
+    by_hand: bool = False
+    left: int = 0
+    image: str = ""  # base64. 크기는 아래에서 본다(검사 오류 응답에 그림이 되돌아가지 않게)
+
+
+def _decode(text: str) -> tuple[bytes, str]:
+    if len(text) > IMAGE_MAX * 4 // 3 + 4:
+        raise HTTPException(413, "그림이 너무 커요", headers=NO_STORE)
+    try:
+        data = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(400, "그림을 읽지 못했어요", headers=NO_STORE) from None
+    if len(data) > IMAGE_MAX:
+        raise HTTPException(413, "그림이 너무 커요", headers=NO_STORE)
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return data, "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return data, "image/jpeg"
+    raise HTTPException(400, "PNG나 JPEG 그림이 아니에요", headers=NO_STORE)
+
+
+@router.post("/agent/pdd-login/{job_id}", dependencies=[Depends(require_agent)])
+def report(job_id: int, body: ReportIn, session: Session = Depends(get_session)) -> dict:
+    global _slot
+    job = session.get(models.Job, job_id)
+    if job is None:
+        raise HTTPException(404, "작업이 없어요")
+    if job.kind not in WATCHED or job.status != "running":
+        raise HTTPException(409, "QR을 받을 수 있는 작업이 아니에요")
+    if body.state not in STATES:
+        raise HTTPException(400, "모르는 상태예요")
+    showing = body.state == "qr" and not body.expired
+    image, media_type = _decode(body.image) if showing and body.image else (b"", "")
+    if body.state == "closed":
+        clear()
+        return {"ok": True, "resend": False}
+    with _lock:
+        slot = _slot
+        if slot is None or slot.job_id != job_id:
+            if slot is not None:
+                slot.image = b""
+            slot = _slot = Slot(job_id, resend=True)  # 처음이거나 서버를 다시 켰다: 그림을 다시 받는다
+        slot.state, slot.expired, slot.by_hand = body.state, body.expired, body.by_hand
+        slot.until = _now() + max(0, min(body.left, 600))
+        if image:
+            slot.image, slot.media_type = image, media_type
+            slot.image_no += 1
+            slot.image_until = _now() + IMAGE_SECONDS
+            slot.resend = False
+            timer = threading.Timer(IMAGE_SECONDS, _wipe, (slot, slot.image_no))
+            timer.daemon = True
+            timer.start()
+        elif not showing:
+            slot.image = b""
+            slot.resend = True  # 같은 QR로 돌아오면 연결기는 '이미 보냄'으로 알고 있으므로 다시 달라고 한다
+        resend = showing and slot.resend
+        tell = job.kind == KIND and body.state in ("sms", "puzzle") and not slot.told  # 고르기는 기다리기 시작할 때 이미 알렸다
+        slot.told = slot.told or tell
+    if tell:
+        notify.notify_admins(session, "핀둬둬 로그인은 직접 해 주세요",
+                             f"{MANUAL[body.state]} 화면이 나왔어요. 노트북 화면에서 직접 해 주세요", PAGE)
+        session.commit()
+    return {"ok": True, "resend": resend}
+
+
+# ---------------------------------------------------------------- 로그인된 뒤 멈춘 일 다시 하기
+
+RESUME_WITHIN = timedelta(hours=1)
+RESUME_LABELS = {imports.KIND: "가져오기", wish.KIND: "찜 확인", pick.PICK_KIND: "고르기"}  # 읽기만 하는 작업
+
+
+def _stopped_by_login(session: Session, profile: str) -> models.Job | None:
+    """같은 Aside 프로필에서 한 시간 안에 로그인·보안 확인 때문에 멈춘 마지막 작업."""
+    rows = session.scalars(
+        select(models.Job).join(models.User, models.User.id == models.Job.owner_id)
+        .where(models.User.aside_profile == profile, models.Job.kind.in_(RESUME_LABELS), models.Job.status == "failed",
+               models.Job.finished_at >= jobs.now() - RESUME_WITHIN)
+        .order_by(models.Job.finished_at.desc(), models.Job.id.desc()))
+    return next((j for j in rows if jobs.loads(j.result).get("stage") in login_check.BAD), None)
+
+
+def _resume_payload(session: Session, owner: models.User, job: models.Job) -> dict | None:
+    """멈춘 작업을 다시 할 때의 payload. 더 할 것이 없으면 None."""
+    payload = jobs.loads(job.payload)
+    if job.kind == imports.KIND:
+        return {**payload, "known": imports.known_orders(session, owner)}
+    if job.kind == wish.KIND:
+        ids = [i for i in payload.get("candidate_ids") or [] if isinstance(i, int)]
+        rows = session.scalars(select(models.Candidate.id).where(
+            models.Candidate.id.in_(ids), models.Candidate.owner_id == owner.id, models.Candidate.status == "new"))
+        left = set(rows)
+        return {**payload, "candidate_ids": [i for i in ids if i in left]} if left else None
+    # 고르기: 멈추기 전에 고른 것은 목록에 남아 있다. 모자란 수만, 이미 고른 상품은 빼고 이어서 고른다
+    latest = session.scalar(select(models.PickRequest).where(models.PickRequest.owner_id == owner.id)
+                            .order_by(models.PickRequest.id.desc()).limit(1))
+    if latest is None or latest.job_id != job.id:
+        return None  # 그 뒤에 새로 고르기나 장바구니 불러오기를 했다
+    kept = [c.goods_id for c in latest.candidates]
+    count = payload.get("max_count") if isinstance(payload.get("max_count"), int) else latest.max_count
+    done = jobs.loads(job.result).get("kept")
+    count -= done if isinstance(done, int) else 0
+    if count < 1:
+        return None
+    exclude = payload.get("exclude_goods_ids") if isinstance(payload.get("exclude_goods_ids"), list) else []
+    return {**payload, "max_count": count, "exclude_goods_ids": list(dict.fromkeys([*exclude, *kept]))}
+
+
+def resume_stopped(session: Session, profile: str) -> models.Job | None:
+    """로그인 때문에 멈춘 마지막 일 하나를 다시 줄 세운다. 그 뒤에 같은 일이 끝났거나 진행 중이면 하지 않는다."""
+    job = _stopped_by_login(session, profile) if profile else None
+    owner = session.get(models.User, job.owner_id) if job else None
+    if job is None or owner is None or not owner.active:
+        return None
+    again = session.scalar(select(models.Job.id).where(
+        models.Job.owner_id == owner.id, models.Job.kind == job.kind,
+        models.Job.status.in_(jobs.ACTIVE) | ((models.Job.status == "done") & (models.Job.id > job.id))).limit(1))
+    if again is not None:
+        return None
+    payload = _resume_payload(session, owner, job)
+    if payload is None:
+        return None
+    new = jobs.enqueue(session, owner, job.kind, payload)
+    if job.kind == pick.PICK_KIND:  # 결과를 같은 고르기 목록에 넣는다
+        for request in session.scalars(select(models.PickRequest).where(models.PickRequest.job_id == job.id)):
+            request.job_id = new.id
+        session.flush()
+    return new
+
+
+def handle_result(session: Session, job: models.Job, status: str, result: dict) -> None:
+    clear()
+    # 연결기가 보낸 것 중 정해진 값만 남긴다(QR이나 화면 글이 DB에 들어가지 않게)
+    seen = result.get("seen") if result.get("seen") in SEEN else ""
+    state = result.get("state") if result.get("state") in ("ok", "expired", "timeout", "not_confirmed", "error") else ""
+    count = result.get("refreshes")
+    kept = {"stage": "qr_login", "state": state, "seen": seen, "refreshes": count if isinstance(count, int) else 0}
+    if status == "done" and state == "ok":
+        owner = session.get(models.User, job.owner_id)
+        again = resume_stopped(session, owner.aside_profile if owner else "")
+        if again is not None:
+            kept["resumed"] = again.kind
+    job.result = json.dumps(kept, ensure_ascii=False)
+
+
+jobs.on_result(KIND, handle_result)
+
+
+# ---------------------------------------------------------------- 관리자 화면
+
+
+def _active_job(session: Session) -> models.Job | None:
+    return session.scalar(select(models.Job).where(models.Job.kind == KIND, models.Job.status.in_(jobs.ACTIVE))
+                          .order_by(models.Job.id).limit(1))
+
+
+def _view(session: Session) -> dict:
+    out = {"state": "idle", "seen": "", "image_no": 0, "image_left": 0, "left": 0, "queued": False, "for_pick": False,
+           "by_hand": False, "resumed": "", "message": "", "agent_online": agent_state()["online"]}
+    slot, active = _live(session), _active_job(session)
+    if slot is not None and not (slot.state == "ok" and active is not None):
+        out["for_pick"] = active is None or active.id != slot.job_id
+        out["left"] = max(0, int(slot.until - _now()))
+        if slot.state in MANUAL:
+            return {**out, "state": "manual", "seen": slot.state}
+        if slot.state == "ok":
+            return {**out, "state": "ok", "left": 0}
+        if slot.state != "qr":
+            return {**out, "state": "loading"}
+        out["seen"] = "qr"
+        if slot.image:
+            return {**out, "state": "qr", "image_no": slot.image_no, "image_left": max(0, int(slot.image_until - _now()))}
+        waiting_new = not slot.expired and (slot.resend or not slot.image_no)
+        return {**out, "state": "loading" if waiting_new else "expired", "by_hand": slot.expired and slot.by_hand}
+    if active is not None:
+        return {**out, "state": "loading", "queued": active.status == "queued"}
+    job = session.scalar(select(models.Job).where(
+        models.Job.kind == KIND, models.Job.status.in_(jobs.RESULT_STATUSES),
+        models.Job.finished_at >= jobs.now() - timedelta(minutes=SHOW_RESULT_MINUTES)).order_by(models.Job.id.desc()).limit(1))
+    if job is None:
+        return out
+    result = jobs.loads(job.result)
+    state = result.get("state")
+    out.update(seen=result.get("seen") or "", message=job.message)
+    if state == "ok":
+        return {**out, "state": "ok", "resumed": RESUME_LABELS.get(result.get("resumed"), "")}
+    if state == "expired" or (state == "timeout" and out["seen"] == "qr"):
+        return {**out, "state": "expired"}
+    return {**out, "state": "manual" if out["seen"] in MANUAL else "failed"}
+
+
+def _target(session: Session, admin: models.User) -> models.User | None:
+    """어느 계정의 Aside 프로필에서 로그인할지: 로그인 때문에 멈춘 일이 있는 계정 → 정기 확인에서 풀린 계정 → 관리자 → 처음 계정."""
+    users = session.scalars(select(models.User).where(models.User.active.is_(True), models.User.aside_profile != "")
+                            .order_by(models.User.id)).all()
+    stopped = [(job, u) for u in users if (job := _stopped_by_login(session, u.aside_profile))]
+    if stopped:
+        return max(stopped, key=lambda pair: pair[0].id)[1]
+    states = login_check.states(session)
+    bad = [u for u in users if states.get(u.username, {}).get("pdd") in login_check.BAD]
+    own = [u for u in users if u.id == admin.id]
+    return next(iter([*bad, *own, *users]), None)
+
+
+@router.get("/pdd-login")
+def state(_admin: models.User = Depends(require_admin), session: Session = Depends(get_session)) -> dict:
+    jobs.mark_stale(session)
+    session.commit()
+    return _view(session)
+
+
+@router.post("/pdd-login")
+def start(admin: models.User = Depends(require_admin), session: Session = Depends(get_session)) -> dict:
+    """[QR 보기]. 이미 QR 작업이 돌거나 고르기가 확인을 기다리는 중이면 새로 만들지 않고 그림만 다시 받는다."""
+    jobs.mark_stale(session)
+    slot = _live(session)
+    if slot is not None and slot.state != "ok":
+        with _lock:
+            slot.resend = slot.resend or not slot.image
+    elif _active_job(session) is None:
+        target = _target(session, admin)
+        if target is None:
+            raise HTTPException(400, "Aside 프로필이 정해진 계정이 없어요", headers=NO_STORE)
+        jobs.enqueue(session, target, KIND, {})
+    session.commit()
+    return _view(session)
+
+
+@router.get("/pdd-login/image")
+def image(_admin: models.User = Depends(require_admin), session: Session = Depends(get_session)) -> Response:
+    slot = _live(session)
+    data = slot.image if slot is not None else b""
+    if slot is None or not data:
+        raise HTTPException(404, "보여 줄 QR이 없어요", headers=NO_STORE)
+    return Response(data, media_type=slot.media_type, headers={**NO_STORE, "X-Content-Type-Options": "nosniff"})

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import type { AgentJob, AgentNotice as Notice } from "../../lib/api";
 
 // PC·자동 도우미 상태와 멈춘 이유를 어머니 말로 보인다. 기술 설명은 관리자(is_admin)에게만.
@@ -30,6 +31,11 @@ export function JobStopped({ job, what, isAdmin }: { job: AgentJob | null | unde
         {kept > 0 && ` 그 전에 고른 ${kept}개는 아래에 있어요.`}
       </p>
       {isAdmin && <p className="muted">관리자용: {job.admin_detail || job.message}</p>}
+      {isAdmin && job.result?.need_admin === true && (
+        <p>
+          <Link href="/pdd-login">핀둬둬 로그인 QR 보기</Link>
+        </p>
+      )}
     </div>
   );
 }
