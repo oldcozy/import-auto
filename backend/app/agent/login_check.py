@@ -25,10 +25,14 @@
   새로 센다. 알림도 새로 한 번 할 수 있다.
 - 두 번을 잇달아 써 버리지 않게 앞 시도가 끝나고 RETRY_MINUTES 안의 확인에는 넣지 않는다(노트북을 다시 켠 직후 등).
 - 다시 시도할 것이 남았으면 result.waiting=true로 적어 두고 알림을 미룬다. 끝내 안 되면 까닭을 적어 한 번만 알린다.
+- 로그인을 기다리는 작업(app/agent/hold.py)이 있으면 그 사이트만 WAITING_MINUTES마다 더 확인한다(check_for_waiting).
+  늘린 확인은 읽기만 한다: payload에 auto_login을 넣지 않고 waiting_job=true로 표시한다. 저절로 로그인은 정기 확인만 하므로
+  누르는 횟수도 간격도 그대로다. 기다리는 작업은 '진행 중'으로 세지 않아 정기 확인을 막지 않는다(_busy).
 - 연결기가 한동안 안 보이다가 다시 붙으면(app/agent/routes.py) check_after_reconnect로 한 번 확인한다.
 """
 
 import json
+from collections.abc import Iterator
 from datetime import timedelta
 
 from sqlalchemy import delete, select
@@ -48,6 +52,9 @@ SCHEDULE_NAME = "login_check"
 ASAP_KIND = SERVICES["asap"]
 MAX_ATTEMPTS = 2
 UNREAD_LIMIT = 4
+LOOK_BACK = 10  # 마지막으로 안 상태를 찾을 때 거슬러 보는 정기 확인 수
+WAITING_MINUTES = 5
+QR_KIND = "pdd_qr_login"  # app/agent/qr_login.py가 이 모듈을 부르므로 이름만 둔다
 RETRY_MINUTES = 10
 RELOGIN_WHY = {
     "no_credential": "노트북에 등록된 에이셉 로그인 정보가 없어 저절로 로그인하지 못했어요. ",
@@ -84,6 +91,24 @@ def _sure_ok(job: models.Job) -> bool:
 
 def _not_started(job: models.Job) -> bool:
     return jobs.loads(job.result).get("not_started") is True
+
+
+def _is_extra(job: models.Job) -> bool:
+    """기다리는 작업 때문에 늘린 확인인가(check_for_waiting)."""
+    return jobs.loads(job.payload).get("waiting_job") is True
+
+
+def _finished(session: Session, owner_id: int, kind: str) -> Iterator[models.Job]:
+    """끝난 확인 작업을 새것부터, 정기 확인 LOOK_BACK개까지. 늘린 확인은 수에 넣지 않는다
+    (넣으면 상태를 못 읽는 일이 이어질 때 마지막으로 안 상태를 몇 배 빨리 잊는다)."""
+    regular = 0
+    for job in session.scalars(select(models.Job).where(
+            models.Job.owner_id == owner_id, models.Job.kind == kind,
+            models.Job.status.in_(jobs.RESULT_STATUSES)).order_by(models.Job.id.desc()).limit(LOOK_BACK * 10)):
+        yield job
+        regular += not _is_extra(job)
+        if regular >= LOOK_BACK:
+            return
 
 
 def _targets(session: Session) -> list[models.User]:
@@ -152,9 +177,27 @@ def _prune(session: Session) -> None:
 
 
 def _busy(session: Session, user: models.User) -> bool:
-    return session.scalar(select(models.Job.id).where(
-        models.Job.owner_id == user.id, models.Job.status.in_(jobs.ACTIVE),
-        models.Job.kind.notin_(KINDS)).limit(1)) is not None
+    """진행 중인 작업이 있는가. 로그인을 기다리는 작업은 뺀다(세면 로그인돼도 확인하지 못해 끝내 시작하지 못한다)."""
+    from app.agent import hold  # hold가 이 모듈을 부르므로 늦게 부른다
+
+    rows = session.scalars(select(models.Job).where(
+        models.Job.owner_id == user.id, models.Job.status.in_(jobs.ACTIVE), models.Job.kind.notin_(KINDS))).all()
+    return any(not hold.is_waiting(session, job) for job in rows)
+
+
+def _enqueue(session: Session, user: models.User, kind: str) -> models.Job:
+    """정기 확인을 줄 세운다. 정기 확인이 이미 있으면 그것을 돌려준다. 늘린 확인에 밀려 저절로 로그인을 거르지 않게,
+    기다리는 늘린 확인은 정기 확인으로 바꾸고 이미 도는 것이면 하나 더 만든다."""
+    payload = _payload(session, user, kind)
+    for job in session.scalars(select(models.Job).where(
+            models.Job.owner_id == user.id, models.Job.kind == kind,
+            models.Job.status.in_(jobs.ACTIVE)).order_by(models.Job.id)):
+        if not _is_extra(job):
+            return job
+        if job.status == "queued":
+            job.payload = json.dumps(payload, ensure_ascii=False)
+            return job
+    return jobs.enqueue(session, user, kind, payload, dedupe=False)
 
 
 def enqueue_all(session: Session, force: bool = False) -> list[int]:
@@ -170,7 +213,7 @@ def enqueue_all(session: Session, force: bool = False) -> list[int]:
         if not force and _busy(session, user):
             continue
         for kind in KINDS:
-            job = jobs.enqueue(session, user, kind, _payload(session, user, kind))
+            job = _enqueue(session, user, kind)
             if force and kind == ASAP_KIND and auto_login_on():
                 _start_over(job)
             queued.append(job.id)
@@ -197,10 +240,9 @@ def _previous(session: Session, job: models.Job) -> models.Job | None:
     """이 작업 전에 마지막으로 상태를 안 확인 작업. 관리자가 새로 시작했으면 그 앞은 보지 않는다."""
     if jobs.loads(job.payload).get("reset"):
         return None
-    rows = session.scalars(select(models.Job).where(
-        models.Job.owner_id == job.owner_id, models.Job.kind == job.kind, models.Job.id != job.id,
-        models.Job.status.in_(jobs.RESULT_STATUSES)).order_by(models.Job.id.desc()).limit(10))
-    for row in rows:
+    for row in _finished(session, job.owner_id, job.kind):
+        if row.id == job.id:
+            continue
         if state_of(row):
             return row
         if jobs.loads(row.payload).get("reset"):
@@ -273,20 +315,55 @@ def handle_result(session: Session, job: models.Job, status: str, result: dict) 
         notify.notify_admins(session, f"{label}에 보안 확인이 나왔어요", "서버 노트북 Aside 브라우저에서 사람이 확인해 주세요", "/")
 
 
+def _last_known(session: Session, user: models.User, kind: str) -> models.Job | None:
+    """상태를 안 마지막 확인 작업."""
+    return next((job for job in _finished(session, user.id, kind) if state_of(job)), None)
+
+
+def _target_of(session: Session, owner: models.User) -> models.User | None:
+    """이 계정의 Aside 프로필을 대표해 확인하는 계정."""
+    return next((u for u in _targets(session) if u.aside_profile == owner.aside_profile), None)
+
+
+def lost(session: Session, owner: models.User, service: str) -> models.Job | None:
+    """이 계정의 프로필에서 그 사이트 로그인이 풀렸거나 보안 확인에 걸린 것을 알면 그것을 안 확인 작업, 아니면 None.
+    정기 확인을 껐으면 옛 상태가 바뀔 길이 없으므로 모르는 것으로 본다."""
+    target = _target_of(session, owner) if get_settings().login_check_minutes > 0 else None
+    known = _last_known(session, target, SERVICES[service]) if target else None
+    if known is None or state_of(known) not in BAD:
+        return None
+    if service == "pdd":  # 그 뒤에 QR로 로그인했으면 다음 확인을 기다리지 않는다
+        for qr in session.scalars(
+                select(models.Job).join(models.User, models.User.id == models.Job.owner_id)
+                .where(models.User.aside_profile == owner.aside_profile, models.Job.kind == QR_KIND,
+                       models.Job.status == "done", models.Job.finished_at >= known.finished_at)):
+            if jobs.loads(qr.result).get("state") == "ok" and (qr.finished_at, qr.id) > (known.finished_at, known.id):
+                return None
+    return known
+
+
+def check_for_waiting(session: Session, owner: models.User, service: str) -> models.Job | None:
+    """로그인을 기다리는 작업이 있을 때 연결기가 일을 물을 때마다 부른다. 앞 확인이 끝난 지 WAITING_MINUTES가 지났으면
+    읽기만 하는 확인을 하나 더 줄 세운다."""
+    target = _target_of(session, owner)
+    if target is None:
+        return None
+    last = session.scalar(select(models.Job).where(
+        models.Job.owner_id == target.id, models.Job.kind == SERVICES[service]).order_by(models.Job.id.desc()).limit(1))
+    if last is not None and (last.status in jobs.ACTIVE or (
+            last.finished_at and last.finished_at > jobs.now() - timedelta(minutes=WAITING_MINUTES))):
+        return None
+    return jobs.enqueue(session, target, SERVICES[service], {"waiting_job": True})
+
+
 def states(session: Session) -> dict[str, dict[str, str | None]]:
     """프로필별 마지막으로 안 상태 {계정 이름: {"pdd": "ok"|"login"|"security"|None, "asap": ...}}."""
     out: dict[str, dict[str, str | None]] = {}
     for user in _targets(session):
         row: dict[str, str | None] = {}
         for service, kind in SERVICES.items():
-            row[service] = None
-            for job in session.scalars(select(models.Job).where(
-                    models.Job.owner_id == user.id, models.Job.kind == kind,
-                    models.Job.status.in_(jobs.RESULT_STATUSES)).order_by(models.Job.id.desc()).limit(10)):
-                state = state_of(job)
-                if state:
-                    row[service] = state
-                    break
+            known = _last_known(session, user, kind)
+            row[service] = state_of(known) if known else None
         out[user.username] = row
     return out
 

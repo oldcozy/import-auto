@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app import models
-from app.agent import jobs
+from app.agent import hold, jobs
 from app.agent.routes import agent_state, require_agent
 from app import notify
 from app.asap import match, service, status, todo, upload
@@ -515,7 +515,7 @@ def approve_upload(
     settings = session.get(models.AsapSettings, user.id)
     latest = upload.latest_job(session, bundle)
     check = service.bundle_check(bundle, settings)
-    block = _upload_block(session, user, bundle, check, latest)
+    block = _upload_block(session, user, bundle, check, latest) or hold.ask_again_message(session, user, upload.KIND)
     if block:
         raise HTTPException(400, block)
     previous = service.previous_ship_method(session, user.id, settings, exclude_id=bundle.id)
@@ -614,7 +614,7 @@ def approve_submit(
     bundle = _get_bundle(session, user, bundle_id)
     settings = session.get(models.AsapSettings, user.id)
     latest = upload.latest_job(session, bundle)
-    block = _submit_block(user, bundle, settings, latest, session)
+    block = _submit_block(user, bundle, settings, latest, session) or hold.ask_again_message(session, user, upload.KIND)
     if block:
         raise HTTPException(400, block)
     assert latest is not None
