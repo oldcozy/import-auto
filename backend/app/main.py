@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
-from app import auth, schedule
+from app import auth, backup_check, schedule  # noqa: F401 (backup_check: 백업 확인 일 등록)
 from app.config import get_settings
 from app.agent.qr_login import router as qr_login_router
 from app.agent.routes import router as agent_router

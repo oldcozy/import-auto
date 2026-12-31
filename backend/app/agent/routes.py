@@ -37,6 +37,8 @@ from app.db import get_session
 router = APIRouter(prefix="/api")
 _last_seen: dict[str, float] = {}
 ONLINE_SECONDS = 60
+RECONNECT_SECONDS = 180  # 이만큼 안 보이다가 붙으면 '다시 붙음'(노트북을 다시 켬 등). 짧은 끊김은 세지 않는다
+_reconnected = {"check": False}  # 다시 붙은 뒤 로그인 확인을 아직 줄 세우지 않음
 
 
 def require_agent(authorization: str = Header("")) -> None:
@@ -46,7 +48,10 @@ def require_agent(authorization: str = Header("")) -> None:
     given = authorization.removeprefix("Bearer ").strip()
     if not hmac.compare_digest(given.encode(), token.encode()):
         raise HTTPException(401, "연결기 토큰이 맞지 않아요")
-    _last_seen["agent"] = time.time()
+    seen, now = _last_seen.get("agent"), time.time()
+    if seen is None or now - seen >= RECONNECT_SECONDS:  # None: 서버가 막 켜짐
+        _reconnected["check"] = True
+    _last_seen["agent"] = now
 
 
 OFFLINE_ALERT_MINUTES = 10
@@ -129,6 +134,8 @@ def ping() -> dict:
 
 @router.post("/agent/jobs/claim", dependencies=[Depends(require_agent)])
 def claim(body: ClaimIn, session: Session = Depends(get_session)) -> dict:
+    if _reconnected["check"] and login_check.check_after_reconnect(session):
+        _reconnected["check"] = False
     job = jobs.claim(session, body.kinds, body.claim_token)
     session.commit()
     if job is None:
