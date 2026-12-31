@@ -21,6 +21,20 @@ def set_profile(username: str = "mom", profile: str = "profile-1"):
         s.commit()
 
 
+def make_admin(username: str = "mom"):
+    with SessionLocal() as s:
+        s.query(models.User).filter_by(username=username).one().is_admin = True
+        s.commit()
+
+
+def turn_on_auto_submit(username: str = "mom"):
+    """이미 켜져 있는 계정. 켜는 API는 관리자만 쓸 수 있어 DB에 바로 넣는다(이 계정은 관리자가 아닌 채로 둔다)."""
+    with SessionLocal() as s:
+        user = s.query(models.User).filter_by(username=username).one()
+        s.get(models.AsapSettings, user.id).auto_submit = True
+        s.commit()
+
+
 @pytest.fixture
 def ready(logged_in):
     """올릴 수 있는 개인용 묶음 하나(주문 2건, 물건 3줄)."""
@@ -80,6 +94,7 @@ def test_approve_creates_job_without_personal_info(ready):
 
 def test_approve_uses_auto_submit_setting(ready):
     client, b = ready
+    make_admin()
     r = client.put("/api/asap/settings", json={"auto_submit": True})
     assert r.json()["auto_submit"] is True
     client.post(f"/api/bundles/{b['id']}/upload")
@@ -217,7 +232,7 @@ def test_result_ready_keeps_bundle_for_person(ready):
 
 def test_result_submitted_records_request_no(ready):
     client, b = ready
-    client.put("/api/asap/settings", json={"auto_submit": True})
+    turn_on_auto_submit()
     client.post(f"/api/bundles/{b['id']}/upload")
     job = claim(client)
     send(client, job["id"], "done", {"stage": "submitted", "request_no": "GR0000000001"})
@@ -231,7 +246,7 @@ def test_result_submitted_records_request_no(ready):
 
 def test_result_needs_check_after_submit_blocks_retry(ready):
     client, b = ready
-    client.put("/api/asap/settings", json={"auto_submit": True})
+    turn_on_auto_submit()
     client.post(f"/api/bundles/{b['id']}/upload")
     job = claim(client)
     send(client, job["id"], "needs_check", {"stage": "clicked"}, "결과를 읽지 못했어요.")
@@ -265,6 +280,7 @@ def test_result_already_applied(ready):
 
 
 def test_settings_auto_submit_default_off(logged_in):
+    make_admin()
     assert logged_in.get("/api/asap/settings").json()["auto_submit"] is False
     assert logged_in.put("/api/asap/settings", json={"auto_submit": True}).json()["auto_submit"] is True
     assert logged_in.put("/api/asap/settings", json={"phone": "010"}).json()["auto_submit"] is True
@@ -389,24 +405,18 @@ def test_excel_made_box_can_be_deleted(ready):
 
 
 def _stuck_after_submit(client, b, detail_text="주소 /service/service_03_excel.php → ? · 창 없음"):
-    client.put("/api/asap/settings", json={"auto_submit": True})
+    turn_on_auto_submit()
     client.post(f"/api/bundles/{b['id']}/upload")
     job = claim(client)
     send(client, job["id"], "needs_check", {"stage": "clicked", "admin_detail": detail_text}, "결과를 몰라요.")
     return job
 
 
-def _make_admin(username="mom"):
-    with SessionLocal() as s:
-        s.query(models.User).filter_by(username=username).one().is_admin = True
-        s.commit()
-
-
 def test_admin_detail_only_for_admin(ready):
     client, b = ready
     _stuck_after_submit(client, b)
     assert client.get(f"/api/bundles/{b['id']}").json()["upload"]["admin_detail"] == ""
-    _make_admin()
+    make_admin()
     assert "창 없음" in client.get(f"/api/bundles/{b['id']}").json()["upload"]["admin_detail"]
 
 
@@ -414,7 +424,7 @@ def test_confirm_not_in_asap_is_admin_only_and_allows_retry(ready):
     client, b = ready
     job = _stuck_after_submit(client, b)
     assert client.post(f"/api/bundles/{b['id']}/upload/not-in-asap").status_code == 403
-    _make_admin()
+    make_admin()
     r = client.post(f"/api/bundles/{b['id']}/upload/not-in-asap")
     assert r.status_code == 200, r.text
     detail = r.json()
@@ -432,7 +442,7 @@ def test_confirm_not_in_asap_is_admin_only_and_allows_retry(ready):
 
 def test_asap_rejected_shows_and_allows_retry(ready):
     client, b = ready
-    client.put("/api/asap/settings", json={"auto_submit": True})
+    turn_on_auto_submit()
     client.post(f"/api/bundles/{b['id']}/upload")
     job = claim(client)
     send(client, job["id"], "failed",
@@ -444,5 +454,5 @@ def test_asap_rejected_shows_and_allows_retry(ready):
     assert detail["upload"]["admin_detail"] == ""  # 어머니에게는 오류 줄을 보이지 않는다
     assert detail["upload_block"] == ""  # 바로 다시 할 수 있다
     assert len(jobs_of(b["id"])) == 1  # 자동으로 다시 하지 않는다
-    _make_admin()
+    make_admin()
     assert "General" in client.get(f"/api/bundles/{b['id']}").json()["upload"]["admin_detail"]

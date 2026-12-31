@@ -20,6 +20,8 @@ export default function AppBar() {
   const active = (href: string) => (href === "/" ? pathname === "/" : pathname.startsWith(href));
 
   async function logout() {
+    // 사진 [닫기]를 두 번 누르면 두 번째가 여기 떨어진다. 한 번 묻는다.
+    if (!window.confirm("로그아웃할까요?")) return;
     await api.logout().catch(() => {});
     window.location.replace("/login");
   }
