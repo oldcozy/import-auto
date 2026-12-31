@@ -593,10 +593,8 @@ def download_excel(
     if jobs.mark_stale(session):  # 신호가 끊긴 신청도 '신청됐는지 모름'으로 보고 막는다
         session.commit()
     bundle, helping = _get_for_help(session, user, bundle_id)
-    _require_editable(bundle)
-    if upload.unknown_submit(upload.latest_job(session, bundle)):
-        # 이미 신청됐을 수 있다. 이 엑셀을 직접 올리면 두 번 신청될 수 있다(주인도 관리자도)
-        raise HTTPException(400, CHECKING_LOCKED_MESSAGE)
+    # 올리는 중이거나 이미 신청됐을 수 있으면 막는다. 이 엑셀을 직접 올리면 두 번 신청될 수 있다(주인도 관리자도)
+    _require_editable(bundle, session)
     if bundle.purpose != Purpose.PERSONAL:
         return _excel_error([service.BUSINESS_NOT_READY])
 

@@ -111,6 +111,9 @@ code { font-size: 0.85em; overflow-wrap: anywhere; }
 .btn.grow { flex: 1; }
 .btn:disabled { opacity: 0.55; cursor: default; }
 .actions { display: flex; gap: 8px; margin: 16px 0; }
+/* 낱말 안에서 끊지 않고, 한 줄에 다 못 들어가면 위아래로 놓는다(주문 지우기 확인) */
+.actions.fold { flex-wrap: wrap; }
+.actions.fold .btn { flex: 1 1 8em; word-break: keep-all; }
 
 /* 입력 */
 .form { display: flex; flex-direction: column; }
@@ -203,7 +206,7 @@ textarea { min-height: 96px; }
 
 /* 걸러 보기 단추 줄 */
 .chips { display: flex; gap: 6px; overflow-x: auto; margin: 4px 0 12px; padding-bottom: 2px; }
-.chip { flex: none; min-height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font: inherit; font-size: 0.9rem; cursor: pointer; }
+.chip { flex: none; min-height: var(--tap); padding: 0 14px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font: inherit; font-size: 0.9rem; cursor: pointer; }
 .chip.active { border-color: var(--accent); color: var(--accent); font-weight: 700; }
 /* 아래 버튼 줄 위의 한 줄 안내(왜 누를 수 없는지 등) */
 .sticky-actions > .hint { max-width: 640px; margin: 0 auto 6px; font-size: 0.85rem; color: var(--muted); }
@@ -326,7 +329,7 @@ textarea { min-height: 96px; }
 .stepper button:disabled { color: var(--muted); opacity: 0.5; cursor: default; }
 .stepper output { min-width: 36px; text-align: center; font-weight: 600; }
 .cand-foot { display: flex; flex-direction: column; gap: 2px; }
-.cand-link { align-self: flex-start; min-height: 36px; display: inline-flex; align-items: center; color: var(--accent); text-decoration: none; font-size: 0.92rem; }
+.cand-link { align-self: flex-start; min-height: var(--tap); display: inline-flex; align-items: center; color: var(--accent); text-decoration: none; font-size: 0.92rem; }
 
 /* 넓은 화면(태블릿·PC): 고르기 화면을 넓히고 카드를 두 줄로 */
 @media (min-width: 900px) {

@@ -528,7 +528,7 @@ function DeleteButton({ busy, restorable, onConfirm }: { busy: boolean; restorab
           </>
         )}
       </p>
-      <div className="actions">
+      <div className="actions fold">
         <button type="button" className="btn danger grow" disabled={busy} onClick={onConfirm}>
           정말 지우기
         </button>

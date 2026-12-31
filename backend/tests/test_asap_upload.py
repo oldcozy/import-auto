@@ -8,6 +8,7 @@ import json
 import pytest
 
 from app import models
+from app.asap.routes import UPLOADING_MESSAGE
 from app.db import SessionLocal
 from tests.conftest import login, make_user
 from tests.test_asap_bundles import FAKE_CUSTOMS_NO, RECIPIENT, add, make_order, new_bundle, setup_settings
@@ -172,6 +173,26 @@ def test_bundle_locked_while_uploading(ready):
     assert client.post(f"/api/bundles/{b['id']}/orders", json={"order_ids": [extra]}).status_code == 200
 
 
+@pytest.mark.parametrize("submit", [False, True])  # 미리 채워 보기 / 신청까지
+def test_excel_download_blocked_while_uploading(ready, submit):
+    """옛 화면의 단추로 받아 직접 올리면 두 번 신청될 수 있다(#72)."""
+    client, b = ready
+    if submit:
+        turn_on_auto_submit()
+    url = f"/api/bundles/{b['id']}/excel"
+    client.post(f"/api/bundles/{b['id']}/upload")
+
+    def blocked():
+        r = client.post(url)
+        assert r.status_code == 400 and r.json()["detail"] == UPLOADING_MESSAGE
+
+    blocked()  # 줄에 있음
+    job = claim(client)
+    blocked()  # 진행 중
+    send(client, job["id"], "failed", {})
+    assert client.post(url).status_code == 200
+
+
 # ---------------------------------------------------------------- 연결기 엑셀
 
 
@@ -189,7 +210,8 @@ def test_agent_gets_approved_excel(ready):
     import hashlib
 
     assert hashlib.sha256(r.content).hexdigest() == job["payload"]["sha256"]
-    # 사람이 받는 엑셀과 같다
+    # 올리기가 끝난 뒤 사람이 받는 엑셀과 같다
+    send(client, job["id"], "failed", {})
     assert client.post(f"/api/bundles/{b['id']}/excel").content == r.content
 
 
