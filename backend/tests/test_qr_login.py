@@ -529,10 +529,10 @@ def finish_login(client) -> str:
 def test_only_known_reasons_are_kept(admin):
     """왜 그렇게 봤는지는 정해진 이름만 남긴다. 화면 글이나 주소가 섞여 와도 버린다."""
     why = {"puzzle_by": "captcha_class", "qr_too": True, "tab": "opened", "switch": "many", "qr_by": "none", "expiry": "unsure",
-           "home": "https://mobile.yangkeduo.com", "hold": "tab_gone", "qr_holds": "url", "qr_host": "mobile.example.com"}
+           "home": "https://mobile.yangkeduo.com", "hold": "tab_gone", "hold_first": "died", "qr_holds": "url", "qr_host": "mobile.example.com"}
     base = {"stage": "qr_login", "state": "timeout", "seen": "puzzle", "refreshes": 0}
     bad = {"puzzle_by": "手机号 00000000000", "qr_too": "예", "tab": "https://x/?token=1", "switch": ["pressed"], "text": "화면 글",
-           "qr_by": "x", "expiry": "Expired", "home": "https://mobile.yangkeduo.com/login.html?token=1", "hold": "Error: https://x/",
+           "qr_by": "x", "expiry": "Expired", "home": "https://mobile.yangkeduo.com/login.html?token=1", "hold": "Error: https://x/", "hold_first": "ok",
            "qr_holds": "https://x/?token=1", "qr_host": "mobile.example.com"}
     link, odd = {"qr_holds": "app_link"}, {"qr_holds": "url", "qr_host": "x.example.com/?token=1"}
     for extra, kept in ((why, {**base, **why}), (bad, base), ({**link, "qr_host": "a.example.com"}, {**base, **link}),
@@ -543,7 +543,7 @@ def test_only_known_reasons_are_kept(admin):
         with SessionLocal() as s:
             assert json.loads(s.get(models.Job, job_id).result) == kept
     assert qr_login.WHY == {"home": qr_login.HOMES, "qr_by": pdd_jobs.QR_BY, "expiry": pdd_jobs.EXPIRY, "puzzle_by": pdd_jobs.PUZZLE_BY, "tab": pdd_jobs.QR_TABS, "switch": pdd_jobs.QR_SWITCHES,
-                            "hold": pdd_jobs.QR_HOLDS, "qr_holds": pdd_jobs.QR_CONTENTS}
+                            "hold": pdd_jobs.QR_HOLDS, "hold_first": tuple(h for h in pdd_jobs.QR_HOLDS if h not in ("ok", "tab_gone")), "qr_holds": pdd_jobs.QR_CONTENTS}
     assert qr_login.HOST.pattern == pdd_jobs.QR_HOST
 
 

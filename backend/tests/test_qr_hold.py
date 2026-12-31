@@ -26,11 +26,11 @@ from tests.test_qr_login import fresh  # noqa: F401  (모든 시험에 저절로
 
 FAKE_MCP = r"""
 import json, os, re, sys, time
-mode, args = sys.argv[1], sys.argv[2:]
+modes, args = sys.argv[1].split("+"), sys.argv[2:]  # "a+b"는 처음 켜면 a, 그다음부터 b
 assert args == ["mcp", "--profile", "p1"], args
-if mode == "no_start":
-    sys.exit(2)
-log = open(os.environ["FAKE_MCP_LOG"], "a")
+log = open(os.environ["FAKE_MCP_LOG"], "a+")
+log.seek(0)
+mode = modes[min(log.read().count('"pid"'), len(modes) - 1)]
 def note(**line):
     log.write(json.dumps(line) + "\n"); log.flush()
 def reply(id, **more):
@@ -38,6 +38,8 @@ def reply(id, **more):
 def said(id, text, bad=False):
     reply(id, result={"content": [{"type": "text", "text": "opened\n" + text}], "isError": bad})
 note(pid=os.getpid())
+if mode == "no_start":
+    sys.exit(2)
 holds = 0
 print("not json", flush=True)
 for line in sys.stdin:
@@ -62,7 +64,7 @@ for line in sys.stdin:
     holds += 1
     if mode == "silent" and holds == 2:
         continue
-    if mode == "dies" and holds == 2:
+    if (mode == "dies" and holds == 2) or mode == "dies_first":
         os._exit(1)
     if mode == "all_fail" or (mode == "one_fails" and holds == 2):
         said(ask["id"], "Error: SECRET https://x/?token=1", True)
@@ -87,6 +89,7 @@ def mcp(tmp_path, monkeypatch):
     procs, real_popen, real_repl = [], subprocess.Popen, agent.AsideMcp.repl
 
     def popen(*a, **k):
+        assert all(p.poll() is not None for p in procs)  # 앞의 세션을 닫은 뒤에 새로 켠다
         procs.append(real_popen(*a, **k))
         return procs[-1]
 
@@ -146,11 +149,12 @@ def test_ends_when_logged_in_or_tab_is_gone(mcp, mode, state, hold):
     ("no_start", "start_failed", False), ("no_tool", "start_failed", False), ("mute", "start_failed", False),
     ("open_fails", "call_error", False), ("all_fail", "call_error", False), ("silent", "timeout", True), ("dies", "died", True)])
 def test_falls_back_to_single_repl(mcp, monkeypatch, mode, hold, spent):
-    """세션을 못 쓰면 까닭을 남기고 `aside repl` 한 번으로 새로 연다(120초 안에). 이미 누른 단추는 다시 누르지 않는다."""
+    """두 번 켜도 세션을 못 쓰면 까닭을 남기고 `aside repl` 한 번으로 새로 연다(120초 안에). 단추를 이미 눌렀으면 다시 켜지 않는다."""
     monkeypatch.setattr(agent, "MCP_START_S", 0.5 if mode == "mute" else 20)
     monkeypatch.setattr(pdd_jobs, "QR_CALL_S", 1 if mode == "silent" else 20)
     out = mcp(mode)
-    assert (out["state"], out["hold"], out["refreshes"]) == ("timeout", hold, 1) and mcp.tab.opened_no == 2
+    assert (out["state"], out["hold"], out["refreshes"]) == ("timeout", hold, 1) and mcp.tab.opened_no == (2 if spent else 3)
+    assert len(mcp.procs) == (1 if spent else 2) and out.get("hold_first") == (None if spent else hold)
     [code] = mcp.fallback
     params = json.loads(code[len("const P = "):code.index(";\n")])
     assert (params["open"], params["may"], params["spent"], params["maxRefresh"]) == (True, "all", spent, 3)
@@ -159,6 +163,45 @@ def test_falls_back_to_single_repl(mcp, monkeypatch, mode, hold, spent):
 
 def test_missing_aside_falls_back(mcp):
     assert mcp("", bin="no-such-aside-anywhere")["hold"] == "start_failed" and len(mcp.fallback) == 1
+
+
+@pytest.mark.parametrize("mode,first,opens", [
+    ("open_fails+ok", "call_error", 2), ("no_start+ok", "start_failed", 1), ("no_tool+ok", "start_failed", 1), ("dies_first+ok", "died", 2)])
+def test_second_session_holds_for_the_rest(mcp, mode, first, opens):
+    """단추를 누르기 전에 세션이 안 되면 한 번만 더 켜서 420초를 채운다(2026-12-31: 바쁠 때 처음 여는 것이 실패해 90초로 떨어졌다)."""
+    out = mcp(mode)
+    assert out == {"state": "timeout", "refreshes": 0, "switch": "pressed", "hold": "ok", "hold_first": first, "expiry": ""}
+    assert len(mcp.procs) == 2 and mcp.steps().count("qr_open") == opens and not mcp.fallback
+    assert mcp.clock[0] == 420 and (mcp.tab.own, mcp.tab.opened_no) == ("T1", 2)
+
+
+@pytest.mark.parametrize("when", ["첫 세션을 닫을 때", "두 번째를 켤 때"])
+def test_not_opened_again_while_stopping(mcp, tmp_path, monkeypatch, when):
+    """작업이 그만두는 중이면 세션을 다시 켜지 않고, 켜는 사이에 그만두었으면 탭을 열지 않고 닫는다."""
+    ctx = agent.Context(None, {"id": 1, "aside_profile": "p1"}, tmp_path, f"{sys.executable} {tmp_path / 'fake_mcp.py'} open_fails+ok")
+    ctx.aside_repl = lambda *a, **k: pytest.fail("새로 열면 안 된다")
+    real_start, real_close, made, held = ctx.aside_mcp, agent.AsideMcp.close, [], []
+    ready = threading.Event()
+
+    def start():
+        made.append(real_start())
+        if len(made) == 2:
+            held[0].stop()
+        return made[-1]
+
+    def close(self):
+        ready.wait(5)
+        real_close(self)
+        if when == "첫 세션을 닫을 때" and len(made) == 1:
+            held[0]._stop.set()
+
+    ctx.aside_mcp = start
+    monkeypatch.setattr(agent.AsideMcp, "close", close)
+    held.append(pdd_jobs.QrTab(ctx, 420, 3))
+    ready.set()
+    held[0].wait()
+    assert len(made) == (1 if when == "첫 세션을 닫을 때" else 2) and mcp.steps() == ["qr_open"]
+    assert all(p.poll() is not None for p in mcp.procs)
 
 
 def test_process_that_ignores_closed_stdin_is_killed(mcp, monkeypatch):

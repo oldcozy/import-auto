@@ -1796,15 +1796,18 @@ class QrTab:
     """로그인 화면을 새로 열어 붙들고 있는 스레드. 로그인됨·만료·시간 끝이면 스스로 끝난다.
 
     `aside mcp` 세션 하나로 탭을 열고 QR_SLICE_S씩 나눠 이어서 붙잡는다(`aside repl`은 120초가 끝이다. 2026-12-31 실제).
-    세션이 안 열리거나 도중에 끊기면 `aside repl` 한 번(QR_REPL_S)으로 새로 연다. 그때 opened_no가 오르고 앞의 QR은 못 쓴다.
+    세션이 안 열리거나 도중에 끊기면, QR 단추를 누르기 전일 때만 세션을 한 번 더 켠다(2026-12-31: 컴퓨터가 바쁘면 처음 여는 것이
+    실패했다). 그것도 안 되거나 이미 눌렀으면 `aside repl` 한 번(QR_REPL_S)으로 연다. 새로 열 때마다 opened_no가 오르고 앞의 QR은 못 쓴다.
     단추 한 번과 새로 고침 max_refresh번은 이 모두를 합친 것이다. 누르기 전에 먼저 세므로, 대답을 잃으면 누른 것으로 친다.
     watching: 화면을 보는 사람이 있는가. 새로 고침을 허락하기 바로 전에 보고, 없으면 누르지 않고 끝낸다(expiry: unwatched).
-    hold: 끝까지 붙잡았으면 ok, 아니면 까닭(QR_HOLDS). Aside가 준 글은 QR이나 주소가 섞일 수 있어 남기지 않는다."""
+    hold: 끝까지 붙잡았으면 ok, 아니면 까닭(QR_HOLDS). hold_first: 세션을 한 번 더 켰을 때 첫 번째가 안 된 까닭.
+    Aside가 준 글은 QR이나 주소가 섞일 수 있어 남기지 않는다."""
 
     def __init__(self, ctx, hold_s: float, max_refresh: int, watching=lambda: True):
         self.ctx = ctx
         self.out: dict = {}
         self.hold = "ok"
+        self.hold_first = ""
         self.own = ""        # 연 탭의 번호(모르면 빈 글자)
         self.opened_no = 1   # 몇 번째로 연 탭인가
         self.refreshes = 0
@@ -1820,12 +1823,24 @@ class QrTab:
     def _run(self) -> None:
         try:
             self.out = self._by_session()
-            if self.hold not in ("ok", "tab_gone") and not self._stop.is_set():
-                self.own = ""
-                self.opened_no += 1
+            if self._broke() and not self.switch:
+                self.hold_first, self.hold = self.hold, "ok"
+                self._forget_tab()
+                self.out = self._by_session()
+            if self._broke():
+                self._forget_tab()
                 self.out = self._by_repl()
         except Exception:
             self.out = {}
+
+    def _broke(self) -> bool:
+        """세션을 못 써서 새로 열어야 하는가. 그만두는 중이면 열지 않는다."""
+        return self.hold not in ("ok", "tab_gone") and not self._stop.is_set()
+
+    def _forget_tab(self) -> None:
+        """앞의 탭은 세션과 함께 닫혔다."""
+        self.own = ""
+        self.opened_no += 1
 
     def _by_session(self) -> dict:
         session = self.ctx.aside_mcp()
@@ -1834,7 +1849,7 @@ class QrTab:
             return {}
         self._session = session
         try:
-            return self._slices(session)
+            return {} if self._stop.is_set() else self._slices(session)  # 켜는 사이에 그만두었으면 탭을 열지 않는다
         finally:
             session.close()
 
@@ -1935,6 +1950,7 @@ class QrTab:
         state = self.out.get("state")
         return {"state": state if state in ("clear", "expired", "timeout") else "error",
                 "refreshes": self.refreshes, "switch": self.switch, "hold": self.hold,
+                **({"hold_first": self.hold_first} if self.hold_first else {}),
                 "expiry": self.out.get("expiry") if self.out.get("expiry") in EXPIRY else ""}
 
 
@@ -2102,7 +2118,7 @@ def run_qr_login(job: dict, ctx) -> Outcome:
         refreshes += held["refreshes"]
         if not end or (end == "timeout" and held["state"] == "clear"):
             end = held["state"]
-        why["hold"] = held["hold"]
+        why.update({key: held[key] for key in ("hold", "hold_first") if key in held})
         if held["switch"]:
             why["switch"] = held["switch"]
         if end == "expired" and held["expiry"]:

@@ -67,6 +67,7 @@ WHY = {"home": HOMES,
        "tab": ("existing", "opened"),                                      # 사람이 연 탭 / 연결기가 연 탭
        "switch": ("pressed", "not_found", "many", "error"),                # QR로 바꾸는 단추를 눌렀는가
        "hold": ("ok", "start_failed", "died", "timeout", "call_error", "tab_gone"),  # 연 탭을 끝까지 붙잡았는가
+       "hold_first": ("start_failed", "died", "timeout", "call_error"),    # 세션을 한 번 더 켰으면 첫 번째가 안 된 까닭
        "qr_holds": ("url", "app_link", "other", "unread")}                 # QR에 든 것의 종류. 든 글은 연결기도 모른다
 HOST = re.compile(r"^(?=.{4,60}$)([a-z0-9]([a-z0-9-]{0,28}[a-z0-9])?\.)+[a-z]{2,10}$")  # qr_holds가 url일 때만 남기는 도메인(qr_host)
 STATES = (*SEEN, "loading", "checking", "ok", "closed")
