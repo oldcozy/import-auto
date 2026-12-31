@@ -50,6 +50,7 @@ SEEN = ("qr", *MANUAL)
 # 왜 그렇게 봤는지: 작업 결과에는 이 이름들만 남긴다(연결기 scripts/pdd_jobs.py가 보내는 값과 같게)
 WHY = {"home": HOMES,
        "qr_by": ("named", "only", "many", "none"),                         # QR을 무엇으로 찾았나
+       "expiry": ("words", "failed", "unsure"),                            # QR이 만료됐다고 본 까닭(failed: 못 불러옴)
        "puzzle_by": ("words", "iframe", "captcha_class", "slider_class"),  # 퍼즐로 정한 까닭
        "tab": ("existing", "opened"),                                      # 사람이 연 탭 / 연결기가 연 탭
        "switch": ("pressed", "not_found", "many", "error")}                # QR로 바꾸는 단추를 눌렀는가
@@ -327,6 +328,8 @@ def _view(session: Session) -> dict:
     out.update(seen=result.get("seen") or "", message=job.message, home=_home(result.get("home")))
     if state == "ok":
         return {**out, "state": "ok", "resumed": RESUME_LABELS.get(result.get("resumed"), "")}
+    if state in ("expired", "timeout") and out["seen"] in ("", "qr") and result.get("expiry") == "failed":
+        return {**out, "state": "failed"}  # 만료가 아니라 못 불러온 것이다. 연결기가 적은 말을 그대로 보인다
     if state == "expired" or (state == "timeout" and out["seen"] == "qr"):
         return {**out, "state": "expired"}
     return {**out, "state": "manual" if out["seen"] in MANUAL else "failed"}

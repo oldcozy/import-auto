@@ -501,18 +501,18 @@ def finish_login(client) -> str:
 
 def test_only_known_reasons_are_kept(admin):
     """왜 그렇게 봤는지는 정해진 이름만 남긴다. 화면 글이나 주소가 섞여 와도 버린다."""
-    why = {"puzzle_by": "captcha_class", "qr_too": True, "tab": "opened", "switch": "many", "qr_by": "none",
+    why = {"puzzle_by": "captcha_class", "qr_too": True, "tab": "opened", "switch": "many", "qr_by": "none", "expiry": "unsure",
            "home": "https://mobile.yangkeduo.com"}
     base = {"stage": "qr_login", "state": "timeout", "seen": "puzzle", "refreshes": 0}
     bad = {"puzzle_by": "手机号 00000000000", "qr_too": "예", "tab": "https://x/?token=1", "switch": ["pressed"], "text": "화면 글",
-           "qr_by": "x", "home": "https://mobile.yangkeduo.com/login.html?token=1"}
+           "qr_by": "x", "expiry": "Expired", "home": "https://mobile.yangkeduo.com/login.html?token=1"}
     for extra, kept in ((why, {**base, **why}), (bad, base)):
         job_id = add_job("pdd_qr_login", "running")
         admin.post(f"/api/agent/jobs/{job_id}/result", headers=AGENT,
                    json={"status": "failed", "message": "멈췄어요", "result": {**base, **extra}})
         with SessionLocal() as s:
             assert json.loads(s.get(models.Job, job_id).result) == kept
-    assert qr_login.WHY == {"home": qr_login.HOMES, "qr_by": pdd_jobs.QR_BY, "puzzle_by": pdd_jobs.PUZZLE_BY, "tab": pdd_jobs.QR_TABS, "switch": pdd_jobs.QR_SWITCHES}
+    assert qr_login.WHY == {"home": qr_login.HOMES, "qr_by": pdd_jobs.QR_BY, "expiry": pdd_jobs.EXPIRY, "puzzle_by": pdd_jobs.PUZZLE_BY, "tab": pdd_jobs.QR_TABS, "switch": pdd_jobs.QR_SWITCHES}
 
 
 @pytest.mark.parametrize("home,shown", [
@@ -936,7 +936,7 @@ def test_puzzle_beside_chooser_stops(monkeypatch, puzzle):
 def test_qr_button_is_pressed_once_only_when_sure(monkeypatch, buttons, did):
     """눌러도 화면이 그대로여도 한 번만 누른다. [Sign in with phone]은 누르지 않는다."""
     out, clicks = hold(monkeypatch, chooser(buttons=buttons))
-    assert out == {"state": "timeout", "refreshes": 0, "switch": did}
+    assert out == {"state": "timeout", "refreshes": 0, "switch": did, "expiry": ""}
     assert [c.strip().lower() for c in clicks] == ([QR_TEXT.lower()] if did == "pressed" else [])
 
 
@@ -1192,7 +1192,7 @@ def test_expired_qr_is_pressed_once_then_new_qr_is_left_alone(monkeypatch):
     browser = Browser(monkeypatch, tab("二维码已失效", QR, el("a", text="点击刷新"), after=fresh))
     assert pdd_jobs.press_refresh(context(), "T1") == "pressed" and browser.clicks == ["点击刷新"]
     browser.clicks.clear()
-    assert pdd_jobs.QrTab(context(), 100, 3).wait() == {"state": "timeout", "refreshes": 1, "switch": ""}
+    assert pdd_jobs.QrTab(context(), 100, 3).wait() == {"state": "timeout", "refreshes": 1, "switch": "", "expiry": ""}
     assert browser.clicks == ["点击刷新"]
 
 
@@ -1212,6 +1212,101 @@ def test_at_most_three_presses_in_one_job(monkeypatch, before):
     out = pdd_jobs.run_qr_login({"id": 1}, context())
     assert browser.steps.count("qr_refresh") == before and browser.steps.count("qr_hold") == 1
     assert len(browser.clicks) == 3 and out.result["refreshes"] == 3 and out.result["state"] == "expired"
+
+
+# ---------------------------------------------------------------- 만료된 QR과 captcha 이름의 요소(2026-12-31 세 번째 결과)
+
+
+BESIDE, OVER = el(**CAPTCHA, y=400), el(**CAPTCHA)
+
+
+@needs_node
+@pytest.mark.parametrize("text,els,press,expiry", [
+    ("二维码已失效", [QR, BESIDE], True, "words"),
+    ("QR code has expired", [QR, BESIDE], True, "words"),
+    ("QR code has expired", [BESIDE], False, "words"),                                   # QR이 사라지고 이름만 남음
+    ("QR code has expired", [QR, {**OVER, "text": "QR code has expired"}], True, "words"),  # QR을 덮은 만료 안내
+    ("QR code failed to load", [QR, BESIDE], True, "failed")])
+def test_expired_qr_with_captcha_name_is_not_a_puzzle(monkeypatch, text, els, press, expiry):
+    out = look(monkeypatch, tab(text, *els))
+    assert (out["kind"], out["expired"], out["press"], out["expiry"]) == ("qr", True, press, expiry)
+    assert "puzzle_by" not in out and "image" not in out
+
+
+@needs_node
+@pytest.mark.parametrize("text,els,by", [
+    ("QR code has expired 拖动滑块完成拼图", [QR, BESIDE], "words"),
+    ("QR code has expired", [QR, OVER], "captcha_class")])                               # 만료 안내가 아닌 것이 QR을 덮음
+def test_real_puzzle_over_expired_qr_is_still_a_puzzle(monkeypatch, text, els, by):
+    out = look(monkeypatch, tab(text, *els))
+    assert (out["kind"], out["puzzle_by"], out["qr_too"]) == ("puzzle", by, True)
+
+
+@needs_node
+def test_unsure_expiry_is_not_pressed_and_says_why(monkeypatch):
+    view = tab("Expired. Tap to refresh", QR, BESIDE, el("a", text="Refresh"))
+    out = look(monkeypatch, view)
+    assert (out["kind"], out["expired"], out["press"], out["expiry"]) == ("qr", False, False, "unsure")
+    assert hold(monkeypatch, view)[1] == []
+
+
+# ---------------------------------------------------------------- 진짜 QR 화면(2026-12-31 16:44 노트북에서 사람이 본 글과 차례)
+
+
+GUIDE = ("1. Open the Pinduoduo app on the original device and tap in the upper-right corner\n"
+         "2. Tap in the upper-right corner to scan the QR code below\n")
+FAILED_TEXT = GUIDE + "QR code failed to load\nRefresh\nUser information security insured by China Life P&C Insurance"
+ICONS = [el("img", size=20, y=200), el("img", size=20, y=230)]
+REFRESH = el("div", text="Refresh", y=420, w=90, h=36)
+FAINT = {"named": el("img", cls="qrcode-img", y=300, shot="FAINT"), "unnamed": el("img", y=300, shot="LOGO-FAINT")}
+
+
+def failed_view(*buttons, faint="named", **kw) -> dict:
+    return tab(FAILED_TEXT, LOGO, *ICONS, FAINT[faint], el("div", text="QR code failed to load", y=380, h=20), *buttons, **kw)
+
+
+@needs_node
+@pytest.mark.parametrize("els,qr_by", [([el("canvas", cls="qrcode-img", y=300)], "named"), ([el("img", y=300)], "only")])
+def test_real_qr_screen_is_read(monkeypatch, els, qr_by):
+    out = look(monkeypatch, tab(GUIDE, LOGO, *ICONS, *els))
+    assert (out["kind"], out["expired"], out["qr_by"]) == ("qr", False, qr_by) and "expiry" not in out
+    assert out["image"] == b64(PNG + SHOT.encode())
+
+
+@needs_node
+@pytest.mark.parametrize("faint", FAINT)
+def test_failed_qr_is_not_sent_and_refreshed_once(monkeypatch, faint):
+    """흐린 그림은 보내지 않고, [Refresh]를 한 번 눌러 선명한 QR이 나오면 그것만 보낸다."""
+    out = look(monkeypatch, failed_view(REFRESH, faint=faint))
+    assert (out["kind"], out["expired"], out["press"], out["expiry"]) == ("qr", True, True, "failed") and "image" not in out
+    fresh = {"text": GUIDE, "els": [LOGO, *ICONS, {**QR, "y": 300}]}
+    held, clicks = hold(monkeypatch, failed_view(REFRESH, faint=faint, after=fresh))
+    assert clicks == ["Refresh"] and held["refreshes"] == 1 and held["state"] == "timeout"
+
+
+@needs_node
+@pytest.mark.parametrize("buttons,refreshes", [
+    ([REFRESH], 3), ([REFRESH, {**REFRESH, "y": 500}], 0), ([], 0), ([{**REFRESH, "text": "Refresh the page"}], 0)])
+def test_failed_to_the_end_is_told_apart_from_expired(admin, server, monkeypatch, buttons, refreshes):
+    """계속 실패하면 3번까지만 누르고, [Refresh]가 둘이거나 없으면 누르지 않는다. 만료가 아니라 못 불러왔다고 말한다."""
+    fake_clock(monkeypatch)
+    admin.post("/api/pdd-login")
+    opened = []
+
+    def scene(step):
+        opened.append(step == "qr_hold")
+        return failed_view(*buttons) if any(opened) else None
+
+    browser = Browser(monkeypatch, scene)
+    images = []
+    real = pdd_jobs.QrRelay.tell
+    monkeypatch.setattr(pdd_jobs.QrRelay, "tell", lambda self, state, image="", *a: images.append(image) or real(self, state, image, *a))
+    serve(server)
+    result = json.loads(all_jobs("pdd_qr_login")[0].result)
+    assert browser.clicks == ["Refresh"] * refreshes and not any(images)
+    assert (result["state"], result["expiry"], result["refreshes"]) == ("expired", "failed", refreshes)
+    view = admin.get("/api/pdd-login").json()
+    assert (view["state"], view["message"]) == ("failed", "QR을 불러오지 못했어요. 잠시 뒤 다시 눌러 주세요.")
 
 
 # ---------------------------------------------------------------- 고르기가 기다리는 동안

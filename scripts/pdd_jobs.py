@@ -349,7 +349,8 @@ CHECK_FIRST_S = 5    # 처음 한 번은 빨리 본다(알림을 누른 사람�
 # ---- QR 화면 읽기(고르기 기다리기와 pdd_qr_login이 같이 쓴다)
 #
 # 핀둬둬 로그인·보안 확인 화면을 보고 판단하는 값은 모두 여기에 둔다. 실제로 본 것은 방법을 고르는 첫 화면뿐이다(2026-12-31 노트북:
-# 로고, [Sign in with phone], [Sign in with QR code]. QR도 전화번호 칸도 없다). QR이 뜬 화면은 아직 못 봐서 나머지는 짐작이다.
+# 로고, [Sign in with phone], [Sign in with QR code]. QR도 전화번호 칸도 없다)과 QR 화면(로고, 영어 안내 두 줄, 네모 칸의 QR)의
+# 모양과 글이다. 요소의 태그·이름은 아직 못 봤고, 나머지는 짐작이다.
 # 메인이 노트북에서 실제 화면을 본 뒤 이 표만 고치면 된다. 글은 정규식(대소문자 무시), selectors는 브라우저 기본 CSS만 쓴다.
 QR_PAGE = {
     "gate_path": r"login|verif|captcha",  # 주소 경로가 이러면 로그인·확인 화면으로 본다
@@ -374,10 +375,14 @@ QR_PAGE = {
     "max_px": 640,
     # 만료: QR을 말하는 글일 때만. '验证码已失效'(문자 번호 만료)나 'N분 뒤 만료' 안내를 만료된 QR로 보지 않는다
     "expired_words": r"二维码\s*(已|已经)?(过期|失效)(?!前|时间)|已(过期|失效)[，,。\s]*(请)?(点击)?(刷新|重新获取|重新加载)二维码"
-                     r"|qr code (has |is )?expired",
+                     r"|qr code (has |is )?expired",  # 영어 만료 글은 본 적이 없는 짐작이다
+    # QR을 못 불러온 화면(2026-12-31 실제): 흐린 QR 그림 위에 이 글과 빨간 [Refresh]. 만료된 QR과 똑같이 다룬다
+    "failed_words": r"qr\s+code\s+failed\s+to\s+load",
+    # 만료를 말하는 것 같지만 위 글은 아닐 때. 누르지 않고 까닭(expiry)만 unsure로 남긴다
+    "expiry_hint": r"过期|失效|刷新|expire|refresh",
     # 만료됐을 때만 누르는 새로 고침. 글이 이것과 똑같고 보이는 것이 하나일 때만 누른다.
     # '重新获取'는 문자 번호 다시 받기에도 쓰는 글이라 넣지 않는다(누르면 문자가 또 간다)
-    "refresh_texts": ["点击刷新", "刷新二维码", "点击刷新二维码", "重新获取二维码", "刷新"],
+    "refresh_texts": ["点击刷新", "刷新二维码", "点击刷新二维码", "重新获取二维码", "刷新", "Refresh"],
     # 문자 번호 글이 있으면 QR이 만료됐다고 보지 않는다(아무것도 누르지 않는다)
     "sms_words": r"短信验证|验证码|sms code",
     # 방법을 고르는 화면(chooser)에서 누르는 단추 글. 글 전체가 이것과 같을 때만이다(앞뒤 빈칸·대소문자만 무시).
@@ -386,6 +391,7 @@ QR_PAGE = {
 }
 QR_KINDS = ("qr", "chooser", "sms", "puzzle", "password", "unknown")  # 무엇이 보였는지 종류만 남긴다
 PUZZLE_BY = ("words", *QR_PAGE["puzzle_selectors"])        # 퍼즐로 정한 까닭
+EXPIRY = ("words", "failed", "unsure")  # 만료로 본 까닭: 만료 글, 못 불러왔다는 글, 만료 같지만 모름(살아 있는 QR로 다룬다)
 QR_BY = ("named", "only", "many", "none")  # QR을 무엇으로 찾았나: 이름, QR 모양인 네모 그림 하나, 네모 그림이 여럿이라 모름, 없음
 QR_IMAGE_MAX = 400_000  # base64 글자 수(그림 300KB쯤). 서버도 다시 본다
 
@@ -453,14 +459,18 @@ function judge(gate, seen) {
   const scan = has(Q.scan_words);
   const sms = has(Q.sms_words);
   const pick = (gate || scan) && seen.named ? "named" : gate && scan && seen.squares === 1 ? "only" : "";
-  const chooser = seen.found.length > 0 && !seen.picture;  // 이 화면의 네모 그림은 로고다. 퍼즐이 어디든 보이면 퍼즐이다
-  const by = has(Q.puzzle_words) ? "words" : seen.puzzle[(!chooser && pick) || "any"];
+  const failed = has(Q.failed_words);
+  const dead = failed || (!sms && has(Q.expired_words) && !!(pick || gate));
+  const chooser = seen.found.length > 0 && !seen.picture && !dead;  // 이 화면의 네모 그림은 로고다. 퍼즐이 어디든 보이면 퍼즐이다
+  const by = has(Q.puzzle_words) ? "words"
+    : dead && !pick ? ""  // 만료돼 QR이 사라진 화면에 이름만 퍼즐인 요소가 남은 것은 퍼즐이 아니다
+    : seen.puzzle[(!chooser && pick) || "any"];
   if (by) return out("puzzle", { puzzle_by: by, qr_too: !!pick && !chooser });
   const weigh = gate && scan && !seen.named ? seen.squares : 0;
   if (chooser) return out("chooser", { found: seen.found, weigh });
   const qr_by = pick || (seen.squares > 1 ? "many" : "none");
-  if (!sms && has(Q.expired_words) && (pick || gate)) return out("qr", { expired: true, press: !!pick, qr_by });
-  if (pick) return out("qr", { pick, qr_by, weigh });
+  if (dead) return out("qr", { expired: true, press: !!pick || failed, qr_by, expiry: failed ? "failed" : "words" });
+  if (pick) return out("qr", { pick, qr_by, weigh, ...(has(Q.expiry_hint) ? { expiry: "unsure" } : {}) });
   if (gate && sms) return out("sms", { weigh });
   if (seen.password) return out("password", { weigh });
   return gate ? out("unknown", { qr_by, weigh }) : out("clear");
@@ -481,7 +491,9 @@ const readPage = (a) => {
     return w > 0 && h > 0 && w * h >= 0.1 * r.width * r.height;
   };
   if (a.pick === "") {
-    const puzzles = findPuzzles();
+    // QR을 덮은 만료 안내는 이름이 captcha여도 퍼즐이 아니다
+    const notice = new RegExp(a.expired_words + "|" + a.failed_words, "i");
+    const puzzles = findPuzzles().filter(({ el }) => !notice.test(el.innerText || ""));
     const nameOf = (found) => (found ? found.name : "");
     // 글이 단추 글과 같은 보이는 요소. 감싼 바깥 요소도 글이 같으므로 가장 안쪽만 센다
     const label = (el) => (typing(el) ? "" : (el.tagName === "INPUT" ? el.value : el.innerText) || "").replace(/\s+/g, " ").trim();
@@ -1563,13 +1575,13 @@ say(await (async () => {
   await page.waitForLoadState("domcontentloaded").catch(() => {});
   await page.waitForLoadState("networkidle", { timeout: 8000 }).catch(() => {});
   let clear = 0, refreshes = 0, pressedAt = 0, chooser = 0, puzzle = false, switched = "";
-  const result = (state) => ({ stage: "qr_hold", state, refreshes, switch: switched });
+  const result = (state, expiry = "") => ({ stage: "qr_hold", state, refreshes, switch: switched, expiry });
   while (Date.now() < end) {
     const s = await look(false);
     clear = s.kind === "clear" ? clear + 1 : 0;
     if (clear >= 3) return result("clear");  // 로그인 화면으로 넘어가는 중일 수 있어 세 번 본다
     if (s.kind === "qr" && s.expired && Date.now() - pressedAt > P.gapMs) {
-      if (refreshes >= P.maxRefresh || !s.press || !(await refresh())) return result("expired");
+      if (refreshes >= P.maxRefresh || !s.press || !(await refresh())) return result("expired", s.expiry);
       refreshes += 1;
       pressedAt = Date.now();
     }
@@ -1642,7 +1654,8 @@ class QrTab:
         count = self.out.get("refreshes")
         switch = self.out.get("switch")
         return {"state": state if state in ("clear", "expired", "timeout") else "error",
-                "refreshes": count if isinstance(count, int) else 0, "switch": switch if switch in QR_SWITCHES else ""}
+                "refreshes": count if isinstance(count, int) else 0, "switch": switch if switch in QR_SWITCHES else "",
+                "expiry": self.out.get("expiry") if self.out.get("expiry") in EXPIRY else ""}
 
 
 QR_AGAIN = " 관리자 화면에서 [QR 보기]를 다시 눌러 주세요."
@@ -1726,6 +1739,8 @@ def run_qr_login(job: dict, ctx) -> Outcome:
                                     "qr_too": out.get("qr_too") is True})
                     elif shown in ("qr", "unknown") and out.get("qr_by") in QR_BY:
                         why["qr_by"] = out["qr_by"]
+                        if out.get("expiry") in EXPIRY:
+                            why["expiry"] = out["expiry"]
                     if shown in QR_MANUAL and not manual:
                         checked_at = _clock()
                     manual = shown in QR_MANUAL
@@ -1777,6 +1792,8 @@ def run_qr_login(job: dict, ctx) -> Outcome:
             end = held["state"]
         if held["switch"]:
             why["switch"] = held["switch"]
+        if end == "expired" and held["expiry"]:
+            why["expiry"] = held["expiry"]
     if end in ("clear", "timeout") or (end == "expired" and tab and target):  # target: 사람이 띄운 QR을 보여 주고 있었다
         relay.tell("checking")  # 서버는 이때 QR을 지운다
         if _login_confirmed(job, ctx):
@@ -1789,6 +1806,8 @@ def run_qr_login(job: dict, ctx) -> Outcome:
     if end == "not_confirmed":
         return Outcome("failed", "로그인됐는지 확인하지 못했어요." + QR_AGAIN, result)
     relay.tell("closed")
+    if end in ("expired", "timeout") and seen in ("", "qr") and why.get("expiry") == "failed":
+        return Outcome("failed", "QR을 불러오지 못했어요. 잠시 뒤 다시 눌러 주세요.", result)
     if end == "expired":
         return Outcome("failed", "QR이 만료됐어요." + QR_AGAIN, result)
     if seen in QR_MANUAL:
