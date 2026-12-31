@@ -22,6 +22,19 @@ function keyToBytes(base64: string) {
   return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
 
+/** 등록을 만들 때 쓴 키가 서버의 지금 공개 키와 같은지. 브라우저가 키를 알려 주지 않으면 같다고 본다. */
+function sameKey(sub: PushSubscription, publicKey: string) {
+  const used = sub.options?.applicationServerKey;
+  if (!used) return true;
+  const a = new Uint8Array(used);
+  const b = keyToBytes(publicKey);
+  return a.length === b.length && a.every((v, i) => v === b[i]);
+}
+
+function sendToServer(sub: PushSubscription) {
+  return api.pushSubscribe(sub.toJSON() as { endpoint: string; keys: { p256dh: string; auth: string } });
+}
+
 /** 처음 화면의 '알림 켜기'와 '홈 화면에 추가' 안내. 켜져 있으면 아무것도 보이지 않는다. */
 export default function PushSetup() {
   const [state, setState] = useState<State>("loading");
@@ -40,7 +53,10 @@ export default function PushSetup() {
         if (Notification.permission === "denied") return setState("denied");
         const reg = await navigator.serviceWorker.ready;
         const sub = await reg.pushManager.getSubscription();
-        setState(sub ? "on" : "off");
+        if (!sub || !sameKey(sub, key.public_key)) return setState("off");
+        setState("on");
+        // 서버가 등록을 잃었을 수 있어 열 때마다 조용히 다시 보낸다. 실패하면 다음에 열 때 다시 한다.
+        if (Notification.permission === "granted") await sendToServer(sub).catch(() => {});
       } catch {
         setState("unsupported");
       }
@@ -58,11 +74,13 @@ export default function PushSetup() {
         return;
       }
       const reg = await navigator.serviceWorker.ready;
-      const sub =
-        (await reg.pushManager.getSubscription()) ??
-        (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyToBytes(key.public_key) }));
-      const json = sub.toJSON() as { endpoint: string; keys: { p256dh: string; auth: string } };
-      await api.pushSubscribe(json);
+      let sub = await reg.pushManager.getSubscription();
+      if (sub && !sameKey(sub, key.public_key)) {
+        await sub.unsubscribe();
+        sub = null;
+      }
+      sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyToBytes(key.public_key) });
+      await sendToServer(sub);
       await api.pushTest().catch(() => {});
       setState("on");
       setMessage("알림을 켰어요. 시험 알림이 곧 와요.");
