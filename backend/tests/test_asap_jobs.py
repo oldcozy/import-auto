@@ -12,6 +12,7 @@ import json
 import re
 import sys
 import urllib.error
+import urllib.request
 from datetime import date
 from pathlib import Path
 
@@ -538,3 +539,310 @@ def test_rejected_lines_limits_and_ignores_normal_pages():
     assert len(asap_jobs.rejected_lines(many)) == 10
     one_line = "오류안내 3행 품목번호[General] 입력오류 4행 품목번호[General] 입력오류 확인 후 신청해주세요."
     assert asap_jobs.rejected_lines(one_line) == ["오류안내 3행 품목번호[General] 입력오류", "4행 품목번호[General] 입력오류"]
+
+
+# ---------------------------------------------------------------- 저절로 다시 로그인(asap_login_check auto_login, 이슈 #9)
+# 누를지 말지는 브라우저 코드가 정하므로, 실제 코드를 가짜 화면으로 node에서 돌려 본다.
+# 로그인 정보는 진짜 credentials.hand_over가 연 문에서 받아 간다. 실제 Aside·에이셉에서 되는지는 이 시험으로 알 수 없다.
+
+credentials = _load("credentials")
+SECRET_ID, SECRET_PW = "fake-mom-id", "fake-secret-pw"
+LOGIN = credentials.Login(SECRET_ID, SECRET_PW)
+
+LOGIN_PAGE_JS = r"""
+const S = __SCENARIO__;
+const did = [];           // 채운 칸과 누른 단추
+let loggedIn = false;
+let here = "";
+let dialogHandler = null;
+const field = (name) => S.form.find((f) => f.name === name);
+const empty = () => { for (const n of ["id", "pw"]) if (field(n)) field(n).value = ""; };
+const el = (d) => ({
+  tagName: (d.tag || "input").toUpperCase(), type: d.type, innerText: d.text || "", d,
+  get value() { return d.value || ""; },
+  set value(v) { d.value = v; },
+  getAttribute: (n) => (n === "type" ? d.type : n === "value" ? d.value : (d.attrs || {})[n]) ?? null,
+  querySelectorAll: () => (d.imgs || []).map((a) => ({ getAttribute: (n) => a[n] ?? null })),
+});
+const list = (els) => ({
+  count: async () => els.length,
+  nth: (i) => list([els[i]]),
+  isVisible: async () => els[0].d.visible !== false,
+  getAttribute: async (n) => els[0].getAttribute(n),
+  evaluate: async (fn) => fn(els[0]),
+  innerText: async () => els[0].innerText,
+  fill: async (v) => {
+    const name = els[0].d.name;
+    did.push("fill " + name);
+    if (S.fill_ignored !== name) els[0].d.value = v;
+    if (S.fill_error === name) throw new Error(`fill("${v}") failed`);  // 실제 도구처럼 오류 글에 값이 든다
+    if (name === "pw" && S.after_fill) Object.assign(S, S.after_fill);
+    if (name === "id" && S.moves_to) here = S.moves_to;
+  },
+  click: async () => {
+    did.push(els[0].d.name);
+    const both = field("id").value && field("pw").value;
+    const text = `click ${field("id").value} ${field("pw").value}`;
+    here = "https://asap-china.com/after";
+    empty();
+    if (S.alert) dialogHandler({ message: () => S.alert, dismiss: async () => {}, accept: async () => did.push("accept") });
+    loggedIn = !!(S.accept && both);
+    if (S.click_error) throw new Error(text);
+  },
+  locator: (sel) => {
+    check(sel);
+    const inner = els[0].d.items.map(el);
+    if (sel === 'input[type="password"]') return list(inner.filter((e) => e.type === "password"));
+    if (sel === "input") return list(inner.filter((e) => e.tagName === "INPUT"));
+    if (sel.startsWith("button")) return list(inner.filter((e) => e.d.button));
+    throw new Error("모르는 선택자 " + sel);
+  },
+});
+// 실제 Aside에서 오류가 나는 선택자(.claude/agent-rules.md)
+function check(sel) {
+  if (/:visible|text=/.test(sel) || (sel.includes(":has-text") && sel.includes(","))) throw new Error("DOMException " + sel);
+}
+let page = null;
+async function openTab(url) {
+  const visit = async (u) => { empty(); here = loggedIn || S.logged ? u : S.login_url || "https://asap-china.com/bbs/login.php"; };
+  const onLogin = () => /login\.php/.test(here);
+  page = {
+    url: () => here,
+    goto: visit,
+    waitForLoadState: async () => {},
+    on: (_n, fn) => { dialogHandler = fn; },
+    off: () => {},
+    locator: (sel) => {
+      check(sel);
+      const form = { tag: "form", attrs: { get action() { return S.action ?? "/bbs/login_check.php"; } }, items: S.form };
+      if (sel === "body") return list([el({ tag: "body", text: onLogin() ? S.text || "" : S.after_text || "" })]);
+      if (sel.includes("captcha")) return list(onLogin() && S.captcha ? [el({})] : []);
+      if (sel === 'input[type="password"]') return list(onLogin() ? S.form.filter((f) => f.type === "password").map(el) : []);
+      if (sel.startsWith("form:has(")) return list(onLogin() ? [el(form)] : []);
+      throw new Error("모르는 선택자 " + sel);
+    },
+  };
+  await visit(url);
+}
+process.on("exit", () => console.error("DID " + JSON.stringify({ did, left: !!field("pw").value })));
+"""
+
+ID_FIELD = {"name": "id", "type": "text"}
+PW_FIELD = {"name": "pw", "type": "password"}
+LOGIN_BUTTON = {"name": "login", "tag": "button", "type": "submit", "text": " 로그인 ", "button": True}
+NAVER = {"name": "naver", "tag": "a", "text": "네이버 로그인", "button": True}
+KAKAO = {"name": "kakao", "tag": "a", "button": True, "imgs": [{"alt": "로그인", "src": "/img/kakao_login.png"}]}
+JOIN = {"name": "join", "tag": "a", "text": "회원가입", "button": True}
+FILLED = ["fill id", "fill pw"]
+
+
+def secret_free(*texts: str) -> bool:
+    return not any(secret in text for secret in (SECRET_ID, SECRET_PW) for text in texts)
+
+
+def run_relogin_js(tmp_path, *buttons, url=None, **scenario):
+    """(결과, 채우고 누른 순서). 값이 코드·출력·오류 글 어디에도 없고 비밀번호 칸이 비었는지도 늘 본다."""
+    items = [ID_FIELD, PW_FIELD, *(buttons or (LOGIN_BUTTON, NAVER, KAKAO, JOIN))]
+    with credentials.hand_over(LOGIN) as door:
+        code = asap_jobs.relogin_script(url or door)
+        assert secret_free(code)
+        head, body = code.split("async function guard()", 1)
+        head = re.sub(r'"afterClickMs": \d+', '"afterClickMs": 1', head)
+        harness = LOGIN_PAGE_JS.replace("__SCENARIO__", json.dumps({"form": items, **scenario}, ensure_ascii=False))
+        path = tmp_path / "relogin.mjs"
+        path.write_text(f"{head}\n{harness}\nasync function guard(){body}\nprocess.exit(0);", encoding="utf-8")
+        proc = subprocess.run([NODE, str(path)], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert secret_free(proc.stdout, proc.stderr)
+    end = json.loads(proc.stderr.split("DID ")[1])
+    assert end["left"] is False
+    return json.loads(proc.stdout.strip().splitlines()[-1]), end["did"]
+
+
+@needs_node
+def test_relogin_fills_and_clicks_once(tmp_path):
+    out, did = run_relogin_js(tmp_path, accept=True)
+    assert out == {"stage": "login_check", "state": "ok", "relogin": "ok"} and did == [*FILLED, "login"]
+    # 로그인된 뒤 간 화면에 '인증번호' 같은 글이 있어도 신청 내역이 열리면 된 것이다
+    assert run_relogin_js(tmp_path, accept=True, after_text="인증번호 안내")[0]["relogin"] == "ok"
+
+
+@needs_node
+def test_relogin_does_nothing_when_already_logged_in(tmp_path):
+    out, did = run_relogin_js(tmp_path, logged=True)
+    assert out == {"stage": "login_check", "state": "ok"} and did == []
+
+
+@needs_node
+def test_relogin_stops_when_handover_fails(tmp_path):
+    with credentials.hand_over(LOGIN) as url:
+        pass  # 이미 닫힌 문
+    out, did = run_relogin_js(tmp_path, accept=True, url=url)
+    assert (out["state"], out["relogin"], out["why"], did) == ("login", "fill_error", "handover", [])
+
+
+@needs_node
+@pytest.mark.parametrize("name, did_wanted", [("id", ["fill id"]), ("pw", FILLED)])
+def test_relogin_fill_error_hides_error_text(tmp_path, name, did_wanted):
+    out, did = run_relogin_js(tmp_path, accept=True, fill_error=name)
+    assert (out["state"], out["relogin"], out["why"], did) == ("login", "fill_error", "fill", did_wanted)
+
+
+@needs_node
+@pytest.mark.parametrize("name", ["id", "pw"])
+def test_relogin_not_filled_never_clicks(tmp_path, name):
+    out, did = run_relogin_js(tmp_path, accept=True, fill_ignored=name)
+    assert (out["state"], out["relogin"], did) == ("login", "not_filled", FILLED)
+
+
+@needs_node
+@pytest.mark.parametrize("buttons, why", [
+    ([LOGIN_BUTTON, {**LOGIN_BUTTON, "name": "login2"}], "button_many"),
+    ([NAVER, KAKAO, JOIN], "button_none"),
+    ([{**LOGIN_BUTTON, "visible": False}], "button_none"),
+    ([{**LOGIN_BUTTON, "text": "회원가입"}], "button_none"),
+    ([{**LOGIN_BUTTON, "attrs": {"formaction": "https://example.net/login"}}], "action"),
+])
+def test_relogin_needs_exactly_one_button(tmp_path, buttons, why):
+    out, did = run_relogin_js(tmp_path, *buttons, accept=True)
+    assert (out["state"], out["relogin"], out["why"], did) == ("login", "no_button", why, [])  # 채우지도 않는다
+
+
+@needs_node
+def test_relogin_unlabelled_image_button(tmp_path):
+    out, did = run_relogin_js(tmp_path, {"name": "image", "type": "image", "button": True}, NAVER, accept=True)
+    assert out["relogin"] == "ok" and did == [*FILLED, "image"]
+
+
+@needs_node
+@pytest.mark.parametrize("scenario, why", [
+    ({"login_url": "http://asap-china.com/bbs/login.php"}, "page"),
+    ({"login_url": "https://asap-china.com.example.net/bbs/login.php"}, "page"),
+    ({"login_url": "https://asap-china.com:8443/bbs/login.php"}, "page"),
+    ({"action": "https://example.net/login"}, "action"),
+    ({"action": "http://asap-china.com/bbs/login_check.php"}, "action"),
+])
+def test_relogin_never_fills_on_other_address(tmp_path, scenario, why):
+    out, did = run_relogin_js(tmp_path, accept=True, **scenario)
+    assert (out["state"], out["relogin"], out["why"], did) == ("login", "no_button", why, [])
+
+
+@needs_node
+def test_relogin_checks_address_again_before_click(tmp_path):
+    out, did = run_relogin_js(tmp_path, accept=True, after_fill={"action": "https://example.net/login"})
+    assert (out["relogin"], out["why"], did) == ("no_button", "action", FILLED)
+
+
+@needs_node
+def test_relogin_keeps_password_when_page_changes_midway(tmp_path):
+    out, did = run_relogin_js(tmp_path, accept=True, moves_to="https://example.net/login.php")
+    assert (out["relogin"], out["why"], did) == ("no_button", "page", ["fill id"])
+
+
+@needs_node
+@pytest.mark.parametrize("scenario, wanted", [
+    ({"captcha": True}, []),
+    ({"text": "자동등록방지 숫자를 순서대로 입력하세요"}, []),
+    ({"after_fill": {"captcha": True}}, FILLED),
+])
+def test_relogin_never_clicks_with_security_check(tmp_path, scenario, wanted):
+    out, did = run_relogin_js(tmp_path, accept=True, **scenario)
+    assert (out["state"], out["relogin"], did) == ("security", "security", wanted)
+
+
+@needs_node
+@pytest.mark.parametrize("scenario", [{"alert": "비밀번호가 틀립니다"}, {"click_error": True}])
+def test_relogin_failed_after_one_click(tmp_path, scenario):
+    out, did = run_relogin_js(tmp_path, **scenario)
+    assert (out["state"], out["relogin"], did) == ("login", "failed", [*FILLED, "login"])  # 다시 누르거나 창을 받아들이지 않는다
+
+
+@needs_node
+@pytest.mark.parametrize("scenario", [{"after_text": "인증번호를 입력해 주세요"}, {"alert": "보안문자를 입력하세요"}])
+def test_relogin_security_after_click(tmp_path, scenario):
+    out, did = run_relogin_js(tmp_path, **scenario)
+    assert (out["state"], out["relogin"], did) == ("security", "security", [*FILLED, "login"])
+
+
+def login_job(**payload):
+    return {"id": 9, "kind": "asap_login_check", "payload": payload, "aside_profile": "profile-1"}
+
+
+SEEN = {state: {"stage": "login_check", "state": state} for state in ("ok", "login", "security")}
+
+
+@pytest.fixture
+def saved(monkeypatch):
+    """저장소에 있는 것(기본: 가짜 로그인 정보). saved["login"] = None이면 없음, "error"면 읽기 오류."""
+    box = {"login": LOGIN, "reads": 0}
+
+    def read(service):
+        assert service == "asap"
+        box["reads"] += 1
+        if box["login"] == "error":
+            raise credentials.CredentialError("읽지 못했어요")
+        return box["login"]
+
+    monkeypatch.setattr(credentials, "read", read)
+    monkeypatch.setattr(asap_jobs, "_credentials", lambda: credentials)
+    return box
+
+
+def test_login_check_only_reads_unless_told(fake, saved):
+    for payload in ({}, {"auto_login": False}, {"auto_login": "true"}):
+        body = fake.run({"login_check": [SEEN["login"]]}, job=login_job(**payload))
+        assert body["result"] == SEEN["login"]
+    codes = [c["code"] for c in fake.calls()]
+    assert len(codes) == 3 and not any(".click(" in c or ".fill(" in c for c in codes) and saved["reads"] == 0
+
+
+@pytest.mark.parametrize("state", ["ok", "security"])
+def test_relogin_only_when_logged_out(fake, saved, state):
+    body = fake.run({"login_check": [SEEN[state]]}, job=login_job(auto_login=True))
+    assert body["result"] == SEEN[state] and fake.steps() == ["login_check"] and saved["reads"] == 0
+
+
+@pytest.mark.parametrize("login", [None, "error"])
+def test_relogin_without_credential_touches_nothing(fake, saved, login):
+    saved["login"] = login
+    body = fake.run({"login_check": [SEEN["login"]]}, job=login_job(auto_login=True))
+    assert body["status"] == "done" and body["result"] == {**SEEN["login"], "relogin": "no_credential"}
+    assert fake.steps() == ["login_check"]  # 채우고 누르는 코드는 돌리지 않는다
+
+
+def test_relogin_runs_once_without_secret_in_code(fake, saved, capsys):
+    body = fake.run({"login_check": [SEEN["login"]], "relogin": [{**SEEN["ok"], "relogin": "ok"}]}, job=login_job(auto_login=True))
+    assert body["result"] == {"stage": "login_check", "state": "ok", "relogin": "ok"}
+    assert fake.steps() == ["login_check", "relogin"]
+    assert secret_free(json.dumps(fake.calls()), json.dumps(body), capsys.readouterr().out)
+    code = fake.calls()[1]["code"]
+    assert code.count(".click(") == 1 and "screenshot" not in code
+    # 작업이 끝나면 문은 닫혀 있다
+    with pytest.raises(urllib.error.URLError):
+        urllib.request.urlopen(params_of(code)["handover"], timeout=5)
+
+
+def test_relogin_result_has_only_known_words(fake, saved):
+    reply = {**SEEN["login"], "relogin": "no_button", "why": "button_many", "pw": SECRET_PW}
+    body = fake.run({"login_check": [SEEN["login"]], "relogin": [reply]}, job=login_job(auto_login=True))
+    assert body["result"] == {**SEEN["login"], "relogin": "no_button", "why": "button_many"}
+    reply = {**reply, "relogin": SECRET_PW, "why": SECRET_ID}
+    body = fake.run({"login_check": [SEEN["login"]], "relogin": [reply]}, job=login_job(auto_login=True))
+    assert body["result"] == SEEN["login"] and secret_free(json.dumps(body))
+
+
+def test_relogin_unknown_result_is_failed_without_error_text(fake, saved, capsys):
+    scenario = {"login_check": [SEEN["login"]], "relogin": [{"repl_error": f"Error: {SECRET_PW}"}]}
+    body = fake.run(scenario, job=login_job(auto_login=True))
+    assert body["status"] == "failed" and body["result"] == {"stage": "login_check_error"}
+
+    class Slow:
+        def aside_repl(self, code, timeout_s=120):
+            if "// step: login_check" in code:
+                text = json.dumps({"run": {"content": [{"type": "text", "text": json.dumps(SEEN["login"])}], "error": None}})
+                return agent.AsideRun(0, text, "")
+            raise subprocess.TimeoutExpired(["aside"], timeout_s, output=SECRET_PW)
+
+    outcome = asap_jobs.run_login_check(login_job(auto_login=True), Slow())
+    assert outcome.status == "failed" and outcome.result == {"stage": "login_check_error"}  # needs_check면 매번 알림이 간다
+    assert secret_free(json.dumps(body), outcome.message, capsys.readouterr().out)

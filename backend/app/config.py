@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     schedule_state: str = "./data/schedule.json"
     # 핀둬둬·에이셉 로그인만 확인하는 간격(분, app/agent/login_check.py). 0이면 끈다. 서버를 다시 켜야 바뀐다
     login_check_minutes: int = 30
+    # 에이셉 로그인이 풀리면 연결기가 노트북에 저장된 로그인 정보로 다시 로그인한다(app/agent/login_check.py).
+    # 서버는 로그인 정보를 모른다. login_check_minutes가 0이면 켜도 안 한다. 서버를 다시 켜야 바뀐다
+    asap_auto_login: bool = False
 
 
 @lru_cache

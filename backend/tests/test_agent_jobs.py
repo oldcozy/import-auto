@@ -189,3 +189,69 @@ def test_status_txt_is_open_and_numbers_only(client, db):
     line = client.get("/api/agent/status.txt").text.split()
     assert line[0] == "0" and int(line[2]) >= 600
     routes._last_seen.clear()
+
+
+# ---------------------------------------------------------------- 다시 붙으면 로그인 확인(이슈 #9, app/agent/login_check.py)
+
+
+@pytest.fixture
+def seen(monkeypatch):
+    """연결기 소식 기록을 서버가 막 켜진 때처럼 비우고, 저절로 로그인 설정을 켠다."""
+    from app.agent import routes
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "asap_auto_login", True)
+    routes._last_seen.clear()
+    yield routes._last_seen
+    routes._last_seen.clear()
+    routes._reconnected["check"] = False
+
+
+def _poll(client, kinds=("none",)):
+    return client.post("/api/agent/jobs/claim", json={"kinds": list(kinds)}, headers=AUTH).json()["job"]
+
+
+def _checks(db) -> int:
+    """줄 선 에이셉 로그인 확인 수를 세고, 다음을 볼 수 있게 끝난 것으로 둔다."""
+    db.expire_all()
+    rows = db.query(models.Job).filter_by(kind="asap_login_check", status="queued").all()
+    for row in db.query(models.Job).filter(models.Job.kind.like("%_login_check")):
+        row.status = "cancelled"
+    db.commit()
+    return len(rows)
+
+
+def test_reconnect_queues_one_login_check(client, db, seen):
+    _user_with_profile(db)
+    _poll(client)  # 서버가 막 켜짐
+    assert _checks(db) == 1
+    _poll(client)
+    seen["agent"] -= 60  # 짧은 끊김
+    _poll(client)
+    assert _checks(db) == 0
+    seen["agent"] -= 200  # 노트북을 다시 켬
+    client.get("/api/agent/ping", headers=AUTH)
+    _poll(client)
+    assert _checks(db) == 1
+    _poll(client)
+    assert _checks(db) == 0
+
+
+def test_reconnect_check_waits_for_running_job(client, db, seen):
+    user = _user_with_profile(db)
+    job = jobs.enqueue(db, user, "test_kind_long", {})
+    db.commit()
+    assert _poll(client, ["test_kind_long"])["id"] == job.id
+    assert _checks(db) == 0
+    client.post(f"/api/agent/jobs/{job.id}/result", json={"status": "done"}, headers=AUTH)
+    _poll(client)
+    assert _checks(db) == 1
+
+
+def test_reconnect_does_nothing_when_setting_is_off(client, db, seen, monkeypatch):
+    from app.config import get_settings
+
+    _user_with_profile(db)
+    monkeypatch.setattr(get_settings(), "asap_auto_login", False)
+    _poll(client)
+    assert _checks(db) == 0

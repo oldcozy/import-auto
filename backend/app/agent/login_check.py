@@ -9,8 +9,22 @@
 - ok에서 login·security로 바뀔 때만 관리자에게 한 번 알린다(30분마다 같은 알림을 되풀이하지 않는다).
 - 상태 주소(/api/agent/status.txt) 다섯째 숫자 = 지금 로그인이 풀린(또는 보안 확인에 걸린) 서비스 수.
 - 이 작업은 화면의 작업 목록(/api/jobs 기본)에 나오지 않고, 이틀 지난 기록은 지운다.
+
+에이셉 저절로 다시 로그인(ASAP_AUTO_LOGIN, 기본 꺼짐. 2026-12-31 사용자, 이슈 #9). 꺼져 있으면 위와 똑같이 움직인다.
+- asap_login_check의 payload에 auto_login=true를 넣으면, 연결기가 로그인이 풀린 것을 볼 때 노트북에 저장된 로그인 정보로
+  칸을 채워 [로그인]을 한 번 누르고 result.relogin(ok / no_credential / fill_error / not_filled / no_button / failed /
+  security)을 남긴다(scripts/asap_jobs.py). 서버는 로그인 정보를 모른다.
+- 계정 잠김 막기: 마지막 ok 뒤로 auto_login을 넣은 작업이 ok로 끝나지 않은 것을 모두 한 번으로 센다(누르지 못한 것, 결과를
+  모르는 것도). MAX_ATTEMPTS번이 되거나 보안 확인이 나오면 ok가 다시 보일 때까지 넣지 않는다. 작업 기록에서 세므로 서버를
+  다시 켜도 이어지고, 세는 데 쓰는 기록은 이틀이 지나도 지우지 않는다.
+- 관리자가 직접 확인을 누르면(POST /api/login-check, 비밀번호를 새로 등록한 뒤 등) payload에 reset=true를 적어 그 작업부터
+  새로 센다. 알림도 새로 한 번 할 수 있다.
+- 두 번을 잇달아 써 버리지 않게 앞 시도가 끝나고 RETRY_MINUTES 안의 확인에는 넣지 않는다(노트북을 다시 켠 직후 등).
+- 다시 시도할 것이 남았으면 result.waiting=true로 적어 두고 알림을 미룬다. 끝내 안 되면 까닭을 적어 한 번만 알린다.
+- 연결기가 한동안 안 보이다가 다시 붙으면(app/agent/routes.py) check_after_reconnect로 한 번 확인한다.
 """
 
+import json
 from datetime import timedelta
 
 from sqlalchemy import delete, select
@@ -27,6 +41,17 @@ BAD = ("login", "security")
 KNOWN = ("ok", *BAD)
 KEEP_DAYS = 2
 SCHEDULE_NAME = "login_check"
+ASAP_KIND = SERVICES["asap"]
+MAX_ATTEMPTS = 2
+RETRY_MINUTES = 10
+RELOGIN_WHY = {
+    "no_credential": "노트북에 등록된 에이셉 로그인 정보가 없어 저절로 로그인하지 못했어요. ",
+    "fill_error": "아이디·비밀번호 칸을 채우지 못해 저절로 로그인하지 못했어요. ",
+    "not_filled": "아이디·비밀번호 칸이 채워지지 않아 저절로 로그인하지 못했어요. ",
+    "no_button": "로그인 화면이나 단추가 알던 것과 달라 저절로 로그인하지 못했어요. ",
+    "failed": "로그인 단추를 눌렀는데도 로그인되지 않았어요. ",
+}
+RELOGIN_WHY_UNKNOWN = "저절로 로그인해 봤지만 되지 않았어요. "
 
 
 def times(minutes: int) -> list[str]:
@@ -55,51 +80,160 @@ def _targets(session: Session) -> list[models.User]:
     return out
 
 
-def enqueue_all(session: Session, force: bool = False) -> list[int]:
-    """확인 작업을 줄 세운다. 줄 세운 작업 id. force=True(관리자가 누름)면 연결기 상태·진행 중 작업을 따지지 않는다."""
-    from app.agent.routes import agent_state  # routes가 이 모듈을 부르므로 늦게 부른다
+def auto_login_on() -> bool:
+    settings = get_settings()
+    return settings.asap_auto_login and settings.login_check_minutes > 0
 
+
+def _attempts(session: Session, owner_id: int) -> list[models.Job]:
+    """마지막 ok(또는 관리자가 새로 시작한 작업) 뒤로 저절로 로그인하게 맡긴 에이셉 확인 작업(새것부터).
+    연결기가 가져가지 않은 것은 뺀다."""
+    out = []
+    for job in session.scalars(select(models.Job).where(
+            models.Job.owner_id == owner_id, models.Job.kind == ASAP_KIND).order_by(models.Job.id.desc())):
+        if state_of(job) == "ok":
+            break
+        payload = jobs.loads(job.payload)
+        if job.claimed_at is not None and payload.get("auto_login"):
+            out.append(job)
+        if payload.get("reset"):
+            break
+    return out
+
+
+def _used_up(attempts: list[models.Job]) -> bool:
+    return len(attempts) >= MAX_ATTEMPTS or any(state_of(job) == "security" for job in attempts)
+
+
+def _payload(session: Session, user: models.User, kind: str) -> dict:
+    if kind != ASAP_KIND or not auto_login_on():
+        return {}
+    attempts = _attempts(session, user.id)
+    if _used_up(attempts):
+        return {}
+    if attempts and (attempts[0].finished_at or jobs.now()) > jobs.now() - timedelta(minutes=RETRY_MINUTES):
+        return {}
+    return {"auto_login": True}
+
+
+def _start_over(job: models.Job) -> None:
+    """이 확인 작업부터 저절로 로그인한 횟수를 새로 센다. 이미 연결기가 가져간 작업이면 맡긴 내용은 그대로 둔다."""
+    payload = {**jobs.loads(job.payload), "reset": True}
+    if job.status == "queued":
+        payload["auto_login"] = True
+    job.payload = json.dumps(payload, ensure_ascii=False)
+
+
+def _prune(session: Session) -> None:
+    """이틀 지난 기록을 지운다. 저절로 로그인한 횟수를 세는 데 쓰는 기록은 남긴다(지우면 셈이 0이 되어 또 누른다)."""
+    owners = session.scalars(select(models.Job.owner_id).where(models.Job.kind == ASAP_KIND).distinct()).all()
+    keep = [job.id for owner_id in owners for job in _attempts(session, owner_id)]
     cutoff = jobs.now() - timedelta(days=KEEP_DAYS)
     session.execute(delete(models.Job).where(
-        models.Job.kind.in_(KINDS), models.Job.status.notin_(jobs.ACTIVE), models.Job.created_at < cutoff))
+        models.Job.kind.in_(KINDS), models.Job.status.notin_(jobs.ACTIVE), models.Job.created_at < cutoff,
+        models.Job.id.notin_(keep)))
+
+
+def _busy(session: Session, user: models.User) -> bool:
+    return session.scalar(select(models.Job.id).where(
+        models.Job.owner_id == user.id, models.Job.status.in_(jobs.ACTIVE),
+        models.Job.kind.notin_(KINDS)).limit(1)) is not None
+
+
+def enqueue_all(session: Session, force: bool = False) -> list[int]:
+    """확인 작업을 줄 세운다. 줄 세운 작업 id. force=True(관리자가 누름)면 연결기 상태·진행 중 작업을 따지지 않고,
+    저절로 로그인한 횟수를 새로 센다."""
+    from app.agent.routes import agent_state  # routes가 이 모듈을 부르므로 늦게 부른다
+
+    _prune(session)
     if not force and not agent_state()["online"]:
         return []
     queued = []
     for user in _targets(session):
-        busy = session.scalar(select(models.Job.id).where(
-            models.Job.owner_id == user.id, models.Job.status.in_(jobs.ACTIVE), models.Job.kind.notin_(KINDS)).limit(1))
-        if busy is not None and not force:
+        if not force and _busy(session, user):
             continue
         for kind in KINDS:
-            queued.append(jobs.enqueue(session, user, kind, {}).id)
+            job = jobs.enqueue(session, user, kind, _payload(session, user, kind))
+            if force and kind == ASAP_KIND and auto_login_on():
+                _start_over(job)
+            queued.append(job.id)
     session.flush()
     return queued
 
 
-def _previous_state(session: Session, job: models.Job) -> str | None:
+def check_after_reconnect(session: Session) -> bool:
+    """연결기가 다시 붙은 뒤 한 번 확인한다. 다른 작업이 진행 중이라 아직 못 넣었으면 False(끝난 뒤 다시 부른다)."""
+    if not auto_login_on():
+        return True
+    if any(_busy(session, user) for user in _targets(session)):
+        return False
+    enqueue_all(session)
+    return True
+
+
+def _previous(session: Session, job: models.Job) -> models.Job | None:
+    """이 작업 전에 마지막으로 상태를 안 확인 작업. 관리자가 새로 시작했으면 그 앞은 보지 않는다."""
+    if jobs.loads(job.payload).get("reset"):
+        return None
     rows = session.scalars(select(models.Job).where(
         models.Job.owner_id == job.owner_id, models.Job.kind == job.kind, models.Job.id != job.id,
         models.Job.status.in_(jobs.RESULT_STATUSES)).order_by(models.Job.id.desc()).limit(10))
     for row in rows:
-        state = state_of(row)
-        if state:
-            return state
+        if state_of(row):
+            return row
+        if jobs.loads(row.payload).get("reset"):
+            break
     return None
+
+
+def _set_waiting(job: models.Job, waiting: bool) -> None:
+    job.result = json.dumps({**jobs.loads(job.result), "waiting": waiting}, ensure_ascii=False)
+
+
+def _still_trying(session: Session, job: models.Job) -> bool:
+    """저절로 로그인을 더 해 볼 것이 남아 알림을 미루는가. 남았으면 그렇다고 기록에 적는다."""
+    if job.kind != ASAP_KIND or not auto_login_on() or state_of(job) == "security":
+        return False
+    if state_of(job) is None and jobs.loads(job.payload).get("auto_login"):
+        return True  # 눌렀는지 모르는 시도는 다음 확인에서 상태를 보고 정한다
+    if _used_up(_attempts(session, job.owner_id)):
+        return False
+    if state_of(job) == "login":
+        _set_waiting(job, True)
+    return True
 
 
 def _service(kind: str) -> str:
     return next(s for s, k in SERVICES.items() if k == kind)
 
 
+def _relogin_why(session: Session, job: models.Job) -> str:
+    """알림에 적을 까닭. 저절로 로그인을 해 보지 않았으면 빈 글."""
+    attempts = _attempts(session, job.owner_id)
+    if not attempts:
+        return ""
+    return RELOGIN_WHY.get(jobs.loads(attempts[0].result).get("relogin"), RELOGIN_WHY_UNKNOWN)
+
+
 def handle_result(session: Session, job: models.Job, status: str, result: dict) -> None:
     state = state_of(job)
-    if state not in BAD or _previous_state(session, job) in BAD:
+    previous = _previous(session, job)
+    waiting = previous is not None and bool(jobs.loads(previous.result).get("waiting"))  # 풀렸지만 아직 알리지 않음
+    if state == "ok" or (state is None and not waiting):
         return
+    if previous is not None and state_of(previous) in BAD and not waiting:
+        return
+    if _still_trying(session, job):
+        return
+    if state is None:  # 다 써 보고도 상태를 못 읽음: 알리고, 다음에 또 알리지 않게 표시를 지운다
+        _set_waiting(previous, False)
+        state = "login"
     from app import notify
 
     label = LABELS[_service(job.kind)]
     if state == "login":
-        notify.notify_admins(session, f"{label} 로그인이 풀렸어요", "서버 노트북 Aside 브라우저에서 다시 로그인해 주세요", "/")
+        why = _relogin_why(session, job) if job.kind == ASAP_KIND else ""
+        notify.notify_admins(session, f"{label} 로그인이 풀렸어요", f"{why}서버 노트북 Aside 브라우저에서 다시 로그인해 주세요", "/")
     else:
         notify.notify_admins(session, f"{label}에 보안 확인이 나왔어요", "서버 노트북 Aside 브라우저에서 사람이 확인해 주세요", "/")
 

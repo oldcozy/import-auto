@@ -74,6 +74,10 @@ wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app
 - `run_agent.cmd`는 돌고 있는 cmd가 바이트 위치로 다시 읽는다. python 줄까지의 길이를 바꾸면 배포 뒤 엉뚱한 줄을 읽으니, 고칠 때는 길이를 맞추거나 연결기 창을 먼저 닫는다(테스트가 지킨다).
 - 확인: `cd /d D:\prod\ruda & set AGENT_SERVER=http://127.0.0.1:8100 & python scripts\agent.py ping`(2026-11-30 노트북에서 됨)
 - 등록(cmd, PowerShell 없이): `D:\prod\ruda\scripts\server\install_tasks.cmd` → 연결기(로그인 때, `scripts\server\run_agent.cmd`, 꺼지면 다시 켬)와 DB 백업(매일 04:00, `scripts/server/backup.sh`, `backups\`에 14일치)
+- 에이셉이 풀리면 저절로 다시 로그인(이슈 #9, 기본 꺼짐)
+  1. (사용자) 노트북에서 `D:\prod\ruda\scripts\server\login_setup.cmd`를 더블클릭 → 에이셉 아이디·비밀번호 → [저장]. 연결기가 도는 Windows 사용자로, 관리자 권한 없이 연다. 이 노트북의 Windows 자격 증명 관리자에만 남는다(채팅·파일·`.env`에 적지 않는다).
+  2. `.env`에 `ASAP_AUTO_LOGIN=true`를 넣고 백엔드 컨테이너를 다시 만든다.
+  3. 한 번 풀렸을 때 두 번까지만 해 보고 멈춘 뒤 관리자에게 알린다. 비밀번호를 바꿔 다시 등록했으면 관리자로 `POST /api/login-check`를 보내면 횟수를 새로 센다.
 - 지금 켜기: `schtasks /run /tn "import-auto 연결기"`. 기록은 `%LOCALAPPDATA%\import-auto\agent.log`.
 - WSL·Docker는 써봄의 'WSL 시작' 작업이 로그인 때 띄운다. 루다 컨테이너는 `restart: unless-stopped`라 같이 뜬다.
 - `scripts\install_tasks.ps1`·`backup_db.ps1`은 Docker Desktop을 가정한 옛 파일이라 노트북에서는 쓰지 않는다.
