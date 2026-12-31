@@ -2,14 +2,17 @@
 
 from datetime import datetime
 
+import pytest
 from sqlalchemy import select
 
 from app import models
+from app import orders as orders_cli
 from app.agent import jobs
 from app.asap import match
 from app.db import SessionLocal
 from app.pdd import fill, imports, pick_orders
 
+from tests.conftest import make_user
 from tests.orders_helper import make_order
 from tests.test_pdd_import import pdd_order, ready, send_orders, start_and_claim  # noqa: F401
 from tests.test_pdd_orders import order_body
@@ -205,3 +208,58 @@ def test_dropped_line_hides_deleted_order(ready):  # noqa: F811
     with SessionLocal() as session:
         assert imports.dropped_lines(session) == []
         assert jobs.loads(session.get(models.Job, job_id).payload)["dropped"]  # 기록 자체는 둔다
+
+
+def test_restore_command(ready, capsys):  # noqa: F811
+    """지우기 → 가져오기에 안 돌아옴 → 되돌리기 → 목록에 보이고 가져오기가 다시 채움. 다른 계정의 같은 번호는 그대로."""
+    job = start_and_claim(ready)
+    send_orders(ready, job, [pdd_order(tracking_no="")])
+    order_id = ready.get("/api/orders").json()[0]["id"]
+    make_user("other")
+    with SessionLocal() as session:
+        username = session.get(models.User, session.get(models.Order, order_id).owner_id).username
+        other = session.scalar(select(models.User).where(models.User.username == "other"))
+        session.add(models.Order(owner_id=other.id, status="deleted:paid", pdd_order_no=NO))
+        session.commit()
+    delete(ready, order_id)
+    assert send_orders(ready, job, [pdd_order()])["created"] == 0
+    assert ready.get("/api/orders").json() == []
+
+    capsys.readouterr()
+    orders_cli.main(["deleted", "--username", username])
+    assert capsys.readouterr().out == f"{NO}  지우기 전: paid  물건 1개\n"  # 이름·금액은 찍지 않는다
+    orders_cli.main(["restore", "--username", username, "--order-no", NO])
+
+    [restored] = ready.get("/api/orders").json()
+    assert restored["id"] == order_id and restored["status"] == "paid" and restored["bundle_id"] is None
+    assert send_orders(ready, job, [pdd_order()])["tracking_new"] == 1
+    assert ready.get("/api/orders").json()[0]["tracking_no"] == "SF5140972469632"
+    assert [o.status for o in rows() if o.id != order_id] == ["deleted:paid"]  # 다른 계정은 그대로
+
+
+@pytest.mark.parametrize("before", ["no_tracking", "failed"])
+def test_restore_keeps_previous_status(logged_in, before):
+    order = make_order(logged_in, order_body())
+    with SessionLocal() as session:
+        row = session.get(models.Order, order["id"])
+        row.status = before
+        owner_id = row.owner_id
+        session.commit()
+    delete(logged_in, order["id"])
+    with SessionLocal() as session:
+        assert orders_cli.restore(session, owner_id, order["pdd_order_no"]) == 1
+    assert [o.status for o in rows()] == [before]
+
+
+def test_restore_refuses_without_changing(logged_in):
+    order = make_order(logged_in, order_body())
+    username = logged_in.get("/api/me").json()["username"]
+    for args, why in (
+        (["--username", username, "--order-no", "261127-999999999999999"], "그 주문번호의 주문이 없어요"),
+        (["--username", username, "--order-no", " "], "그 주문번호의 주문이 없어요"),
+        (["--username", username, "--order-no", order["pdd_order_no"]], "지운 주문이 아니에요"),
+        (["--username", "nobody", "--order-no", order["pdd_order_no"]], "그런 아이디가 없어요"),
+    ):
+        with pytest.raises(SystemExit, match=why):
+            orders_cli.main(["restore", *args])
+    assert [o.status for o in rows()] == ["paid"]

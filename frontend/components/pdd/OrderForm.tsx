@@ -317,7 +317,7 @@ export default function OrderForm({ initial, submitLabel, onSubmit, onDelete, st
           ) : bundled ? (
             <p className="muted">상자에 들어간 물건은 상자에서 먼저 빼야 지울 수 있어요.</p>
           ) : (
-            <DeleteButton busy={busy} onConfirm={remove} />
+            <DeleteButton busy={busy} restorable={Boolean(initial?.pdd_order_no)} onConfirm={remove} />
           )}
         </section>
       )}
@@ -505,7 +505,7 @@ function ItemSection({
 }
 
 /** 브라우저 확인창 대신 한 번 더 누르게 한다. */
-function DeleteButton({ busy, onConfirm }: { busy: boolean; onConfirm: () => void }) {
+function DeleteButton({ busy, restorable, onConfirm }: { busy: boolean; restorable: boolean; onConfirm: () => void }) {
   const [asking, setAsking] = useState(false);
   if (!asking) {
     return (
@@ -520,6 +520,13 @@ function DeleteButton({ busy, onConfirm }: { busy: boolean; onConfirm: () => voi
     <>
       <p className="muted" role="status">
         지우면 다시 들어오지 않아요.
+        {/* 주문번호가 없는 주문은 행째 지워져 되돌릴 수 없다 */}
+        {restorable && (
+          <>
+            <br />
+            잘못 지우면 관리자에게 말해 주세요.
+          </>
+        )}
       </p>
       <div className="actions">
         <button type="button" className="btn danger grow" disabled={busy} onClick={onConfirm}>

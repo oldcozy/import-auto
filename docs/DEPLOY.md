@@ -60,6 +60,11 @@ wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app
 wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app.users set-profile --username son --profile <Aside 프로필 id>
 wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app.users set-profile --username mom --profile <Aside 프로필 id>
 ```
+- 잘못 지운 주문 되돌리기(앞의 명령으로 주문번호를 보고, 뒤의 명령으로 되돌린다):
+```
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app.orders deleted --username mom
+wsl -d Ubuntu --cd /mnt/d/prod/ruda -- docker compose exec backend python -m app.orders restore --username mom --order-no <주문번호>
+```
 - Aside 프로필은 사용자 이름 프로필 하나를 두 계정이 같이 쓴다(2026-11-30 사용자). 그 프로필에서 핀둬둬·에이셉에 로그인해 둔다.
 
 루다 전용 터널(2026-11-30 사용자: 써봄 터널과 따로)
